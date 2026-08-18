@@ -1,0 +1,142 @@
+"""设计 Agent 后端的 FastAPI 应用入口（精简启动版）。"""
+
+from contextlib import asynccontextmanager
+import logging
+
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+
+from app.config import settings
+from app.observability.logging import configure_logging
+
+logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    configure_logging()
+
+    # 自动建表
+    try:
+        from app.db import engine as db_engine
+        from app.models import Base
+
+        async with db_engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        logger.info("数据库表已就绪")
+    except Exception as exc:
+        logger.warning("自动建表跳过: %s", exc)
+
+    # 追踪（可选，缺失依赖时静默跳过）
+    try:
+        from app.observability.tracing import setup_tracing
+
+        setup_tracing(app)
+    except Exception:
+        pass
+
+    # 启动收敛：后端重启后，把 DB 中孤儿 LIVE 会话降级为 COLD
+    # （reconcile_stale_live），否则前端重连时因 status != COLD 被拒
+    # （“会话未处于可恢复状态”），会话将永远无法恢复。
+    try:
+        from app.session.supervisor import get_supervisor
+
+        moved = await get_supervisor().reconcile_stale_live()
+        if moved:
+            logger.info("启动收敛：已将 %d 个孤儿 LIVE 会话降级为 COLD", moved)
+    except Exception as exc:
+        logger.warning("启动收敛跳过: %s", exc)
+
+    # 预暖池：服务启动即预热 N 个容器（warm_pool 模式）。
+    # 三技能模块共用同一池，启动后便常驻容器，无需首个会话触发。
+    warm_pool_ref = None
+    if settings.session_runtime == "warm_pool":
+        try:
+            from app.pool.manager import get_warm_pool
+
+            warm_pool_ref = await get_warm_pool()
+            logger.info("预热池已启动（%d 个容器常驻）", settings.warm_pool_size)
+        except Exception as exc:
+            logger.warning("预热池初始化失败，将退化为首个会话懒加载: %s", exc)
+            warm_pool_ref = None
+
+    yield
+
+    # 优雅关闭：先拆除所有活跃会话（回收 oh 子进程/容器，否则进程模式
+    # 下子进程成孤儿），再关预暖池与数据库引擎。
+    try:
+        from app.session.supervisor import get_supervisor
+
+        await get_supervisor().shutdown_all()
+    except Exception:
+        logger.warning("关闭会话失败", exc_info=True)
+    try:
+        if warm_pool_ref is not None:
+            await warm_pool_ref.shutdown()
+    except Exception:
+        pass
+    try:
+        from app import db
+
+        await db.engine.dispose()
+    except Exception:
+        pass
+
+
+app = FastAPI(
+    title="Design Agent Backend",
+    version="0.1.0",
+    lifespan=lifespan,
+)
+
+# CORS
+_cors_origins = (
+    [o.strip() for o in settings.cors_origins.split(",") if o.strip()]
+    if settings.cors_origins
+    else []
+)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_cors_origins,
+    allow_credentials=bool(_cors_origins),
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+    allow_headers=[
+        "X-User-Login-Name",
+        "X-User-Name",
+        "Content-Type",
+    ],
+)
+
+
+@app.middleware("http")
+async def user_identity_middleware(request: Request, call_next):
+    if request.url.path in ("/healthz", "/readyz", "/metrics"):
+        return await call_next(request)
+    request.state.actor_key_id = None
+    request.state.user_login_name = request.headers.get("X-User-Login-Name", "")
+    request.state.user_name = request.headers.get("X-User-Name", "")
+    return await call_next(request)
+
+
+# 挂载共用路由
+from app.routers import health, sessions, ws, saved_artifacts  # noqa: E402
+
+app.include_router(health.router)
+app.include_router(sessions.router)
+app.include_router(ws.router, prefix="/v1/sessions")
+app.include_router(saved_artifacts.router)
+
+# 自动发现并注册插件路由（各功能模块独立管理）
+from app.plugins.registry import PLUGIN_REGISTRY  # noqa: E402
+
+for plugin_name, (router, tags) in PLUGIN_REGISTRY.items():
+    app.include_router(router, tags=tags)
+    logger.info("已挂载插件路由: %s (tags=%s)", plugin_name, tags)
+
+# metrics（可选）
+try:
+    from app.observability.metrics import metrics_router  # noqa: E402
+
+    app.include_router(metrics_router)
+except Exception:
+    pass

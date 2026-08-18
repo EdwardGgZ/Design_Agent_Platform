@@ -1,0 +1,228 @@
+# ============================================================================
+# Design Agent Platform — 多阶段 Dockerfile（最小化镜像体积）
+# ============================================================================
+# 阶段 1 (builder)：编译 whisper.cpp + 安装 pip/npm 包 + 下载模型
+# 阶段 2 (runtime)：仅保留运行时依赖，COPY 产物
+# 节省：build-essential / cmake / git clone 产物 ~300MB+
+# ============================================================================
+ARG PYTHON_VERSION=3.11
+
+# ════════════════════════════════════════════════════════════════════════
+# 阶段 1：构建器（编译 + 安装 + 下载，产物 COPY 到 runtime）
+# ════════════════════════════════════════════════════════════════════════
+FROM python:${PYTHON_VERSION}-slim AS builder
+
+# 国内镜像源（deb.debian.org 走 Fastly CDN，网络不稳定易中断）
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONUNBUFFERED=1 \
+    LANG=C.UTF-8 \
+    PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple \
+    UV_DEFAULT_INDEX=https://pypi.tuna.tsinghua.edu.cn/simple \
+    UV_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple \
+    npm_config_registry=https://registry.npmmirror.com
+
+# UV 包管理器
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /usr/local/bin/
+
+# 一次性安装全部构建依赖（build-essential 仅此阶段，不进最终镜像）
+# apt 源换清华镜像（deb822 格式）+ 失败自动重试 5 次
+RUN sed -i 's|http://deb.debian.org|https://mirrors.tuna.tsinghua.edu.cn|g' /etc/apt/sources.list.d/debian.sources \
+    && apt-get update -o Acquire::Retries=5 \
+    && apt-get install -y --no-install-recommends -o Acquire::Retries=5 \
+        build-essential cmake git curl unzip ca-certificates \
+        nodejs npm \
+        libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 \
+        libcups2 libdrm2 libxkbcommon0 libxcomposite1 \
+        libxdamage1 libxfixes3 libxrandr2 libgbm1 \
+        libpango-1.0-0 libcairo2 libasound2 \
+    && rm -rf /var/lib/apt/lists/*
+
+# ── Python 包安装（venv 隔离，COPY 到 runtime，命名冲突由 wrapper 脚本处理）──
+RUN python -m venv /opt/venv \
+    && /opt/venv/bin/pip install --upgrade pip \
+    && uv pip install --python /opt/venv/bin/python \
+        openharness-ai \
+        kokoro-onnx soundfile \
+        "fastapi>=0.115.0,<0.116" "uvicorn[standard]>=0.32.0,<0.33" \
+        "sqlalchemy[asyncio]>=2.0.0,<3" "asyncpg>=0.30.0,<1" \
+        "pydantic-settings>=2.6.0,<3" "python-multipart>=0.0.9" \
+        "websockets>=13.0,<14" \
+        "boto3>=1.34.0,<2" "botocore>=1.34.0,<2" \
+        "minio>=7.2.0,<8" "aiodocker>=0.22,<1" \
+        "prometheus-client>=0.20.0,<1" "structlog>=24.0.0,<25" "psutil>=6.0.0,<7" \
+        "opentelemetry-api>=1.27.0,<1.28" "opentelemetry-sdk>=1.27.0,<1.28" \
+        "opentelemetry-exporter-otlp>=1.27.0,<1.28" \
+        "opentelemetry-instrumentation-fastapi==0.48b0" \
+        "opentelemetry-instrumentation-sqlalchemy==0.48b0" \
+        "httpx>=0.27.0,<0.28" \
+        librosa numpy \
+    && uv cache clean
+
+# ── pptx-to-html Python 依赖 ──
+RUN /opt/venv/bin/pip install --no-cache-dir python-pptx Pillow PyYAML
+
+# ── Node.js 全局包（npm@10 兼容 Debian trixie 的 Node 20；npm@latest 需 Node≥22）──
+RUN npm install -g npm@10 hyperframes@0.6.102 \
+    && npm cache clean --force
+
+# ── oh TUI 前端依赖预装（关键！缺 node_modules 时运行时联网 npm install 会卡死）──
+# openharness 完整 TUI 模式在 node_modules 缺失时执行 `npm install`（现象：
+# `idealTree:_frontend` 无限挂起，容器内 oh 起不来）。构建时预装 bake 进镜像，
+# 运行时零联网。参照 ppt_agent/Dockerfile 的 `RUN oh`，此处直接 npm install 更可控。
+RUN npm install --no-audit --no-fund \
+        --prefix /opt/venv/lib/python3.11/site-packages/openharness/_frontend \
+    && npm cache clean --force
+
+# ── design-taste-frontend 前端模板预装（内网离线：技能构建零联网）──
+# 模板含 Vite + React + TS + Tailwind v4 + Motion + @fontsource 自托管字体。
+# 运行时技能 cp /opt/frontend-template 到工作区即可 npm run build，
+# 无需 npm install（内网/离线场景 npm registry 不可达）。
+COPY skills/design-taste-frontend/template /opt/frontend-template
+RUN npm install --no-audit --no-fund --prefix /opt/frontend-template \
+    && npm cache clean --force
+
+# ── Hyperframes bundled Chrome（ensure 触发下载，约 150MB）──
+ENV HYPERFRAMES_NO_AUTO_INSTALL=0
+RUN npx hyperframes browser ensure
+ENV HYPERFRAMES_NO_AUTO_INSTALL=1
+
+# ── whisper.cpp 编译（产物约 5MB）──
+RUN mkdir -p /tmp/whisper \
+    && cd /tmp/whisper \
+    && git clone --depth 1 https://github.com/ggml-org/whisper.cpp.git \
+    && cd whisper.cpp \
+    && cmake -B build \
+    && cmake --build build --config Release -j$(nproc) \
+    && cp build/bin/whisper-cli /usr/local/bin/whisper-cli \
+    && rm -rf /tmp/whisper
+
+# ── Kokoro TTS 模型（~338MB，直连 GitHub release，本机已验证可达）──
+RUN mkdir -p /opt/models/tts \
+    && curl -fsSL --retry 5 --retry-delay 3 -o /opt/models/tts/kokoro-v1.0.onnx \
+       "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.onnx" \
+    && curl -fsSL --retry 5 --retry-delay 3 -o /opt/models/tts/voices-v1.0.bin \
+       "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin"
+
+# ── Whisper 语音模型（~466MB，hf-mirror 国内镜像）──
+RUN mkdir -p /opt/models/whisper \
+    && curl -fsSL --retry 5 --retry-delay 3 -o /opt/models/whisper/ggml-small.en.bin \
+       "https://hf-mirror.com/ggerganov/whisper.cpp/resolve/main/ggml-small.en.bin"
+
+# ── 清理构建器缓存 ──
+RUN apt-get clean && rm -rf /var/lib/apt/lists/* /tmp/*
+
+
+# ════════════════════════════════════════════════════════════════════════
+# 阶段 2：运行时（最小化镜像）
+# ════════════════════════════════════════════════════════════════════════
+FROM python:${PYTHON_VERSION}-slim
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    LANG=C.UTF-8 \
+    LC_ALL=C.UTF-8
+
+# 仅运行时依赖（无 build-essential / cmake）
+# apt 源换清华镜像 + 失败自动重试（多阶段构建中 builder 的源修改不会继承）
+RUN sed -i 's|http://deb.debian.org|https://mirrors.tuna.tsinghua.edu.cn|g' /etc/apt/sources.list.d/debian.sources \
+    && apt-get update -o Acquire::Retries=5 \
+    && apt-get install -y --no-install-recommends -o Acquire::Retries=5 \
+        ca-certificates curl git bash \
+        libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 \
+        libcups2 libdrm2 libxkbcommon0 libxcomposite1 \
+        libxdamage1 libxfixes3 libxrandr2 libgbm1 \
+        libpango-1.0-0 libcairo2 libasound2 \
+        fonts-noto-cjk ripgrep \
+        ffmpeg unzip \
+        espeak-ng libsndfile1 \
+        supervisor nodejs npm \
+    && rm -rf /var/lib/apt/lists/* \
+    && apt-get clean
+
+# ── 从 builder 复制产物 ──
+
+# Python 虚拟环境（含 openharness-ai + FastAPI + Kokoro 等）
+COPY --from=builder /opt/venv /opt/venv
+
+# whisper-cli 二进制
+COPY --from=builder /usr/local/bin/whisper-cli /usr/local/bin/whisper-cli
+
+# Node.js 全局包
+COPY --from=builder /usr/local/lib/node_modules/ /usr/local/lib/node_modules/
+
+# design-taste-frontend 前端构建模板（含 node_modules）
+COPY --from=builder /opt/frontend-template /opt/frontend-template
+
+# AI 模型
+COPY --from=builder /opt/models/ /opt/models/
+
+# Hyperframes bundled Chrome 缓存
+COPY --from=builder /root/.cache/hyperframes/ /root/.cache/hyperframes/
+
+# Chrome Headless Shell（从 docker/chrome/ 本地安装，需先下载 zip）
+COPY docker/chrome/chrome-headless-shell-linux64.zip /tmp/chrome-headless-shell-linux64.zip
+RUN unzip -q /tmp/chrome-headless-shell-linux64.zip -d /opt/ \
+    && ln -s /opt/chrome-headless-shell-linux64/chrome-headless-shell /usr/local/bin/chrome-headless-shell \
+    && rm /tmp/chrome-headless-shell-linux64.zip 2>/dev/null || true
+
+# ── drawio CLI（drawio-skill 核心依赖：--export 导出 PNG/SVG/PDF）──
+# Electron 应用，复用上方 Chrome 同源系统库；xvfb 提供无头 X 服务器，
+# graphviz 供 autolayout.py 可选布局。直连 GitHub（本机已验证可达）。
+# 注意：上方 RUN 末尾已清空 apt lists，此处必须先 update 才能定位 graphviz/xvfb。
+RUN apt-get update -o Acquire::Retries=5 \
+    && curl -fsSL --retry 5 --retry-delay 3 -o /tmp/drawio.deb \
+       "https://github.com/jgraph/drawio-desktop/releases/download/v31.1.8/drawio-amd64-31.1.8.deb" \
+    && apt-get install -y --no-install-recommends /tmp/drawio.deb graphviz xvfb \
+    && rm /tmp/drawio.deb \
+    && apt-get clean && rm -rf /var/lib/apt/lists/*
+
+# ── 环境变量 ──
+# PATH: /root/.local/bin 最优先（包装脚本 oh/ohmo/openharness 在此，拦截调用）
+#       /opt/venv/bin 其次（真实 openharness-ai / uvicorn 等）
+# PYTHONPATH: 仅设计后端源码路径；venv 二进制自动解析自身 site-packages
+ENV PATH="/root/.local/bin:/opt/venv/bin:/usr/local/bin:${PATH}" \
+    PYTHONPATH=/opt/design-agent-backend \
+    CHROME_HEADLESS_BIN=/opt/chrome-headless-shell-linux64/chrome-headless-shell \
+    PRODUCER_HEADLESS_SHELL_PATH=/opt/chrome-headless-shell-linux64/chrome-headless-shell \
+    OPENHARNESS_PERMISSION_MODE=full_auto \
+    ELECTRON_DISABLE_SANDBOX=1 \
+    HYPERFRAMES_AUTO_UPDATE=false \
+    HYPERFRAMES_NO_AUTO_INSTALL=1 \
+    HYPERFRAMES_NO_UPDATE_CHECK=1
+
+WORKDIR /app
+# 产物走 MinIO，不预建视频目录（local 模式自动创建）
+RUN mkdir -p /root/.openharness/skills /root/.openharness/plugins \
+    /root/.local/bin /workspaces
+
+# ── 技能（不 bake，运行时挂载 /opt/oh-skills-builtin）──
+
+# ── 模型路径映射（从 /opt/models 链接到 oh/hyperframes 预期路径）──
+RUN mkdir -p /root/.cache/hyperframes/tts/models /root/.cache/hyperframes/tts/voices \
+             /root/.cache/hyperframes/whisper/models \
+    && ln -sf /opt/models/tts/kokoro-v1.0.onnx /root/.cache/hyperframes/tts/models/kokoro-v1.0.onnx \
+    && ln -sf /opt/models/tts/voices-v1.0.bin /root/.cache/hyperframes/tts/voices/voices-v1.0.bin \
+    && ln -sf /opt/models/whisper/ggml-small.en.bin /root/.cache/hyperframes/whisper/models/ggml-small.en.bin
+
+# ── 技能隔离包装脚本（oh-wrapper.sh 解析 --skill，按需复制技能目录）──
+COPY docker/oh-wrapper.sh /usr/local/bin/oh-wrapper.sh
+
+# 命名策略：真实二进制在 /opt/venv/bin/{oh,ohmo,openharness}，
+# 包装脚本在 /root/.local/bin/（PATH 中优先于 /opt/venv/bin）
+RUN printf '#!/bin/bash\nREAL_BIN=/opt/venv/bin/oh exec /usr/local/bin/oh-wrapper.sh "$@"\n' > /root/.local/bin/oh \
+    && printf '#!/bin/bash\nREAL_BIN=/opt/venv/bin/ohmo exec /usr/local/bin/oh-wrapper.sh "$@"\n' > /root/.local/bin/ohmo \
+    && printf '#!/bin/bash\nREAL_BIN=/opt/venv/bin/openharness exec /usr/local/bin/oh-wrapper.sh "$@"\n' > /root/.local/bin/openharness \
+    && printf '#!/bin/bash\nexec /usr/bin/supervisord -c /etc/supervisor/conf.d/oh-service.conf\n' > /usr/local/bin/oh-serve \
+    && chmod +x /usr/local/bin/oh-wrapper.sh /root/.local/bin/oh /root/.local/bin/ohmo /root/.local/bin/openharness /usr/local/bin/oh-serve
+
+# ── 后端服务代码 ──
+COPY backend /opt/design-agent-backend
+
+# ── 容器进程编排 ──
+COPY docker/supervisord.conf /etc/supervisor/conf.d/oh-service.conf
+
+EXPOSE 8000
+
+ENTRYPOINT ["oh"]
+CMD ["--help"]

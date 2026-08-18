@@ -1,0 +1,9 @@
+node_modules
+# dist 需进构建上下文（容器外构建产物，COPY 进镜像）
+test-results
+playwright-report
+coverage
+*.tsbuildinfo
+.git
+Dockerfile
+.dockerignore

@@ -1,0 +1,20 @@
+# design-agent 平台网关（参考 ppt_agent/docker-compose-gateway.yml）
+# 用法：docker compose -f docker-compose-gateway.yml up -d
+# 访问：http://<host>/design_agent/
+services:
+  gateway:
+    image: nginx:alpine
+    container_name: design-agent-gateway
+    restart: unless-stopped
+    ports:
+      - "80:80"
+    volumes:
+      - ./nginx/gateway.conf:/etc/nginx/nginx.conf:ro
+    extra_hosts:
+      # 使容器内 host.docker.internal 指向宿主机，从而转发到宿主机 5175 上的前端
+      - "host.docker.internal:host-gateway"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

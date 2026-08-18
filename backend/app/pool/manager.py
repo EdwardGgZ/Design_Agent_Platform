@@ -1,0 +1,532 @@
+"""容器预暖池管理器 —— 一会话一容器的底层基础设施。
+
+架构
+
+  每个预暖容器（oh-pool-{0..N-1}）内运行一个 pool_agent 管理进程。
+  WarmPool 通过 HTTP（控制端口）管理容器生命，WarmPoolBackend 通过
+  WebSocket 将 oh 子进程的 stdin/stdout 桥接到 supervisor。
+
+容器生命周期
+
+  IDLE → [acquire] → ASSIGNING → ACTIVE → [release] → RESETTING → IDLE
+
+会话流程
+
+  激活：
+    1. acquire() 选空闲容器
+    2. POST /activate → 容器内 pool_agent
+    3. pool_agent 从 MinIO 恢复存档 → 启动 oh
+    4. WarmPoolBackend 桥接 WS → oh stdin/stdout
+
+  停用：
+    1. release() → pool_agent deactivate
+    2. pool_agent 保存存档到 MinIO → 终止 oh → 清理工作空间
+    3. 容器恢复 IDLE → 等待下一个会话
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from dataclasses import dataclass
+from enum import Enum
+from typing import Any, Optional
+
+import aiohttp
+import aiodocker  # type: ignore[import-untyped]
+
+from app.config import settings
+
+logger = logging.getLogger(__name__)
+
+
+def _parse_mem_limit(value: str | None) -> int:
+    """解析容器内存上限为字节数（支持 g/m/k 后缀与小数）。
+
+    非法/空值回退 0（不限制）并告警，避免 int() 转换崩溃（L6）。
+    """
+    if not value:
+        return 0
+    try:
+        v = value.strip().lower()
+        if v.endswith("g"):
+            return int(float(v[:-1]) * 1024 ** 3)
+        if v.endswith("m"):
+            return int(float(v[:-1]) * 1024 ** 2)
+        if v.endswith("k"):
+            return int(float(v[:-1]) * 1024)
+        return int(float(v))
+    except ValueError:
+        logger.warning("无法解析 container_mem_limit=%r，回退为不限制", value)
+        return 0
+
+
+class PoolSlotState(str, Enum):
+    """槽位状态枚举。"""
+    IDLE = "idle"
+    ASSIGNING = "assigning"
+    ACTIVE = "active"
+    RESETTING = "resetting"
+    DEGRADED = "degraded"
+
+
+@dataclass
+class PoolSlot:
+    """预暖池中的一个槽位（对应一个 Docker 容器）。"""
+    index: int
+    container_name: str
+    control_port: int
+    state: PoolSlotState = PoolSlotState.IDLE
+    session_id: Optional[str] = None
+    tenant_id: Optional[str] = None
+    session_type: Optional[str] = None
+    container_id: Optional[str] = None
+    ws_port: int = 0
+
+    @property
+    def control_url(self) -> str:
+        return f"http://{self.container_name}:{self.control_port}"
+
+    @property
+    def ws_url(self) -> str:
+        # 池侧 WS 应用将 WebSocket 端点挂在 /ws 路径下；
+        # 不带路径的 ws://host:port 会被 Starlette 以 403 拒绝
+        # （WSServerHandshakeError -> 创建会话 500）。
+        return f"ws://{self.container_name}:{self.ws_port}/ws"
+
+
+class WarmPool:
+    """预暖容器池管理器。
+
+    用法::
+
+        pool = WarmPool()
+        await pool.initialize()          # 启动时创建 N 个容器
+
+        slot = await pool.acquire(...)   # 激活会话
+        ws_url = slot.ws_url             # 将客户端 WS 路由到此地址
+
+        await pool.release(slot.index)   # 停用会话，归还容器
+    """
+
+    def __init__(self) -> None:
+        self._size: int = settings.warm_pool_size
+        self._prefix: str = settings.warm_pool_container_prefix
+        self._network: str = settings.warm_pool_network
+        self._control_port_base: int = settings.warm_pool_control_port_base
+        self._ws_port_base: int = settings.warm_pool_ws_port_base
+        self._image: str = settings.session_image
+        self._skills_root: str = settings.skills_root
+        self._slots: list[PoolSlot] = []
+        self._lock = asyncio.Lock()
+        self._session: Optional[aiohttp.ClientSession] = None
+        self._docker: Optional[aiodocker.Docker] = None
+        self._initialized = False
+
+    # ── 初始化 / 关闭 ───────────────────────────────────────────────────
+
+    async def initialize(self) -> None:
+        """预创建全部 N 个容器。"""
+        async with self._lock:
+            if self._initialized:
+                return
+
+            self._session = aiohttp.ClientSession()
+            # DOCKER_HOST 可指向白名单代理（compose 默认 tcp://docker-socket-proxy:2375）
+            self._docker = aiodocker.Docker(url=settings.docker_host or None)
+
+            logger.info("初始化预暖池：%d 个容器（前缀=%s）", self._size, self._prefix)
+
+            # 重启容错：清理同名旧容器，避免 409 Conflict（容器名被占用）
+            await self._cleanup_stale_containers()
+
+            for i in range(self._size):
+                slot = PoolSlot(
+                    index=i,
+                    container_name=f"{self._prefix}-{i}",
+                    control_port=self._control_port_base + i,
+                    ws_port=self._ws_port_base + i,
+                )
+                self._slots.append(slot)
+
+            tasks = [self._create_container(slot) for slot in self._slots]
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+            for i, result in enumerate(results):
+                if isinstance(result, Exception):
+                    logger.error("槽位 %d 初始化失败：%s", i, result)
+                    self._slots[i].state = PoolSlotState.DEGRADED
+
+            idle_count = sum(1 for s in self._slots if s.state == PoolSlotState.IDLE)
+            degraded_count = sum(1 for s in self._slots if s.state == PoolSlotState.DEGRADED)
+            logger.info("预暖池就绪：%d IDLE, %d DEGRADED", idle_count, degraded_count)
+            self._initialized = True
+
+    async def _cleanup_stale_containers(self) -> None:
+        """删除之前遗留的同名容器（运行或已退出），避免创建时报 409 冲突。"""
+        try:
+            existing = await self._docker.containers.list(all=True)
+        except Exception as exc:
+            logger.warning("清理旧容器时列举失败，跳过：%s", exc)
+            return
+        prefix = f"{self._prefix}-"
+        for c in existing:
+            name = c._container.get("Names", [""])[0].lstrip("/")
+            if name.startswith(prefix):
+                try:
+                    await c.delete(force=True)
+                    logger.info("已清理残留预热容器：%s", name)
+                except Exception as exc:
+                    logger.warning("清理容器 %s 失败：%s", name, exc)
+        # 等待 daemon 释放容器名，避免后续 create 立即 409 竞态
+        await asyncio.sleep(1.0)
+
+    async def shutdown(self) -> None:
+        """优雅关闭：停用活跃会话 → 移除全部容器。"""
+        logger.info("正在关闭预暖池...")
+        tasks = []
+        for slot in self._slots:
+            if slot.state == PoolSlotState.ACTIVE:
+                tasks.append(self._force_reset_slot(slot))
+            else:
+                tasks.append(self._remove_container(slot))
+        await asyncio.gather(*tasks, return_exceptions=True)
+        if self._session:
+            await self._session.close()
+        if self._docker:
+            await self._docker.close()
+        logger.info("预暖池已关闭")
+
+    # ── 容器生命周期 ────────────────────────────────────────────────────
+
+    async def _create_container(self, slot: PoolSlot) -> None:
+        """创建并启动单个池容器。"""
+        logger.info("创建容器 %s（控制端口=%d, WS端口=%d）",
+                     slot.container_name, slot.control_port, slot.ws_port)
+
+        env_list = [
+            f"CONTROL_PORT={slot.control_port}",
+            f"WS_PORT={slot.ws_port}",
+            f"MINIO_ENDPOINT={settings.minio_endpoint or 'minio:9000'}",
+            f"MINIO_ACCESS_KEY={settings.minio_access_key.get_secret_value() if settings.minio_access_key else 'minioadmin'}",
+            f"MINIO_SECRET_KEY={settings.minio_secret_key.get_secret_value() if settings.minio_secret_key else 'minioadmin'}",
+            f"SESSION_MINIO_BUCKET={settings.session_minio_bucket}",
+            f"SESSION_MINIO_PREFIX={settings.session_minio_prefix}",
+            f"MINIO_SECURE={'true' if settings.minio_secure else 'false'}",
+            # 不注入 OPENHARNESS_BIN：pool_agent 回退真二进制 /opt/venv/bin/oh，
+            # 绕过 oh-wrapper（无 --skill 时全量复制技能）
+            f"SKILLS_ROOT={self._skills_root}",
+            f"WORKSPACE_ROOT={settings.workspace_root}",
+            f"WORKSPACE_SYNC_IGNORE={settings.workspace_sync_ignore}",
+        ]
+        # 模型网关配置同步（来自 .env）：容器内裸 `oh` 直接可用，
+        # 无需手动 --api-key/--base-url。CLI 参数（supervisor 注入的
+        # --model/--api-key）优先级更高，平台链路不受影响。
+        if settings.model_api_key and "PLACEHOLDER" not in settings.model_api_key:
+            env_list.append(f"OPENAI_API_KEY={settings.model_api_key}")
+        if settings.model_base_url and "TODO" not in settings.model_base_url:
+            env_list.append(f"OPENHARNESS_BASE_URL={settings.model_base_url}")
+        if settings.model_api_format:
+            env_list.append(f"OPENHARNESS_API_FORMAT={settings.model_api_format}")
+        default_model = (settings.model_options or "").split(",")[0].strip()
+        if default_model:
+            env_list.append(f"OPENHARNESS_MODEL={default_model}")
+        # 完整模型列表：pool_agent 启动时写入 settings.json 的 allowed_models，
+        # 使容器内裸 `oh` 可多模型切换（见 app/pool/agent.py::_ensure_settings_json）
+        if settings.model_options:
+            env_list.append(f"MODEL_OPTIONS={settings.model_options}")
+
+        container_config: dict[str, Any] = {
+            "Cmd": ["-m", "app.pool.agent"],
+            "Entrypoint": ["python"],
+            "Image": self._image,
+            "Hostname": slot.container_name,
+            "Env": env_list,
+            "HostConfig": {
+                "NetworkMode": self._network,
+                "Memory": _parse_mem_limit(settings.container_mem_limit),
+                "NanoCpus": int(settings.container_cpus * 1e9) if settings.container_cpus else 0,
+                "PidsLimit": settings.container_pids_limit,
+                # 挂载宿主当前源码（与 backend 同源）覆盖镜像内可能过期的
+                # 代码 —— 只读挂载：容器内 oh 以 full_auto 运行，绝不可
+                # 写宿主网关源码（安全加固）。
+                "Binds": (
+                    [f"{settings.host_backend_dir}:/opt/design-agent-backend:ro"]
+                    if settings.host_backend_dir
+                    else []
+                ),
+            },
+            "Labels": {
+                "oh.pool": "warm",
+                "oh.pool.slot": str(slot.index),
+            },
+        }
+
+        binds = [b.strip() for b in settings.container_binds.split(",") if b.strip()]
+        # 覆盖镜像内可能过期的源码：挂载宿主当前源码（与 backend 同源），
+        # 否则池容器运行镜像内的旧代码（如 session.py 的 IndentationError）。
+        # 只读：容器内不可写网关源码（安全加固）。
+        if settings.host_backend_dir:
+            source_bind = f"{settings.host_backend_dir}:/opt/design-agent-backend:ro"
+            if source_bind not in binds:
+                binds.append(source_bind)
+        # 技能热更新：宿主机 skills/ 挂载覆盖镜像内置 /opt/oh-skills-builtin，
+        # oh-wrapper.sh 启动时从此源复制到各技能目录（无需重建镜像）。
+        if settings.host_skills_dir:
+            skills_bind = f"{settings.host_skills_dir}:/opt/oh-skills-builtin:ro"
+            if skills_bind not in binds:
+                binds.append(skills_bind)
+        container_config["HostConfig"]["Binds"] = binds
+
+        container_config.setdefault("ExposedPorts", {})
+        container_config["ExposedPorts"][f"{slot.ws_port}/tcp"] = {}
+        container_config["HostConfig"].setdefault("PortBindings", {})
+        container_config["HostConfig"]["PortBindings"][f"{slot.ws_port}/tcp"] = [
+            {"HostPort": str(slot.ws_port)}
+        ]
+
+        try:
+            c = await self._docker.containers.create(config=container_config, name=slot.container_name)  # type: ignore[union-attr]
+            slot.container_id = c.id
+            await c.start()
+            logger.info("容器 %s 已启动（docker_id=%s）", slot.container_name, c.id[:12])
+
+            await self._wait_for_agent(slot, timeout=90.0)
+            slot.state = PoolSlotState.IDLE
+            logger.info("容器 %s 就绪（IDLE）", slot.container_name)
+
+        except Exception as exc:
+            logger.error("创建容器 %s 失败：%s", slot.container_name, exc)
+            slot.state = PoolSlotState.DEGRADED
+            try:
+                existing = await self._docker.containers.get(slot.container_name)  # type: ignore[union-attr]
+                await existing.delete(force=True)
+            except Exception:
+                pass
+
+    async def _wait_for_agent(self, slot: PoolSlot, timeout: float = 30.0) -> None:
+        """轮询 agent 健康检查直到就绪。"""
+        deadline = asyncio.get_event_loop().time() + timeout
+        while asyncio.get_event_loop().time() < deadline:
+            try:
+                async with self._session.get(  # type: ignore[union-attr]
+                    f"{slot.control_url}/health", timeout=aiohttp.ClientTimeout(total=3),
+                ) as resp:
+                    if resp.status == 200:
+                        return
+            except Exception:
+                pass
+            await asyncio.sleep(0.5)
+        raise TimeoutError(f"Agent {slot.container_name} 在 {timeout}s 内未就绪")
+
+    async def _remove_container(self, slot: PoolSlot) -> None:
+        """移除 Docker 容器。"""
+        try:
+            c = await self._docker.containers.get(slot.container_id or slot.container_name)  # type: ignore[union-attr]
+            await c.stop(timeout=5)
+            await c.delete(force=True)
+            logger.info("已移除容器 %s", slot.container_name)
+        except Exception as exc:
+            logger.warning("移除容器 %s 失败：%s", slot.container_name, exc)
+
+    async def _force_reset_slot(self, slot: PoolSlot) -> None:
+        """强制重置槽位（关闭时使用）。"""
+        try:
+            async with self._session.post(  # type: ignore[union-attr]
+                f"{slot.control_url}/reset",
+                timeout=aiohttp.ClientTimeout(total=15),
+            ) as resp:
+                if resp.status == 200:
+                    slot.state = PoolSlotState.IDLE
+        except Exception:
+            pass
+
+    # ── acquire / release（核心 API）────────────────────────────────────
+
+    async def acquire(
+        self,
+        *,
+        session_id: str,
+        tenant_id: str,
+        session_type: str,
+        extra_args: Optional[list[str]] = None,
+        env_vars: Optional[dict[str, str]] = None,
+        timeout: float = 30.0,
+    ) -> PoolSlot:
+        """获取一个 IDLE 容器用于新会话。
+
+        返回分配的槽位。调用方应将客户端 WS 路由到 slot.ws_url。
+        """
+        deadline = asyncio.get_event_loop().time() + timeout
+        last_error: Optional[Exception] = None
+
+        while True:
+            # 锁内原子认领：IDLE → ASSIGNING（避免并发重复分配同一槽位）
+            async with self._lock:
+                idle = None
+                for slot in self._slots:
+                    if slot.state == PoolSlotState.IDLE:
+                        idle = slot
+                        break
+                if idle is not None:
+                    idle.state = PoolSlotState.ASSIGNING
+
+            if idle is None:
+                if asyncio.get_event_loop().time() >= deadline:
+                    raise RuntimeError(
+                        f"无空闲容器可用（池大小={self._size}），所有槽位繁忙"
+                    )
+                await asyncio.sleep(0.5)
+                continue
+
+            slot = idle
+            logger.info(
+                "分配到槽位 %d（%s），会话=%s，租户=%s，类型=%s",
+                slot.index, slot.container_name, session_id, tenant_id, session_type,
+            )
+
+            try:
+                body = {
+                    "session_id": session_id,
+                    "tenant_id": tenant_id,
+                    "session_type": session_type,
+                    "extra_args": extra_args or [],
+                    "env_vars": env_vars or {},
+                }
+                async with self._session.post(  # type: ignore[union-attr]
+                    f"{slot.control_url}/activate",
+                    json=body,
+                    timeout=aiohttp.ClientTimeout(total=60),
+                ) as resp:
+                    if resp.status != 200:
+                        text = await resp.text()
+                        raise RuntimeError(f"Agent 激活失败：{resp.status} {text}")
+                    data = await resp.json()
+                    logger.info("Agent %s 已激活会话 %s：%s", slot.container_name, session_id, data)
+
+                slot.session_id = session_id
+                slot.tenant_id = tenant_id
+                slot.session_type = session_type
+                slot.state = PoolSlotState.ACTIVE
+                return slot
+
+            except BaseException:
+                # 认领后（ASSIGNING）到成功前的任何退出路径（含客户端
+                # 请求取消触发的 CancelledError）都必须归还槽位，
+                # 否则槽位永久卡在 ASSIGNING，既不可 acquire 也不可 release。
+                slot.state = PoolSlotState.IDLE
+                raise
+            except Exception as exc:
+                # L6：激活失败槽位归还 IDLE，超时前继续尝试其他空闲槽位，
+                # 而不是立即抛错让会话创建失败。
+                slot.state = PoolSlotState.IDLE
+                last_error = exc
+                logger.error("获取槽位 %d 失败，继续尝试其他槽位", slot.index, exc_info=True)
+                if asyncio.get_event_loop().time() >= deadline:
+                    raise last_error
+
+    async def release(self, slot_index: int, timeout: float = 60.0) -> None:
+        """归还容器到池中（保存到 MinIO → 重置）。"""
+        slot = self._slots[slot_index]
+        if slot.state != PoolSlotState.ACTIVE:
+            logger.warning("槽位 %d 非 ACTIVE 状态（%s），跳过归还", slot_index, slot.state)
+            return
+
+        logger.info("归还槽位 %d，会话=%s", slot_index, slot.session_id)
+        slot.state = PoolSlotState.RESETTING
+
+        reset_ok = False
+        try:
+            async with self._session.post(  # type: ignore[union-attr]
+                f"{slot.control_url}/deactivate",
+                json={},
+                timeout=aiohttp.ClientTimeout(total=timeout),
+            ) as resp:
+                if resp.status != 200:
+                    text = await resp.text()
+                    logger.warning("Agent deactivate 返回 %d：%s", resp.status, text)
+                else:
+                    reset_ok = True
+                    logger.info("槽位 %d 已停用", slot_index)
+
+        except Exception as exc:
+            logger.error("停用槽位 %d 失败：%s", slot_index, exc)
+            try:
+                async with self._session.post(  # type: ignore[union-attr]
+                    f"{slot.control_url}/reset",
+                    timeout=aiohttp.ClientTimeout(total=10),
+                ) as resp:
+                    reset_ok = resp.status == 200
+            except Exception:
+                pass
+        finally:
+            slot.session_id = None
+            slot.tenant_id = None
+            slot.session_type = None
+            if not reset_ok:
+                # 停用与重置均失败：容器内可能仍残留上一会话的 oh 进程
+                # 与数据，绝不能直接回 IDLE 复用 —— 重建容器；仍失败则
+                # 标记 DEGRADED 等待人工/下次启动恢复。
+                logger.warning("槽位 %d 停用与重置均失败，重建容器", slot_index)
+                try:
+                    await self._remove_container(slot)
+                    await self._create_container(slot)
+                except Exception as exc:
+                    logger.error("槽位 %d 重建失败：%s", slot_index, exc)
+                    slot.state = PoolSlotState.DEGRADED
+            else:
+                slot.state = PoolSlotState.IDLE
+                logger.info("槽位 %d 回到 IDLE", slot_index)
+
+    # ── 查询 ────────────────────────────────────────────────────────────
+
+    async def get_status(self) -> dict[str, Any]:
+        """返回池健康概要。"""
+        return {
+            "total_slots": self._size,
+            "idle": sum(1 for s in self._slots if s.state == PoolSlotState.IDLE),
+            "active": sum(1 for s in self._slots if s.state == PoolSlotState.ACTIVE),
+            "assigning": sum(1 for s in self._slots if s.state == PoolSlotState.ASSIGNING),
+            "resetting": sum(1 for s in self._slots if s.state == PoolSlotState.RESETTING),
+            "degraded": sum(1 for s in self._slots if s.state == PoolSlotState.DEGRADED),
+            "slots": [
+                {
+                    "index": s.index,
+                    "container_name": s.container_name,
+                    "state": s.state.value,
+                    "session_id": s.session_id,
+                    "tenant_id": s.tenant_id,
+                    "session_type": s.session_type,
+                    "control_port": s.control_port,
+                    "ws_port": s.ws_port,
+                }
+                for s in self._slots
+            ],
+        }
+
+    async def get_session_slot(self, session_id: str) -> Optional[PoolSlot]:
+        """查找某个会话所在的槽位。"""
+        for s in self._slots:
+            if s.state == PoolSlotState.ACTIVE and s.session_id == session_id:
+                return s
+        return None
+
+    def id_to_index(self, session_id: str) -> Optional[int]:
+        """根据 session_id 映射到槽位索引。"""
+        for s in self._slots:
+            if s.state == PoolSlotState.ACTIVE and s.session_id == session_id:
+                return s.index
+        return None
+
+
+# ── 单例 ────────────────────────────────────────────────────────────────
+
+_warm_pool: Optional[WarmPool] = None
+
+
+async def get_warm_pool() -> WarmPool:
+    """获取全局预暖池单例（延迟初始化）。"""
+    global _warm_pool
+    if _warm_pool is None:
+        _warm_pool = WarmPool()
+        await _warm_pool.initialize()
+    return _warm_pool

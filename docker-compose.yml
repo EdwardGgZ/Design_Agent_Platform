@@ -1,0 +1,144 @@
+# ============================================================================
+# Design Agent Platform (Design_Agent_Platform) — Monorepo Docker Compose
+# 基于 OpenHarness，集成三大设计技能：
+#   - design-taste-frontend : UI 原型设计
+#   - drawio-skill          : 架构图 / DrawIO 设计
+#   - hyperframes           : 宣传视频生成
+# ============================================================================
+name: design-agent-platform
+# 基础服务模板（顶层 x- 扩展字段：Compose 规范保证忽略、不实例化容器；
+x-openharness-base: &oh_base
+  image: design-agent-backend:latest
+  stdin_open: true
+  tty: true
+  shm_size: 256g
+
+services:
+  # ---- PostgreSQL（账号密码统一在 .env 管理，默认 dap/123456）----
+  postgres:
+    image: postgres:16-alpine
+    container_name: openharness-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-dap}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-123456}
+      POSTGRES_DB: ${POSTGRES_DB:-dap}
+    volumes:
+      - ./data/postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-dap}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # ---- MinIO（对象存储）----
+  # bucket `design-agent` 内按 {login_name}/{session_id}/ 组织租户会话数据
+  minio:
+    image: minio/minio:latest
+    container_name: openharness-minio
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:-dap}
+      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:-dap123456}
+    volumes:
+      - ./data/minio:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # ---- Design Agent Backend ----
+  # 支持三大设计技能：design-taste-frontend / drawio-skill / hyperframes
+  backend:
+    <<: *oh_base
+    container_name: design-agent-backend
+    working_dir: /opt/design-agent-backend
+    entrypoint: ["bash", "-c", "cd /opt/design-agent-backend && exec /opt/venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8001 --workers 1"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8001:8001"
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      - PYTHONUNBUFFERED=1
+      # Database（账号密码统一在 .env 管理，默认 dap/123456）
+      - DB_URL=postgresql+asyncpg://${POSTGRES_USER:-dap}:${POSTGRES_PASSWORD:-123456}@postgres:5432/${POSTGRES_DB:-dap}
+      - DB_SYNC_URL=postgresql+psycopg://${POSTGRES_USER:-dap}:${POSTGRES_PASSWORD:-123456}@postgres:5432/${POSTGRES_DB:-dap}
+      - DB_MIGRATION_URL=postgresql+asyncpg://${POSTGRES_USER:-dap}:${POSTGRES_PASSWORD:-123456}@postgres:5432/${POSTGRES_DB:-dap}
+      # Paths
+      - WORKSPACE_ROOT=/workspaces
+      - SKILLS_ROOT=/skills
+      # Chrome / Hyperframes
+      - PRODUCER_HEADLESS_SHELL_PATH=/opt/chrome-headless-shell-linux64/chrome-headless-shell
+      - CHROME_HEADLESS_BIN=/opt/chrome-headless-shell-linux64/chrome-headless-shell
+      - HYPERFRAMES_AUTO_UPDATE=false
+      - HYPERFRAMES_NO_AUTO_INSTALL=1
+      - HYPERFRAMES_NO_UPDATE_CHECK=1
+      # 模型网关（OpenAI 兼容；外网测试用 DeepSeek 官方 API）— 通过 .env 配置
+      - MODEL_BASE_URL=${MODEL_BASE_URL:-https://api.deepseek.com}
+      - MODEL_API_KEY=${MODEL_API_KEY:-sk-REPLACE_WITH_YOUR_DEEPSEEK_KEY}
+      - MODEL_API_FORMAT=${MODEL_API_FORMAT:-openai}
+      - MODEL_OPTIONS=${MODEL_OPTIONS:-deepseek-v4-flash,deepseek-v4-pro}
+      # 会话运行时 / 预暖池（warm_pool 模式启动时预热 WARM_POOL_SIZE 个容器）
+      - SESSION_RUNTIME=${SESSION_RUNTIME:-warm_pool}
+      - WARM_POOL_SIZE=${WARM_POOL_SIZE:-3}
+      - WARM_POOL_NETWORK=${WARM_POOL_NETWORK:-design-agent-platform_default}
+      # 单轮对话超时：设计技能完整轮次（模板探索+生成+截图验证）常超
+      # 默认 900s，会被误杀成 timed out（默认 2700s = 45 分钟）
+      - TURN_TIMEOUT_SECONDS=${TURN_TIMEOUT_SECONDS:-2700}
+      - PYTHONDONTWRITEBYTECODE=1
+      # 宿主机技能目录（绝对路径）：挂载到池容器 /opt/oh-skills-builtin（覆盖镜像内置，热更新）。
+      # 在 .env 配置 HOST_SKILLS_DIR=实际绝对路径；留空则不挂载，用镜像内置技能。
+      - HOST_SKILLS_DIR=${HOST_SKILLS_DIR:-}
+      # 宿主机后端源码目录（绝对路径）：挂载到池容器 /opt/design-agent-backend（覆盖镜像内置，热更新）。
+      # 在 .env 配置 HOST_BACKEND_DIR=实际绝对路径；留空则不挂载，用镜像内置代码。
+      - HOST_BACKEND_DIR=${HOST_BACKEND_DIR:-}
+      # CORS — 通过 .env 配置
+      - CORS_ORIGINS=${CORS_ORIGINS:-}
+      # MinIO — 通过 .env 配置凭据（默认 dap/123456）
+      - MINIO_ENDPOINT=minio:9000
+      - MINIO_ACCESS_KEY=${MINIO_ACCESS_KEY:-dap}
+      - MINIO_SECRET_KEY=${MINIO_SECRET_KEY:-123456}
+      - MINIO_BUCKET=${MINIO_BUCKET:-design-agent}
+      # 产物存储：容器内工作区/视频目录均为可丢弃运行态（会话持久化只走 MinIO），
+      # 产物登记必须落到 S3 兼容存储（同一 MinIO），避免重启丢失。
+      - STORAGE_KIND=s3
+      - S3_ENDPOINT=http://minio:9000
+      - S3_BUCKET=${S3_BUCKET:-design-agent}
+      - S3_REGION=us-east-1
+      - S3_ACCESS_KEY=${MINIO_ACCESS_KEY:-dap}
+      - S3_SECRET_KEY=${MINIO_SECRET_KEY:-123456}
+    volumes:
+      # 源码只读挂载
+      - ./backend:/opt/design-agent-backend:ro
+      # 技能源（不 bake）：backend 与池容器共用
+      - ./skills:/opt/oh-skills-builtin:ro
+      # 会话诊断日志（后端调试）
+      - ./data/logs:/workspaces/logs
+      # docker.sock：预暖池创建 oh 会话容器所需（内网部署）
+      - /var/run/docker.sock:/var/run/docker.sock
+      # 技能目录（平台读取，热更新）
+      - ./skills:/skills:ro
+
+  # ---- 前端（反代 backend :8001）----
+  # 访问：http://localhost:5175
+  design-frontend:
+    image: design-agent-frontend:latest
+    container_name: openharness-design-frontend
+    environment:
+      # Session-service coordinates for the standalone nginx reverse-proxy
+      # (video capability domain only; demo domains run fully client-side).
+      SESSION_HOST: backend
+      SESSION_PORT: "8001"
+    volumes:
+      # 开发调试：dist 在容器外构建（npm run build），挂载后改代码即生效，无需重建镜像
+      - ./frontend/dist:/usr/share/nginx/html
+    depends_on:
+      - backend
+    ports:
+      - "5175:80"
+    restart: unless-stopped

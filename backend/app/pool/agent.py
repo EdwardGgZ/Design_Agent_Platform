@@ -1,0 +1,933 @@
+"""容器代理（Pool Agent）—— 预暖池内每个容器执行的轻量服务。
+
+职责
+  - 管理 oh（openhands）子进程生命周期
+  - 激活会话时从 MinIO 按 session_type 拉取对应存档（委托 skills 模块）
+  - 停用会话时按 session_type 推送存档到 MinIO（委托 skills 模块）
+  - WebSocket 双向转发（控制端口 ↔ oh 的 stdin/stdout）
+  - 会话结束重置容器到初始状态
+
+部署方式
+  每个预暖容器内以独立进程运行，监听控制端口 + WS 端口。
+  后端父进程通过 HTTP（控制端口）和 WebSocket（WS 端口）与之通信。
+
+存档策略（按会话类型，委托 skills 模块实现）:
+  design-taste-frontend → project.tar.gz  （全工程，排除 node_modules/）
+  drawio-skill          → diagrams.tar.gz （仅 .drawio / .png / .svg）
+  hyperframes           → videos.zip       （videos/ 目录）
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import shutil
+import signal
+import sys
+import tarfile
+from datetime import datetime, timezone
+from io import BytesIO
+from pathlib import Path
+from typing import Optional
+from urllib.parse import quote
+
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import JSONResponse, Response
+from minio import Minio
+from minio.error import S3Error
+import uvicorn
+from uvicorn import Server as UvicornServer
+
+# ── 常量 ────────────────────────────────────────────────────────────────
+
+logger = logging.getLogger("oh.pool_agent")
+
+MINIO_ENDPOINT = os.getenv("MINIO_ENDPOINT", "minio:9000")
+MINIO_ACCESS_KEY = os.getenv("MINIO_ACCESS_KEY", "minioadmin")
+MINIO_SECRET_KEY = os.getenv("MINIO_SECRET_KEY", "minioadmin")
+MINIO_BUCKET = os.getenv("MINIO_BUCKET", os.getenv("SESSION_MINIO_BUCKET", "design-agent"))
+MINIO_PREFIX = os.getenv("MINIO_PREFIX", os.getenv("SESSION_MINIO_PREFIX", ""))
+MINIO_SECURE = os.getenv("MINIO_SECURE", "false").lower() in ("1", "true", "yes")
+
+WORKSPACE_ROOT = Path(os.getenv("WORKSPACE_ROOT", "/workspaces"))
+
+CONTROL_PORT = int(os.getenv("CONTROL_PORT", "9000"))
+WS_PORT = int(os.getenv("WS_PORT", "9200"))
+
+# ── 全局状态 ────────────────────────────────────────────────────────────
+
+_pod_state: dict = {
+    "tenant_id": "",
+    "session_id": "",
+    "session_type": "",
+    "active": False,
+}
+_oh_proc: Optional[asyncio.subprocess.Process] = None  # type: ignore[type-arg]
+_active_lock = asyncio.Lock()
+_ws_clients: list[WebSocket] = []
+_stdout_task: Optional[asyncio.Task[None]] = None
+_buffered_stdout: list[bytes] = []
+_buffered_stdout_max = 500
+# oh stdout 单行读取上限：asyncio StreamReader 默认 limit=64KB，oh 在 write_file
+# 等大内容工具后会在单行内回显大块数据（>64KB 且无换行符）时抛
+# "Separator is not found, and chunk exceed the limit" → 读取器崩溃 → 误判
+# 进程退出 → 后端 turn_error。调大上限并防御性恢复（见 _buffer_stdout）。
+_OH_STDOUT_LIMIT = 64 * 1024 * 1024  # 64MB
+# 主动停用标志：_stop_oh 置位后，stdout EOF 不再广播退出码/关闭 WS
+#（正常停用场景退出码无诊断价值，避免噪音）
+_stopping = False
+
+
+# ── MinIO 工具函数 ──────────────────────────────────────────────────────
+
+def _get_minio() -> Minio:
+    """创建 MinIO 客户端。"""
+    return Minio(
+        MINIO_ENDPOINT,
+        access_key=MINIO_ACCESS_KEY,
+        secret_key=MINIO_SECRET_KEY,
+        secure=MINIO_SECURE,
+    )
+
+
+def _session_key(tenant_id: str, session_id: str, filename: str) -> str:
+    """构建 MinIO 对象 Key。"""
+    base = f"{tenant_id}/{session_id}/{filename}"
+    return f"{MINIO_PREFIX}/{base}" if MINIO_PREFIX else base
+
+
+def _session_state_dir(session_id: str) -> Path:
+    """容器内 oh 会话快照目录（与 openharness 的 get_project_session_dir 一致）。
+
+    快照文件 session-{sid}.json / latest.json 按 cwd 路径哈希组织，目录名
+    为 {cwd.name}-{sha1(cwd)[:12]}。必须复用 oh 自身的函数计算，保证
+    --resume 恢复时能命中同一目录（后端 derive_session_id 同源）。
+    """
+    from openharness.services.session_storage import get_project_session_dir
+
+    return get_project_session_dir(WORKSPACE_ROOT / session_id)
+
+
+# ── 技能按需分发 ───────────────────────────────────────────────────────
+
+def _sync_skills(session_type: str) -> None:
+    """按 session_type 把所需技能复制到容器技能目录（按需分发）。
+
+    技能源 /opt/oh-skills-builtin 由宿主机 skills/ 只读挂载（热更新，
+    无需重建镜像）；目标目录与 oh-wrapper.sh 保持一致。依赖映射：
+    hyperframes → pptx-to-html（SkillConfig.depends_on）。
+    """
+    try:
+        from app.plugins.registry import get_skill_config
+
+        cfg = get_skill_config(session_type)
+        skill_dirs = [cfg.skill_dir] + list(cfg.depends_on or [])
+    except Exception:
+        skill_dirs = []
+    if not skill_dirs:
+        logger.info("会话类型 %s 无技能可分发", session_type)
+        return
+
+    source = Path("/opt/oh-skills-builtin")
+    targets = [
+        Path("/root/.openharness/skills"),
+        Path("/app/skills"),
+        Path("/workspaces/skills"),
+    ]
+    for target in targets:
+        try:
+            # 清空后只复制指定技能，防容器复用残留
+            target.mkdir(parents=True, exist_ok=True)
+            for leftover in target.iterdir():
+                shutil.rmtree(leftover, ignore_errors=True)
+            for name in skill_dirs:
+                src = source / name
+                if not src.is_dir():
+                    logger.warning("技能源缺失：%s", src)
+                    continue
+                shutil.copytree(src, target / name)
+        except Exception as exc:
+            logger.warning("技能复制失败（%s→%s）: %s", session_type, target, exc)
+    logger.info("已按需分发技能 %s（会话类型=%s）", skill_dirs, session_type)
+
+
+# ── oh 进程管理 ─────────────────────────────────────────────────────────
+
+
+def _resolve_system_prompt(args: list[str]) -> list[str]:
+    """把 --append-system-prompt 转换为 --system-prompt（backend 模式兼容）。
+
+    openharness 的 --backend-only 主流程（run_repl → run_backend_host）不接收
+    --append-system-prompt 参数，CLI 解析后静默丢弃 —— 技能身份提示词从未进入
+    系统提示词（模型仍以底层平台身份自居）。改用 --system-prompt 全量替换：
+    值为容器内默认基础提示词 + 技能提示词，与 append 语义等价（护栏紧跟
+    基础提示词之后，最终提示词仍会追加 Environment/Reasoning/Skills 等段）。
+    """
+    # 收集所有 --append-system-prompt 的值并合并（可能叠加多个护栏），
+    # 其余参数原样保留。
+    appended_parts: list[str] = []
+    rest: list[str] = []
+    i = 0
+    while i < len(args):
+        if args[i] == "--append-system-prompt" and i + 1 < len(args):
+            appended_parts.append(args[i + 1])
+            i += 2
+        else:
+            rest.append(args[i])
+            i += 1
+    if not appended_parts:
+        return args
+    appended = "\n\n".join(p for p in appended_parts if p)
+    base = ""
+    try:
+        from openharness.prompts.system_prompt import _BASE_SYSTEM_PROMPT
+
+        base = _BASE_SYSTEM_PROMPT
+    except ImportError:
+        # 无 openharness 的环境（网关后端仅透传 extra_args）：退化为仅技能提示词
+        base = ""
+    # 剥离基础提示词开头的固定平台身份（"You are OpenHarness..."），避免与
+    # 技能角色护栏直接冲突——模型更易遵循首个出现的身份描述。
+    _PLATFORM_IDENTITY = "You are OpenHarness, an open-source AI coding assistant CLI."
+    if base.startswith(_PLATFORM_IDENTITY):
+        base = (
+            "You are an AI assistant working inside the OpenHarness platform."
+            + base[len(_PLATFORM_IDENTITY):]
+        )
+    return rest + ["--system-prompt", f"{base}\n\n{appended}".strip()]
+
+
+async def _start_oh(
+    session_id: str, tenant_id: str, session_type: str,
+    llm_config: Optional[dict] = None,
+    env_vars: Optional[dict] = None,
+    extra_args: Optional[list[str]] = None,
+    resume: bool = False,
+) -> None:
+    """启动 oh 子进程，设置工作目录和工作空间环境变量。"""
+    global _oh_proc, _stdout_task, _stopping
+    # 新生命周期开始：复位主动停用标志，使意外退出时能广播诊断/EOF
+    _stopping = False
+    cwd = str(WORKSPACE_ROOT / session_id)
+    env = os.environ.copy()
+    env["OH_SESSION_ID"] = session_id
+    env["OH_TENANT_ID"] = tenant_id
+    env["OH_SESSION_TYPE"] = session_type
+    env["OH_CWD"] = cwd
+
+    if llm_config:
+        env.update(_flatten_llm_env(llm_config))
+    if env_vars:
+        # 后端经 /activate 注入的 env_vars（OPENAI_API_KEY 等 provider 凭据），
+        # 缺少时 oh 无法解析凭据，启动后不会发出 ready 事件。
+        # 过滤配置/数据目录重定向（OPENHARNESS_CONFIG_DIR / OPENHARNESS_DATA_DIR）：
+        # 那是本地进程模式（多用户共享后端容器）的隔离手段，指向后端容器的
+        # /tenants 路径；池容器里该目录为空，oh 会据此写快照 / 找快照，
+        # 导致 --resume 报 "Session not found"。池容器用默认 ~/.openharness：
+        # settings.json 由 _ensure_settings_json 生成，快照由方案 A 归档/恢复。
+        env.update({
+            k: str(v) for k, v in env_vars.items()
+            if k not in ("OPENHARNESS_CONFIG_DIR", "OPENHARNESS_DATA_DIR")
+        })
+
+    # 与本地进程后端（app/runtime/process.py build_command）保持一致：
+    # 使用 openharness-ai 提供的 oh CLI（--backend-only），而非 python -m openhands.cli。
+    # 直接运行真实二进制（默认 /opt/venv/bin/oh，可由 OPENHARNESS_BIN 覆盖）绕过
+    # oh-wrapper.sh：技能已由 _sync_skills 按需分发（wrapper 会全量复制 + 其
+    # node_modules 兜底在池容器不适用——/app/frontend 不存在）；permission-mode
+    # 由本处注入。manager._create_container 已注入 OPENHARNESS_BIN 环境变量。
+    openharness_bin = os.getenv("OPENHARNESS_BIN", "/opt/venv/bin/oh")
+    permission_mode = os.getenv("OPENHARNESS_PERMISSION_MODE", "full_auto")
+    args = [
+        openharness_bin,
+        "--backend-only",
+        "--cwd", cwd,
+        "--permission-mode", permission_mode,
+    ]
+    api_key = os.getenv("AGENT_API_KEY")
+    if api_key:
+        args += ["--api-key", api_key]
+    if resume and session_id:
+        # 仅当从存档恢复时使用 --resume；全新会话传 --resume 会让
+        # oh 因“Session not found”直接退出（无 ready 事件）。
+        # 恢复 ID 固定用 latest：快照内 session_id 是 oh 内部随机 id
+        # （uuid4().hex[:12]），与平台 derive 会话 id 不一致，传 derive
+        # id 会命中不了任何快照文件；load_session_by_id 对 "latest"
+        # 特判返回 latest.json（session_storage.py）。
+        args += ["--resume", "latest"]
+    if extra_args:
+        # 与本地进程后端一致：--model/--base-url/--api-key/--api-format 等
+        # 网关参数由后端合并注入（app/session/supervisor.py::_apply_model_gateway）
+        # backend 模式不支持 --append-system-prompt（oh CLI 解析后丢弃），
+        # 这里转换为 --system-prompt 全量替换（默认基础提示词 + 技能提示词）。
+        args += list(_resolve_system_prompt(list(extra_args)))
+    logger.info("启动 oh 子进程: %s (cwd=%s)", args, cwd)
+
+    _oh_proc = await asyncio.create_subprocess_exec(
+        *args,
+        cwd=cwd,
+        env=env,
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        # stderr 合并到 stdout：oh 的崩溃 traceback 才会进入 WS 广播与
+        # 后端会话日志；独立 PIPE 且无读取方时，traceback 会永久丢失在
+        # 管道缓冲区（进程静默退出原因无法排查），缓冲满时还会阻塞 oh。
+        stderr=asyncio.subprocess.STDOUT,
+        # 关键：默认 limit=64KB，oh 单行回显大内容（write_file 等）会抛
+        # "Separator is not found, and chunk exceed the limit" 导致读取器
+        # 崩溃、误判进程退出。调大至 64MB。
+        limit=_OH_STDOUT_LIMIT,
+    )
+    _stdout_task = asyncio.create_task(_buffer_stdout())
+    logger.info("oh 子进程已启动 (pid=%d)", _oh_proc.pid)
+
+
+async def _stop_oh() -> None:
+    """优雅终止 oh 子进程（SIGTERM → 10 秒 → SIGKILL）。"""
+    global _oh_proc, _stdout_task, _buffered_stdout, _stopping
+
+    _stopping = True
+    if _stdout_task and not _stdout_task.done():
+        _stdout_task.cancel()
+        try:
+            await _stdout_task
+        except asyncio.CancelledError:
+            pass
+    _stdout_task = None
+
+    if _oh_proc and _oh_proc.returncode is None:
+        logger.info("终止 oh (pid=%d)", _oh_proc.pid)
+        try:
+            _oh_proc.send_signal(signal.SIGTERM)
+            await asyncio.wait_for(_oh_proc.wait(), timeout=10)
+        except asyncio.TimeoutError:
+            logger.warning("强制杀死 oh (pid=%d)", _oh_proc.pid)
+            _oh_proc.kill()
+            await _oh_proc.wait()
+    _oh_proc = None
+
+    # 清空 stdout 缓冲：否则下一个会话的 WS 客户端连接时会
+    # 回放上一会话未消费的 stdout（会话记忆泄漏）
+    _buffered_stdout = []
+
+
+async def _reset_oh_cwd(session_id: str) -> None:
+    """清理工作空间目录，恢复容器到干净状态。"""
+    cwd = WORKSPACE_ROOT / session_id
+    if cwd.exists():
+        await asyncio.to_thread(shutil.rmtree, cwd, ignore_errors=True)
+    cwd.mkdir(parents=True, exist_ok=True)
+
+
+def _flatten_llm_env(llm_config: dict) -> dict:
+    """将 LLM 配置展平为 ``LLM_API_KEY``, ``LLM_MODEL`` 等环境变量。"""
+    env = {}
+    mapping = {
+        "api_key": "LLM_API_KEY",
+        "base_url": "LLM_BASE_URL",
+        "model": "LLM_MODEL",
+    }
+    for key, env_key in mapping.items():
+        if key in llm_config:
+            env[env_key] = str(llm_config[key])
+    if "provider" in llm_config:
+        env["LLM_PROVIDER"] = str(llm_config["provider"])
+    return env
+
+
+# ── stdout 缓冲 / WebSocket 广播 ─────────────────────────────────────────
+
+async def _buffer_stdout() -> None:
+    """单一读取器：从 oh stdout 读取，有 WS 客户端时广播，否则缓冲。
+
+    oh 退出（stdout EOF）时向 WS 客户端广播退出码诊断行并主动关闭
+    连接 —— 否则后端 bridge 永远等不到 EOF 哨兵，turn 无限期卡在
+    RUNNING（直到 turn_timeout 才报超时），用户侧表现为"会话卡住"。
+    """
+    global _buffered_stdout
+    if not _oh_proc or not _oh_proc.stdout:
+        return
+    try:
+        while True:
+            try:
+                line = await _oh_proc.stdout.readline()
+            except (asyncio.LimitOverrunError, ValueError) as exc:
+                # 单行超限（readline 在 limit 内找不到 \n）：流内数据仍保留在
+                # 内部 buffer，全部取出广播/缓冲后 continue 回到逐行读 ——
+                # 避免读取器崩溃被误判为 oh 进程退出（历史崩溃根因：
+                # write_file 大内容回显 → "Separator is not found" → EOF 假象）。
+                logger.warning(
+                    "oh stdout 单行超过 limit=%d，flush 剩余缓冲后继续读取: %s",
+                    _OH_STDOUT_LIMIT, exc,
+                )
+                if _oh_proc.stdout is None:
+                    break
+                rest = await _oh_proc.stdout.read(_OH_STDOUT_LIMIT)
+                if not rest:
+                    break
+                if _ws_clients:
+                    await _broadcast_stdout(rest)
+                else:
+                    _buffered_stdout.append(rest)
+                    if len(_buffered_stdout) > _buffered_stdout_max:
+                        _buffered_stdout = _buffered_stdout[-_buffered_stdout_max:]
+                continue
+            if not line:
+                break
+            if _ws_clients:
+                await _broadcast_stdout(line)
+            else:
+                _buffered_stdout.append(line)
+                if len(_buffered_stdout) > _buffered_stdout_max:
+                    _buffered_stdout = _buffered_stdout[-_buffered_stdout_max:]
+    except asyncio.CancelledError:
+        logger.info("oh stdout 读取器已取消（会话收尾）")
+    except Exception as exc:  # noqa: BLE001
+        # 广播失败等异常不应静默吞掉：无广播则后端永远等不到 EOF 终止哨兵，
+        # turn 卡 RUNNING 直到超时，且会掩盖真正的崩溃原因。
+        logger.warning("oh stdout 读取器异常（EOF 前）: %s", exc)
+    finally:
+        if not _stopping:
+            # 意外退出：广播退出码（后端写入会话日志并实时推送），
+            # 然后关闭全部 WS 连接传播 EOF —— 后端立即终结轮次。
+            code = None
+            alive_after_eof = False
+            if _oh_proc is not None:
+                try:
+                    # 同步真实退出码：asyncio 的 returncode 在 stdout EOF
+                    # 后可能尚未填充（读取协程先于 wait 完成），先 wait 再读。
+                    await asyncio.wait_for(_oh_proc.wait(), timeout=5.0)
+                except (asyncio.TimeoutError, Exception):
+                    pass
+                code = _oh_proc.returncode
+                if code is None and _oh_proc.pid:
+                    # wait 超时且进程对象仍存活：区分「stdout 句柄被关闭但事件
+                    # 循环仍运行（exit=None 之谜）」与进程已退出。僵尸进程在
+                    # wait 时即可被收割（不会超时），故此处 kill(pid,0) 成功
+                    # 即代表进程真实仍在运行 —— 事件循环冻结或句柄关闭假象。
+                    try:
+                        os.kill(_oh_proc.pid, 0)
+                        alive_after_eof = True
+                    except (ProcessLookupError, PermissionError):
+                        pass
+            client_count = len(_ws_clients)
+            if _ws_clients:
+                try:
+                    await _broadcast_stdout(
+                        (
+                            f"[pool-agent] oh 子进程已退出 "
+                            f"(exit code={code}, alive_after_eof={alive_after_eof})"
+                        ).encode()
+                    )
+                except Exception:
+                    pass
+                for ws in list(_ws_clients):
+                    try:
+                        await ws.close(code=1011, reason=f"oh exited ({code})")
+                    except Exception:
+                        pass
+                _ws_clients.clear()
+            logger.warning(
+                "oh 子进程退出（exit=%s, alive_after_eof=%s），已向 %d 个 WS 客户端传播 EOF",
+                code, alive_after_eof, client_count,
+            )
+
+
+async def _broadcast_stdout(data: bytes) -> None:
+    """向所有已连接 WS 客户端广播 stdout 数据（TEXT 帧，与后端行协议一致）。"""
+    # 与本地子进程读取一致：decode + 去掉行尾换行（app/runtime/process.py）
+    text = data.decode("utf-8", errors="replace").rstrip("\r\n")
+    dead: list[WebSocket] = []
+    for ws in _ws_clients:
+        try:
+            await ws.send_text(text)
+        except Exception:
+            dead.append(ws)
+    for ws in dead:
+        _ws_clients.remove(ws)
+
+
+# ── 存档管理（委托 skills 模块）─────────────────────────────────────────
+
+async def _save_to_minio(session_id: str, tenant_id: str, session_type: str) -> None:
+    """按 session_type 委托对应技能归档器保存工作产物到 MinIO。"""
+    from app.plugins.registry import get_skill_archiver
+
+    client = _get_minio()
+    base = f"{tenant_id}/{session_id}"
+    prefix = f"{MINIO_PREFIX}/{base}" if MINIO_PREFIX else base
+    workspace_dir = WORKSPACE_ROOT / session_id
+
+    try:
+        archiver_cls = get_skill_archiver(session_type)
+        # 跳过模式用空集合（容器内用 _should_skip 等价逻辑由 archiver 内部处理）
+        skip_patterns = _get_skip_patterns()
+        files = archiver_cls.collect_files(workspace_dir, skip_patterns)
+
+        if files:
+            buf = archiver_cls.create_archive(files)
+            key = f"{prefix}/{archiver_cls.ARCHIVE_NAME}"
+            client.put_object(MINIO_BUCKET, key, buf, length=buf.getbuffer().nbytes)
+            logger.info("已保存 %s 存档（%d 文件）: %s", session_type, len(files), key)
+        else:
+            logger.info("会话 %s（%s）无产物文件可归档", session_id, session_type)
+    except Exception as exc:
+        logger.error("存档保存失败（%s/%s）: %s", session_id, session_type, exc)
+
+    # 始终保存元数据
+    meta = {
+        "tenant_id": tenant_id,
+        "sid": session_id,
+        "session_type": session_type,
+        "deactivated_at": datetime.now(timezone.utc).isoformat(),
+    }
+    meta_bytes = json.dumps(meta, ensure_ascii=False, indent=2).encode("utf-8")
+    client.put_object(
+        MINIO_BUCKET, f"{prefix}/metadata.json",
+        BytesIO(meta_bytes), length=len(meta_bytes),
+        content_type="application/json",
+    )
+    logger.info("已保存会话元数据：%s", session_id)
+
+    # 会话快照（oh 对话上下文）随存档一并保存（方案 A）：容器重建 / 换
+    # 容器后 --resume 仍可恢复对话记忆，消除“必须分回原容器”的亲和性
+    # 依赖。上传成功后删除容器内快照，保持容器干净（容器重建即干净的
+    # 既有原则）。
+    try:
+        sdir = _session_state_dir(session_id)
+        if not sdir.exists() or not any(sdir.iterdir()):
+            logger.info("会话 %s 无 oh 快照可存档", session_id)
+        else:
+            buf = BytesIO()
+            with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+                tar.add(str(sdir), arcname=sdir.name)
+            buf.seek(0)
+            client.put_object(
+                MINIO_BUCKET, f"{prefix}/session-state.tar.gz",
+                buf, length=buf.getbuffer().nbytes,
+            )
+            logger.info("已保存会话快照: %s", session_id)
+            shutil.rmtree(sdir, ignore_errors=True)
+            logger.info("已清理容器内会话快照: %s", session_id)
+    except Exception as exc:
+        logger.error("会话快照存档失败（%s）: %s", session_id, exc)
+
+
+async def _restore_from_minio(
+    session_id: str, tenant_id: str, session_type: str, workspace_dir: Path,
+) -> bool:
+    """按 session_type 委托对应技能归档器从 MinIO 恢复工作产物。"""
+    from app.plugins.registry import get_skill_archiver
+
+    client = _get_minio()
+    archiver_cls = get_skill_archiver(session_type)
+    archive_name = archiver_cls.ARCHIVE_NAME
+
+    try:
+        resp = client.get_object(MINIO_BUCKET, _session_key(tenant_id, session_id, archive_name))
+        data: bytes = resp.read()
+        resp.close()
+        resp.release_conn()
+        if data:
+            archiver_cls.extract_archive(data, workspace_dir)
+            logger.info("已从 MinIO 恢复 %s 存档 → %s", archive_name, workspace_dir)
+            return True
+    except S3Error:
+        pass
+
+    # 未知类型：回退旧格式 workspace.tar.gz
+    if session_type not in ("design-taste-frontend", "drawio-skill", "hyperframes"):
+        try:
+            resp = client.get_object(
+                MINIO_BUCKET, _session_key(tenant_id, session_id, "workspace.tar.gz"),
+            )
+            data = resp.read()
+            resp.close()
+            resp.release_conn()
+            if data:
+                from app.plugins.frontend import FrontendArchiver
+                FrontendArchiver.extract_archive(data, workspace_dir)
+                logger.info("已从旧格式恢复工作空间：%s", session_id)
+                return True
+        except S3Error:
+            pass
+
+    return False
+
+
+async def _restore_session_snapshot(session_id: str, tenant_id: str) -> bool:
+    """从 MinIO 恢复 oh 会话快照（--resume 依赖，方案 A）。
+
+    必须独立于产物恢复：_restore_from_minio 在产物存档存在时提前
+    return，快照恢复若附在其后会被短路——快照缺失时容器内 --resume
+    会因 "Session not found" 直接退出（无 ready 事件，恢复失败）。
+    """
+    try:
+        client = _get_minio()
+        resp = client.get_object(
+            MINIO_BUCKET,
+            _session_key(tenant_id, session_id, "session-state.tar.gz"),
+        )
+        data = resp.read()
+        resp.close()
+        resp.release_conn()
+        if not data:
+            logger.info("会话 %s 无快照存档可恢复", session_id)
+            return False
+        sdir = _session_state_dir(session_id)
+        sdir.mkdir(parents=True, exist_ok=True)
+        with tarfile.open(fileobj=BytesIO(data), mode="r:gz") as tar:
+            tar.extractall(path=str(sdir.parent))  # nosec B202
+        logger.info("已从 MinIO 恢复会话快照 → %s", sdir)
+        return True
+    except S3Error:
+        logger.info("会话 %s 无快照存档（S3 未命中）", session_id)
+        return False
+
+
+def _get_skip_patterns() -> set[str]:
+    """获取忽略模式集合。"""
+    ignore = os.getenv("WORKSPACE_SYNC_IGNORE", "node_modules,.venv,.git,__pycache__,.DS_Store")
+    return set(p.strip() for p in ignore.split(",") if p.strip())
+
+
+# ── 控制 API（FastAPI）───────────────────────────────────────────────────
+
+def _build_control_app() -> FastAPI:
+    """构建容器内控制 API 应用。"""
+
+    app = FastAPI(title="Pool Agent")
+
+    @app.get("/health")
+    async def _health():
+        return {"status": "ok", "pid": os.getpid()}
+
+    @app.get("/state")
+    async def _state():
+        """查询当前 pod 状态（激活/空闲、会话信息）。"""
+        return {
+            "active": _pod_state["active"],
+            "session_id": _pod_state["session_id"],
+            "session_type": _pod_state["session_type"],
+            "tenant_id": _pod_state["tenant_id"],
+        }
+
+    @app.post("/activate")
+    async def activate(req: Request):
+        """激活会话：拉取 MinIO 存档 → 启动 oh 子进程。
+
+        请求体：{tenant_id, session_id, session_type, llm_config?}
+        流程：
+          1. 从 MinIO 拉取存档（委托 skills 模块）
+          2. 启动 oh 子进程
+        """
+        async with _active_lock:
+            if _pod_state["active"]:
+                return JSONResponse({"error": "pod already active"}, status_code=409)
+            # 防御性清理：IDLE 容器可能残留未终止的 oh 子进程
+            # （如上次 deactivate 异常中断），新会话必须启动全新 oh 进程，
+            # 否则会读到上一个用户/会话的进程内对话记忆
+            await _stop_oh()
+            try:
+                body = await req.json()
+            except Exception:
+                return JSONResponse({"error": "invalid json"}, status_code=400)
+
+            tenant_id = body.get("tenant_id", "default")
+            session_id = body.get("session_id")
+            if not session_id:
+                return JSONResponse({"error": "session_id required"}, status_code=400)
+            session_type = body.get("session_type", "unknown")
+            llm_config = body.get("llm_config")
+            env_vars = body.get("env_vars") or {}
+
+            extra_args = body.get("extra_args") or []
+
+            # 第一步：按会话类型恢复存档
+            # 技能按需分发（F1）：启动前确保容器技能目录含目标技能及其依赖
+            # （hyperframes → pptx-to-html），否则 oh 无法加载技能执行任务。
+            _sync_skills(session_type)
+            workspace_dir = WORKSPACE_ROOT / session_id
+            workspace_dir.mkdir(parents=True, exist_ok=True)
+            restored = False
+            try:
+                restored = await _restore_from_minio(
+                    session_id, tenant_id, session_type, workspace_dir,
+                )
+                if restored:
+                    logger.info("已恢复会话产物（%s）→ %s", session_type, workspace_dir)
+                else:
+                    logger.info("无已有存档，创建全新工作空间：%s", workspace_dir)
+            except S3Error:
+                logger.info("无已有存档，创建全新工作空间：%s", workspace_dir)
+            # 会话快照独立恢复（与产物恢复并列，避免被其提前 return 短路）：
+            # --resume 需要容器内有对话快照，否则 oh 报 "Session not found"
+            # 直接退出（无 ready 事件 → 恢复失败）。
+            snapshot_restored = await _restore_session_snapshot(session_id, tenant_id)
+
+            # 第二步：启动 oh 子进程（resume 以快照恢复为准：--resume
+            # 需要容器内有对话快照，仅有产物存档不足以恢复上下文）
+            await _start_oh(
+                session_id, tenant_id, session_type, llm_config,
+                env_vars=env_vars, extra_args=extra_args, resume=snapshot_restored,
+            )
+
+            _pod_state.update(
+                tenant_id=tenant_id,
+                session_id=session_id,
+                session_type=session_type,
+                active=True,
+            )
+            logger.info("Pod 已激活：sid=%s type=%s", session_id, session_type)
+            return {"status": "activated", "session_id": session_id}
+
+    @app.post("/deactivate")
+    async def deactivate(req: Request):
+        """停用会话：保存存档到 MinIO → 终止 oh → 清理工作空间。
+
+        请求体：{}
+        流程：
+          1. 委托 skills 模块保存工作产物
+          2. 关闭 WS 客户端
+          3. 终止 oh 子进程
+          4. 清理工作空间目录
+          5. 重置 pod 状态 → IDLE
+        """
+        async with _active_lock:
+            if not _pod_state["active"]:
+                return JSONResponse({"error": "pod not active"}, status_code=409)
+
+            session_id = _pod_state["session_id"]
+            tenant_id = _pod_state["tenant_id"]
+            session_type = _pod_state["session_type"]
+
+            try:
+                await _save_to_minio(session_id, tenant_id, session_type)
+            except Exception as exc:
+                logger.error("存档保存失败：%s", exc)
+
+            await _stop_oh()
+            await _reset_oh_cwd(session_id)
+
+            # 关闭所有 WS 连接
+            for ws in list(_ws_clients):
+                try:
+                    await ws.close(code=1000, reason="session deactivated")
+                except Exception:
+                    pass
+            _ws_clients.clear()
+
+            _pod_state.update(tenant_id="", session_id="", session_type="", active=False)
+            logger.info("Pod 已停用，恢复初始状态")
+            return {"status": "deactivated", "session_id": session_id}
+
+    @app.post("/reset")
+    async def reset(req: Request):
+        """强制重置容器（紧急恢复）：停用 + 额外安全检查。"""
+        async with _active_lock:
+            session_id = _pod_state.get("session_id", "unknown")
+            tenant_id = _pod_state.get("tenant_id", "unknown")
+
+            if _pod_state["active"]:
+                try:
+                    await _save_to_minio(session_id, tenant_id, _pod_state["session_type"])
+                except Exception as exc:
+                    logger.error("强制重置：存档保存失败：%s", exc)
+
+            await _stop_oh()
+            await _reset_oh_cwd(session_id)
+
+            for ws in list(_ws_clients):
+                try:
+                    await ws.close(code=1012, reason="pod reset")
+                except Exception:
+                    pass
+            _ws_clients.clear()
+
+            _pod_state.update(tenant_id="", session_id="", session_type="", active=False)
+            logger.info("Pod 已强制重置")
+            return {"status": "reset"}
+
+    @app.post("/artifacts/upload")
+    async def upload_artifact(req: Request):
+        """定位并回传本轮产物（backend 侧无工作区，定位+探测在容器内完成）。
+
+        请求体：{session_id, stdout}，stdout 为本轮 oh 输出的命令回显文本，
+        用于定位输出文件标记（**输出文件** / Output 等）。
+        响应为二进制文件流 + X-Arti-* 元数据头；未找到产物时返回 404。
+        """
+        if not _pod_state["active"]:
+            return JSONResponse({"detail": "pod not active"}, status_code=409)
+        try:
+            body = await req.json()
+        except Exception:
+            return JSONResponse({"detail": "invalid json"}, status_code=400)
+        if body.get("session_id") != _pod_state["session_id"]:
+            return JSONResponse({"detail": "session mismatch"}, status_code=400)
+
+        workspace_dir = WORKSPACE_ROOT / _pod_state["session_id"]
+        from app.core.artifacts import artifact_exts, locate_output_file, probe_mp4
+
+        try:
+            path = await asyncio.to_thread(
+                locate_output_file,
+                body.get("stdout", ""),
+                workspace_dir,
+                artifact_exts(_pod_state.get("session_type")),
+            )
+        except Exception:
+            return JSONResponse({"detail": "output not found"}, status_code=404)
+
+        meta = await asyncio.to_thread(probe_mp4, path)
+        data = await asyncio.to_thread(path.read_bytes)
+        headers = {
+            "X-Arti-Filename": quote(path.name),
+            "X-Arti-Size": str(len(data)),
+        }
+        if meta.duration_seconds is not None:
+            headers["X-Arti-Duration"] = str(meta.duration_seconds)
+        if meta.resolution:
+            headers["X-Arti-Resolution"] = meta.resolution
+        if meta.fps is not None:
+            headers["X-Arti-Fps"] = str(meta.fps)
+        return Response(content=data, media_type="application/octet-stream", headers=headers)
+
+    return app
+
+
+# ── WebSocket 桥接服务 ───────────────────────────────────────────────────
+
+def _build_ws_app() -> FastAPI:
+    """构建 WS 桥接应用：将 oh 的 stdin/stdout 转发到外部 WS 客户端。"""
+
+    app = FastAPI(title="Pool Agent WS")
+
+    @app.websocket("/ws")
+    async def ws_endpoint(ws: WebSocket):
+        await ws.accept()
+        _ws_clients.append(ws)
+        logger.info("WS 客户端已连接（当前 %d 个）", len(_ws_clients))
+
+        # 先回放缓冲的 stdout（连接前已产出的内容）
+        backlog = list(_buffered_stdout)
+        _buffered_stdout.clear()
+        for line in backlog:
+            try:
+                await ws.send_text(line.decode("utf-8", errors="replace").rstrip("\r\n"))
+            except Exception:
+                break
+
+        # 转发 stdin → oh 子进程
+        try:
+            while _oh_proc and _oh_proc.stdin:
+                # 后端 bridge.write_line 发送 TEXT 帧（无行尾换行），
+                # 此处补上 \n 与本地子进程写入协议保持一致
+                data = await ws.receive_text()
+                # 提交链路诊断日志：确认行已到达容器（截断，不含完整 prompt）
+                logger.info("stdin ← bridge: %s", (data[:80] + ("…" if len(data) > 80 else "")))
+                try:
+                    _oh_proc.stdin.write((data + "\n").encode("utf-8"))
+                    await _oh_proc.stdin.drain()
+                except Exception as exc:
+                    logger.warning("oh stdin 写入失败: %s", exc)
+                    break
+        except WebSocketDisconnect:
+            pass
+        finally:
+            if ws in _ws_clients:
+                _ws_clients.remove(ws)
+            logger.info("WS 客户端已断开（剩余 %d 个）", len(_ws_clients))
+
+    return app
+
+
+# ── 入口 ─────────────────────────────────────────────────────────────────
+
+def _ensure_settings_json() -> None:
+    """用环境变量生成/修正 oh 的 settings.json（容器无持久卷，重建后自动恢复）。
+
+    环境变量由 manager._create_container 注入：OPENAI_API_KEY /
+    OPENHARNESS_BASE_URL / OPENHARNESS_API_FORMAT / OPENHARNESS_MODEL /
+    MODEL_OPTIONS。仅当 env 中网关配置齐全时写入——openai-compatible
+    profile 指向网关（含 allowed_models 多模型列表），使容器内裸 `oh`
+    直接可用（无需手动 --api-key/--base-url，也不会因默认 anthropic
+    配置请求错误端点而 403）。
+    """
+    cfg_path = Path("/root/.openharness/settings.json")
+    cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    except Exception:
+        cfg = {}
+
+    api_key = os.getenv("OPENAI_API_KEY", "")
+    base_url = os.getenv("OPENHARNESS_BASE_URL", "").rstrip("/")
+    api_format = os.getenv("OPENHARNESS_API_FORMAT", "openai")
+    if not base_url or not api_key or "PLACEHOLDER" in api_key or "TODO" in base_url:
+        return  # 网关未配置：保持 oh 自身默认，不写入
+
+    models = [m.strip() for m in os.getenv("MODEL_OPTIONS", "").split(",") if m.strip()]
+    if not models:
+        default_model = os.getenv("OPENHARNESS_MODEL", "").strip()
+        if default_model:
+            models = [default_model]
+    if not models:
+        return
+    model = models[0]
+
+    prof = cfg.setdefault("profiles", {}).setdefault("openai-compatible", {})
+    prof.update({
+        "label": "OpenAI-Compatible API",
+        "provider": "openai",
+        "api_format": api_format,
+        "auth_source": "openai_api_key",
+        "default_model": model,
+        "base_url": base_url,
+        "allowed_models": models,
+    })
+    cfg.update({
+        "api_key": api_key,
+        "model": model,
+        "base_url": base_url,
+        "api_format": api_format,
+        "provider": "openai",
+        "active_profile": "openai-compatible",
+        "last_model": model,
+        # 权限模式必须写入 settings.json：容器内 openharness 0.1.9 的
+        # merge_cli_overrides 会丢弃 CLI 的 --permission-mode（无
+        # permission_mode 特殊映射），默认为 default —— 写文件等
+        # mutating 工具会发 modal_request 等待前端批准，平台无批准
+        # UI，turn 永远卡死。full_auto 使写操作直接执行。
+        "permission": {"mode": "full_auto"},
+    })
+    try:
+        cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+        logger.info("已生成/修正 oh settings.json（网关=%s 模型=%s）", base_url, models)
+    except Exception as exc:
+        logger.warning("写入 settings.json 失败：%s", exc)
+
+
+async def main():
+    """启动 Pool Agent：并行运行控制端口和 WS 端口。"""
+    _ensure_settings_json()
+    control_app = _build_control_app()
+    ws_app = _build_ws_app()
+
+    config_ctrl = {"host": "0.0.0.0", "port": CONTROL_PORT, "log_level": "info"}
+    config_ws = {"host": "0.0.0.0", "port": WS_PORT, "log_level": "info"}
+
+    svr_ctrl = UvicornServer(uvicorn.Config(control_app, **config_ctrl))
+    svr_ws = UvicornServer(uvicorn.Config(ws_app, **config_ws))
+
+    logger.info("Pool Agent 启动中：控制端口=%d WS端口=%d", CONTROL_PORT, WS_PORT)
+    await asyncio.gather(svr_ctrl.serve(), svr_ws.serve())
+
+
+if __name__ == "__main__":
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    )
+    asyncio.run(main())

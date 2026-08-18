@@ -1,0 +1,160 @@
+// 历史会话面板（通用工作台）：服务端权威分页 + 新建会话按钮。
+// 呈现层不暴露会话 id / 内部状态：列表项仅展示标题（title ?? 新会话）、
+// 相对时间与轮次数 + 状态圆点（live 呼吸绿 / cold 空心灰），
+// 关闭操作经确认对话框（文案不携带 sid），悬停时才显示。
+
+import { Loader2, Plus, RefreshCw, X } from 'lucide-react';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { ConfirmDialog } from '../../components/Common/ConfirmDialog';
+import { loadMoreSessions, refreshSessionList } from '../../hooks/useSessionList';
+import { useCloseSession } from '../../hooks/useCloseSession';
+import { useAuthStore } from '../../store/authStore';
+import { getAgentByRoute } from '../../platform/registry';
+import { useSessionStore } from '../../store/sessionStore';
+import { formatRelativeTime } from '../../utils/format';
+
+/** 列表项展示名：后端未提供标题时回退「新会话」。 */
+export function sessionDisplayName(title: string | null | undefined): string {
+  return (title ?? '').trim() || '新会话';
+}
+
+export interface SessionHistoryProps {
+  /** 点击「新建会话」直接创建（无弹窗）；未提供时按钮禁用。 */
+  onNewSession?: () => void;
+  /** 创建会话进行中（按钮 loading）。 */
+  creating?: boolean;
+}
+
+/** 会话状态圆点：live 呼吸绿点，其余空心灰点。 */
+function StatusDot({ status }: { status: string }) {
+  return (
+    <span
+      className={`history-dot${status === 'live' ? ' live' : ''}`}
+      title={status === 'live' ? '进行中' : '已归档'}
+      aria-hidden
+    />
+  );
+}
+
+export function SessionHistory({ onNewSession, creating = false }: SessionHistoryProps) {
+  const navigate = useNavigate();
+  const location = useLocation();
+  const agent = getAgentByRoute(location.pathname);
+  const sessions = useSessionStore((s) => s.sessions);
+  const order = useSessionStore((s) => s.order);
+  const currentId = useSessionStore((s) => s.currentId);
+  const loading = useSessionStore((s) => s.loading);
+  const loadingMore = useSessionStore((s) => s.loadingMore);
+  const hasMore = useSessionStore((s) => s.hasMore);
+  const total = useSessionStore((s) => s.total);
+  const selectSession = useSessionStore((s) => s.selectSession);
+  const loginName = useAuthStore((s) => s.guipUser?.loginName ?? '');
+  const { pendingSid, requestClose, confirmClose, cancelClose } = useCloseSession();
+
+  /** 打开历史会话：选中并同步 URL（/route/:sid），URL 为选中会话唯一真相。 */
+  const openSession = (sid: string) => {
+    selectSession(sid);
+    if (agent) navigate(`${agent.route}/${sid}`);
+  };
+
+  return (
+    <aside className="panel-history" aria-label="历史会话">
+      <div className="panel-history-header">
+        <button
+          type="button"
+          className="btn-new-session"
+          onClick={onNewSession}
+          disabled={creating || !onNewSession}
+        >
+          {creating ? <Loader2 size={14} className="spin" /> : <Plus size={14} />}
+          {creating ? '创建中…' : '新建会话'}
+        </button>
+        <div className="panel-history-title">
+          历史会话
+          <button
+            type="button"
+            className="history-refresh"
+            onClick={() => void refreshSessionList()}
+            disabled={loading}
+            aria-label="刷新会话列表"
+            title="刷新会话列表"
+          >
+            <RefreshCw size={13} className={loading ? 'animate-spin' : undefined} />
+          </button>
+        </div>
+      </div>
+      <div className="panel-history-list">
+        {loading && order.length === 0 && (
+          <div className="history-empty" role="status">
+            <Loader2 size={13} className="animate-spin" />
+            加载会话列表…
+          </div>
+        )}
+        {!loading && order.length === 0 && (
+          <p className="history-empty">暂无会话，点击上方「新建会话」开始</p>
+        )}
+        {order.map((sid) => {
+          const session = sessions[sid];
+          if (!session) return null;
+          return (
+            <div
+              key={sid}
+              className={`history-item${sid === currentId ? ' active' : ''}`}
+              onClick={() => openSession(sid)}
+              onKeyDown={(e) => e.key === 'Enter' && openSession(sid)}
+              role="button"
+              tabIndex={0}
+              aria-current={sid === currentId}
+            >
+              <div className="history-item-row">
+                <StatusDot status={session.status} />
+                <div className="history-item-title">
+                  {sessionDisplayName(session.title)}
+                </div>
+                <button
+                  type="button"
+                  className="history-item-close"
+                  aria-label="关闭会话"
+                  title="关闭会话"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    requestClose(sid);
+                  }}
+                >
+                  <X size={12} />
+                </button>
+              </div>
+              <div className="history-item-time">
+                {formatRelativeTime(session.last_active_at)} · {session.turn_count} 轮
+              </div>
+            </div>
+          );
+        })}
+        {hasMore && (
+          <button
+            type="button"
+            onClick={() => void loadMoreSessions()}
+            disabled={loadingMore}
+            className="history-loadmore"
+          >
+            {loadingMore ? '加载中…' : '加载更多'}
+          </button>
+        )}
+      </div>
+      <div className="panel-history-footer">
+        <span className="history-footer-identity" title={loginName}>
+          {loginName || '—'}
+        </span>
+        <span>共 {total} 个会话</span>
+      </div>
+      <ConfirmDialog
+        open={pendingSid !== null}
+        title="关闭会话"
+        message="确认关闭该会话？关闭后不可再对话，历史消息与文件仍可查看。"
+        confirmLabel="关闭会话"
+        onConfirm={confirmClose}
+        onCancel={cancelClose}
+      />
+    </aside>
+  );
+}

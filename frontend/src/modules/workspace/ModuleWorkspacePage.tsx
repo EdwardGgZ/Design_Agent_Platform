@@ -1,0 +1,476 @@
+// 通用模块工作台（三技能共用，重写自 video 模块页）：
+// 编排逻辑保持三步严格串行（hydrateHistory → setLastTurnIndex → WS 建连），
+// 呈现层完全由 AgentRegistry 描述符派生：
+// - 左侧 SessionHistory（新建按钮 + 标题，不暴露 id/status）
+// - 中栏 chat-header（模块名）+ ChatView（terminal 模式不在前端开放）
+// - 右栏 ArtifactPreview（按 artifactMediaTypes 渲染 video/html/svg）
+// 无会话时展示 StartView（hero + 示例提示词 + 首条消息即建会话）。
+
+import { Loader2, Snowflake } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { mapCreateError } from '../../api/client';
+import { getSession } from '../../api/sessions';
+import { ApprovalModal } from '../../components/Approval/ApprovalModal';
+import { ChatView } from '../../components/Chat/ChatView';
+import { PolicySelector } from '../../components/Chat/PolicySelector';
+import { WorkspaceFilesPanel } from '../../components/Session/WorkspaceFilesPanel';
+import { useConversation } from '../../hooks/useConversation';
+import { requestSessionListRefresh, useSessionList } from '../../hooks/useSessionList';
+import { useTurnHistory } from '../../hooks/useTurnHistory';
+import { getAgentByRoute, stripBasePath } from '../../platform/registry';
+import type { AgentDescriptor, SessionSummary } from '../../platform/types';
+import { useConversationStore } from '../../store/conversationStore';
+import { useSessionStore } from '../../store/sessionStore';
+import { useUiStore } from '../../store/uiStore';
+import type { PermissionPolicy, Session, SessionStatus, SessionType } from '../../types/session';
+import { canResumeSession, isReadonlySession } from '../../types/session';
+import { MonitorIcon } from '../../shared/icons';
+import { WAKEUP_SLOW_HINT_MS } from '../../utils/constants';
+import { modelSwitchCommand } from '../../utils/model';
+import { ArtifactPreview } from './ArtifactPreview';
+import { ModelSelector } from './ModelSelector';
+import { SessionHistory } from './SessionHistory';
+import { StartView } from './StartView';
+import { extractArtifactTurns, resolveActiveTurn } from './artifactTurns';
+
+/** 终态提示文案：closed 仅可回看历史。 */
+const TERMINAL_NOTICE: Partial<Record<SessionStatus, string>> = {
+  closed: '会话已关闭，不可再对话；历史消息与文件仍可回看',
+};
+
+/** 功能性生命周期提示（不展示内部状态值，只说明当前可交互性）。
+ * creating 态不再单独提示 —— 等待容器时间归入「模型思考」气泡（ChatView 呈现）。 */
+function LifecycleNotice({ session }: { session: Session }) {
+  if (session.status === 'cold') {
+    return (
+      <div className="text-warn flex items-center gap-2 px-4 py-2 text-xs" role="status">
+        <Snowflake size={13} />
+        会话已冷却，提交新消息将自动唤醒（首轮响应较慢）
+      </div>
+    );
+  }
+  const notice = TERMINAL_NOTICE[session.status];
+  if (notice) {
+    return (
+      <div className="text-muted bg-raised px-4 py-2 text-xs" role="status">
+        {notice}
+      </div>
+    );
+  }
+  return null;
+}
+
+/** 唤醒等待提示条：30s 未就绪追加排队提示。 */
+function WakeupNotice({ status }: { status: SessionStatus }) {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSlow(true), WAKEUP_SLOW_HINT_MS);
+    return () => window.clearTimeout(timer);
+  }, []);
+  const text =
+    status === 'cold'
+      ? '正在尝试恢复会话（从快照重建容器，可能需要数十秒）…'
+      : '正在唤醒会话（拉起容器并恢复数据，可能需要数十秒）…';
+  return (
+    <div className="text-warn flex items-center gap-2 px-4 py-2 text-xs" role="status">
+      <Loader2 size={13} className="animate-spin" />
+      {text}
+      {slow && <span className="text-muted">仍在排队/冷启动中，请耐心等待</span>}
+    </div>
+  );
+}
+
+/** 上传按钮（按 capabilities.upload 展示；暂不支持时明示，不做假上传）。 */
+function UploadButton({ sid }: { sid: string }) {
+  const notify = () =>
+    useConversationStore
+      .getState()
+      .addSystemMessage(sid, 'info', '文件上传暂不支持，敬请期待后续版本');
+  return (
+    <button
+      type="button"
+      className="btn-toolbar btn-upload"
+      onClick={notify}
+      title="上传文档（暂不支持）"
+    >
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+        <polyline points="17 8 12 3 7 8" />
+        <line x1="12" y1="3" x2="12" y2="15" />
+      </svg>
+      上传文档
+    </button>
+  );
+}
+
+export function ModuleWorkspacePage() {
+  // 列表刷新触发器（认证成功 + window focus 节流）
+  useSessionList();
+
+  const currentId = useSessionStore((s) => s.currentId);
+  const session = useSessionStore((s) => (s.currentId ? s.sessions[s.currentId] : undefined));
+  const selectedModel = useUiStore((s) => s.selectedModel);
+  const executionPolicy = useUiStore((s) => s.executionPolicy);
+  const location = useLocation();
+  const navigate = useNavigate();
+  const agent = getAgentByRoute(location.pathname) as AgentDescriptor | undefined;
+  const sessionProvider = agent?.providers.session;
+  const sessionType = (agent?.sessionType ?? 'design-taste-frontend') as SessionType;
+  const mediaType = agent?.artifactMediaTypes[0] ?? 'video/mp4';
+  const capabilities = agent?.capabilities;
+
+  // URL 是选中会话的唯一真相：/ui → 新建页（StartView，不恢复历史选中）；/ui/:sid → 指定会话
+  const sidFromUrl = useMemo(() => {
+    if (!agent) return null;
+    const path = stripBasePath(location.pathname);
+    if (path === agent.route) return null;
+    if (path.startsWith(`${agent.route}/`)) return path.slice(agent.route.length + 1) || null;
+    return null;
+  }, [location.pathname, agent]);
+  useEffect(() => {
+    const { currentId, selectSession } = useSessionStore.getState();
+    if (sidFromUrl) {
+      if (currentId !== sidFromUrl) selectSession(sidFromUrl);
+    } else if (currentId) {
+      selectSession(null);
+    }
+  }, [sidFromUrl]);
+
+  // ── 退出会话默认释放（归还容器，方便其他用户排队进入）──
+  // 触发时机：切换到其他会话 / 返回 StartView / 切换模块 / 返回主页（组件卸载）。
+  // 仅释放「无进行中轮次」的 live 会话：turn 进行中不打断，交由后端空闲宽限期
+  // （idle_grace_seconds）兜底释放。释放即快照存 MinIO（COLD），随时可恢复。
+  const prevSidRef = useRef<string | null>(null);
+  const releasedRef = useRef<Set<string>>(new Set());
+  const providerRef = useRef(sessionProvider);
+  useEffect(() => {
+    providerRef.current = sessionProvider;
+  }, [sessionProvider]);
+
+  const releaseSessionIfIdle = useCallback((sid: string) => {
+    const st = useSessionStore.getState();
+    const s = st.sessions[sid];
+    if (!s || s.status !== 'live' || s.read_only) return;
+    if (useConversationStore.getState().conversations[sid]?.turnActive) return;
+    if (releasedRef.current.has(sid)) return;
+    releasedRef.current.add(sid);
+    // 乐观标记 COLD：列表不闪回 live；后端失败时由会话列表刷新纠正
+    st.patchSession(sid, { status: 'cold' });
+    void providerRef.current?.deactivate(sid).catch(() => {
+      // deactivate 失败（404/409 等）说明会话已不在 live，忽略
+    });
+  }, []);
+
+  // 切走即释放：currentId 从 A → B/null 时，A 若无进行中轮次则立即释放
+  useEffect(() => {
+    const prev = prevSidRef.current;
+    prevSidRef.current = currentId;
+    if (prev && prev !== currentId) releaseSessionIfIdle(prev);
+  }, [currentId, releaseSessionIfIdle]);
+
+  // 返回主页（组件卸载）时释放当前 live 会话。
+  // 延迟 0ms 防误杀：StrictMode 开发态双挂载（mount→unmount→mount）时，
+  // 重挂载的 effect body 会清掉卸载期挂起的定时器，避免刚进入页面即释放。
+  const unmountTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (unmountTimerRef.current != null) window.clearTimeout(unmountTimerRef.current);
+    unmountTimerRef.current = null;
+    return () => {
+      if (unmountTimerRef.current != null) window.clearTimeout(unmountTimerRef.current);
+      unmountTimerRef.current = window.setTimeout(() => {
+        unmountTimerRef.current = null;
+        const sid = prevSidRef.current;
+        if (sid) releaseSessionIfIdle(sid);
+      }, 0);
+    };
+  }, [releaseSessionIfIdle]);
+
+  // 首条消息即建会话：创建中态 + 待提交文本（创建成功后自动提交第一条消息）
+  // 待提交文本绑定创建出的 sid：历史/WS 未就绪时保留，就绪后自动提交；切会话则丢弃
+  const [creating, setCreating] = useState(false);
+  const [pendingFirst, setPendingFirst] = useState<{ sid: string; text: string } | null>(null);
+
+  // 三步严格串行：hydrated 后才建 WS 连接
+  const history = useTurnHistory(session ? currentId : null);
+  const conversation = useConversation(session && history.hydrated ? currentId : null);
+
+  // 首条消息创建会话成功后，立即提交该消息（WS 未就绪时由 useConversation REST 兜底）。
+  // conversation 尚为 null（历史/WS 未就绪）时保留待提交文本，就绪后自动提交；
+  // 用户已切走该会话则丢弃（sid 守卫）。
+  // 防重入：zustand 同步订阅通知会打断 React 批处理（setPendingFirst(null) 延迟
+  // 生效），若无对象同一性守卫，effect 将随 conversation 引用变化反复重入、
+  // 无限重复提交（Maximum update depth exceeded 崩溃根因）。
+  const pendingFirstRef = useRef<{ sid: string; text: string } | null>(null);
+  useEffect(() => {
+    if (!pendingFirst || !currentId) return;
+    if (pendingFirst.sid !== currentId) {
+      setPendingFirst(null);
+      return;
+    }
+    if (!conversation) return;
+    if (pendingFirstRef.current === pendingFirst) return;
+    pendingFirstRef.current = pendingFirst;
+    setPendingFirst(null);
+    conversation.submit(pendingFirst.text);
+  }, [pendingFirst, currentId, conversation]);
+
+  /** 创建会话（带当前所选模型 + 执行策略）并跳转；失败时 F4 映射为横幅就地提示。 */
+  const createSession = async (): Promise<boolean> => {
+    if (creating || !sessionProvider || !agent) return false;
+    setCreating(true);
+    try {
+      // 新建自动让位（tenant_max_concurrent=1）：旧 live 会话占位会让创建
+      // 被 429 拒绝（进入排队）。新建即表达切换意图 —— deactivate 将快照
+      // 存 MinIO（COLD，可随时恢复），无数据丢失。配额按用户全局计
+      // （不限模块类型）；此处为最优路径，store 状态过期时由后端
+      // yield_for_login 兜底（创建端点 429 前让位重试一次）。
+      const store0 = useSessionStore.getState();
+      const occupying = Object.values(store0.sessions).filter((s) => s.status === 'live');
+      for (const s of occupying) {
+        try {
+          await sessionProvider.deactivate(s.session_id);
+        } catch {
+          // 让位失败：继续创建，由后端准入层裁决
+        }
+      }
+      const summary = await sessionProvider.create({
+        sessionType,
+        permissionPolicy: executionPolicy,
+        model: selectedModel ?? undefined,
+      });
+      // 立即入 store：详情页渲染不依赖列表刷新，创建成功即跳转（不闪 StartView）
+      const store = useSessionStore.getState();
+      store.addSession(
+        summaryToSession(summary, { sessionType, permissionPolicy: executionPolicy }),
+      );
+      store.selectSession(summary.session_id);
+      requestSessionListRefresh();
+      // 基于 agent.route（不含 basename）拼接，Router 自动补 /design_agent 前缀
+      navigate(`${agent.route}/${summary.session_id}`);
+      return true;
+    } catch (err) {
+      setCreating(false);
+      const mapped = await mapCreateError(err);
+      useUiStore.getState().showBanner('error', mapped.text);
+      return false;
+    }
+  };
+
+  /** 输入首条消息：先创建会话（带所选模型 + 策略），成功后自动提交该消息。 */
+  const handleFirstMessage = (text: string) => {
+    void createSession().then((ok) => {
+      if (ok) {
+        // 现取 currentId：then 回调中的闭包值可能仍是创建前的旧值
+        const sid = useSessionStore.getState().currentId;
+        if (sid) setPendingFirst({ sid, text });
+      }
+    });
+  };
+
+  const [filesOpen, setFilesOpen] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [activeTurn, setActiveTurn] = useState<number | null>(null);
+  // 用户主动钉选某历史轮（在「当前 artifact 集合」下保持；新产物轮到达后由下方 effect 解除）
+  const pinnedRef = useRef(false);
+  // 上次已知 latestArtifact，用于检测「新产物轮到达」并解除钉选、自动跟随最新
+  const lastLatestRef = useRef<number | null>(null);
+
+  // 切会话：关闭文件抽屉与预览面板、清空预览轮次与钉选态，并复位首条消息创建态
+  useEffect(() => {
+    setFilesOpen(false);
+    setPreviewOpen(false);
+    setActiveTurn(null);
+    setCreating(false);
+    pinnedRef.current = false;
+    lastLatestRef.current = null;
+  }, [currentId]);
+
+  // 列表 summary 不含 permission_policy，选中后懒加载 detail 补齐
+  const sid = session?.session_id ?? null;
+  const needDetail = session !== undefined && session.permission_policy === undefined;
+  useEffect(() => {
+    if (!sid || !needDetail) return;
+    let cancelled = false;
+    void getSession(sid)
+      .then((detail) => {
+        if (!cancelled) useSessionStore.getState().updateSession(detail);
+      })
+      .catch(() => {
+        // 详情拉取失败不阻塞会话交互
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [sid, needDetail]);
+
+  // 产物轮次（多轮切换条数据源）
+  const artifactTurns = useMemo(
+    () => extractArtifactTurns(conversation.messages),
+    [conversation.messages],
+  );
+  const latestArtifact = artifactTurns.length > 0 ? artifactTurns[artifactTurns.length - 1] : null;
+
+  // 多轮产物预览轮次（activeTurn 单一权威）：仅由 artifactTurns/latestArtifact 推导，
+  // 不依赖 turnActive 与 artifact 的到达时序（派生优先级：钉选 > 最新）。
+  // 预览面板不再自动展开（含恢复会话/历史回显/新产物到达）：用户点击对话内
+  // 产物卡片（openArtifact）或头部按钮才展开 —— 恢复会话时用户往往想先
+  // 改细节，自动弹出详情面板会打断输入。
+  useEffect(() => {
+    const prevLatest = lastLatestRef.current;
+    // 用户钉选后若又产出新产物轮，则解除钉选、自动跟随最新
+    if (prevLatest !== null && latestArtifact !== prevLatest) {
+      pinnedRef.current = false;
+    }
+    lastLatestRef.current = latestArtifact;
+
+    const next = resolveActiveTurn(activeTurn, artifactTurns, pinnedRef.current);
+    if (next !== activeTurn) {
+      setActiveTurn(next);
+    }
+  }, [artifactTurns, latestArtifact, activeTurn]);
+
+  /** 点击对话内产物卡片：钉选该轮并展开右栏详情预览。 */
+  const openArtifact = useCallback((turnIndex: number) => {
+    pinnedRef.current = true;
+    setActiveTurn(turnIndex);
+    setPreviewOpen(true);
+  }, []);
+
+  const readonly = session ? isReadonlySession(session) : false;
+  const wsStatus = conversation.ws.status;
+  const waking =
+    session !== undefined &&
+    canResumeSession(session) &&
+    session.status === 'cold' &&
+    (wsStatus === 'connecting' || wsStatus === 'reconnecting');
+
+  // 模型切换通道②：会话空闲态经 WS 提交 /model 命令（乐观更新，回执见消息流）
+  const runtimeSwitch =
+    capabilities?.modelSwitch && session && !readonly && history.hydrated
+      ? (model: string) => conversation.submit(modelSwitchCommand(model))
+      : undefined;
+
+  const inputTools = (
+    <>
+      {capabilities?.modelSwitch && (
+        <ModelSelector disabled={conversation.turnActive || readonly} onRuntimeSwitch={runtimeSwitch} />
+      )}
+      {/* 执行策略挨着模型选择；切换仅持久化偏好，随下一次提交静默生效 */}
+      <PolicySelector disabled={readonly} />
+      {capabilities?.upload && sid && <UploadButton sid={sid} />}
+    </>
+  );
+
+  const previewLabel = mediaType.startsWith('video/') ? '视频预览' : '产物预览';
+
+  return (
+    <section
+      className={`page-detail visible view-fade-in${previewOpen ? ' preview-open' : ''}`}
+      // 不可见的 WS 状态测试钩子（e2e 依赖，视觉零影响）
+      data-ws-status={wsStatus}
+    >
+      <SessionHistory onNewSession={() => void createSession()} creating={creating} />
+
+      <div className="panel-chat">
+        {session && currentId ? (
+          <>
+            <div className="chat-header">
+              <div className="chat-header-title" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                {sessionDisplayTitle(session.title, agent)}
+              </div>
+              <div className="chat-header-right">
+                {agent?.providers.workspace && (
+                  <button
+                    type="button"
+                    className="btn-preview-toggle"
+                    onClick={() => setFilesOpen(true)}
+                  >
+                    文件
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className={`btn-preview-toggle${previewOpen ? ' active' : ''}`}
+                  aria-pressed={previewOpen}
+                  onClick={() => setPreviewOpen((v) => !v)}
+                >
+                  <MonitorIcon />
+                  {previewLabel}
+                </button>
+              </div>
+            </div>
+
+            {waking ? (
+              <WakeupNotice status={session.status} />
+            ) : (
+              <LifecycleNotice session={session} />
+            )}
+
+            <ChatView
+              session={session}
+              conversation={conversation}
+              hydrating={history.loading}
+              hydrateError={history.error}
+              onRetryHydrate={history.retry}
+              inputTools={inputTools}
+              onOpenArtifact={openArtifact}
+            />
+
+            {capabilities?.approvals && conversation.pendingApproval && (
+              <ApprovalModal
+                sessionId={currentId}
+                approval={conversation.pendingApproval}
+                approve={conversation.approve}
+              />
+            )}
+            {agent?.providers.workspace && filesOpen && (
+              <WorkspaceFilesPanel session={session} onClose={() => setFilesOpen(false)} />
+            )}
+          </>
+        ) : (
+          agent && <StartView agent={agent} onFirstMessage={handleFirstMessage} disabled={creating} />
+        )}
+      </div>
+
+      <ArtifactPreview
+        open={previewOpen}
+        onClose={() => setPreviewOpen(false)}
+        sid={sid}
+        artifactTurns={artifactTurns}
+        activeTurn={activeTurn}
+        onSelectTurn={(turn) => {
+          // 用户显式选择历史轮次 → 钉选（不被后续自动推进覆盖，直到新产物轮到达）
+          pinnedRef.current = true;
+          setActiveTurn(turn);
+        }}
+        mediaType={mediaType}
+      />
+
+    </section>
+  );
+}
+
+/** 工作台标题：会话标题优先，回退模块名（不暴露会话 id）。 */
+function sessionDisplayTitle(title: string | null | undefined, agent?: AgentDescriptor): string {
+  return (title ?? '').trim() || agent?.title || '设计工作台';
+}
+
+/** 把创建接口返回的 summary 转为 store 用的 Session（补齐会话级字段，供详情页立即渲染）。 */
+function summaryToSession(
+  summary: SessionSummary,
+  opts: { sessionType: SessionType; permissionPolicy: PermissionPolicy },
+): Session {
+  return {
+    session_id: summary.session_id,
+    status: summary.status as SessionStatus,
+    session_type: opts.sessionType,
+    turn_count: summary.turn_count,
+    created_at: summary.created_at,
+    last_active_at: summary.last_active_at,
+    title: summary.title,
+    resumable: summary.resumable,
+    read_only: summary.read_only,
+    permission_policy: opts.permissionPolicy,
+  };
+}

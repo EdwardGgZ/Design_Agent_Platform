@@ -1,0 +1,129 @@
+"""按轮对话产物定位 —— MP4 输出文件识别 + ffprobe 元数据探测。
+
+复用 service/ 的产物定位逻辑，确保会话产物（视频 / 文件）与视频任务
+产物的注册方式一致。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from subprocess import PIPE, run
+
+
+class OutputNotFoundError(Exception):
+    """无法定位 MP4 输出文件时抛出。"""
+
+
+@dataclass
+class VideoMeta:
+    """视频文件元信息"""
+    duration_seconds: float | None = None
+    resolution: str | None = None
+    fps: int | None = None
+    file_size_bytes: int | None = None
+
+
+# 会话类型 → 预览产物扩展名（与前端 AgentRegistry.artifactMediaTypes 对齐）：
+# ui-prototype→text/html、drawio→image/svg+xml、video→video/mp4。
+# 硬编码 mp4 会让 html/svg 产物永远定位不到，has_artifact 恒 false（无预览）。
+SESSION_ARTIFACT_EXTS: dict[str, tuple[str, ...]] = {
+    "design-taste-frontend": ("html",),
+    "drawio": ("svg", "png"),
+}
+
+
+def artifact_exts(session_type: str | None) -> tuple[str, ...]:
+    """按会话类型返回产物扩展名（默认 mp4，覆盖全部视频类技能）。"""
+    if not session_type:
+        return ("mp4",)
+    return SESSION_ARTIFACT_EXTS.get(session_type, ("mp4",))
+
+
+def _ext_pattern(ext: str) -> re.Pattern[str]:
+    """构建匹配单种扩展名的输出标记正则。"""
+    return re.compile(rf"\*\*输出文件[:：]\*\*\s*`([^`]+\.{ext})`")
+
+
+_PATTERN_BUILDERS = (
+    lambda ext: _ext_pattern(ext),  # 中文 **输出文件** → `xxx.ext`
+    lambda ext: re.compile(rf"\*\*[Oo]utput[:：]\*\*\s*`([^`]+\.{ext})`"),
+    lambda ext: re.compile(rf"[Oo]utput\s+file[:：]\s*`?([^\s`]+\.{ext})`?"),
+)
+
+
+def locate_output_file(stdout: str, workspace: Path, exts: tuple[str, ...] = ("mp4",)) -> Path:
+    """从 turn stdout 文本中查找输出文件路径（支持多种扩展名）。
+
+    优先级：
+      1. 输出标记正则匹配（**输出文件** / **Output** / Output file）
+      2. 工作空间下最近修改的匹配扩展名文件
+    无匹配时抛出 OutputNotFoundError。
+    """
+    ws_resolved = workspace.resolve()
+    patterns = [
+        builder(ext) for ext in exts for builder in _PATTERN_BUILDERS
+    ]
+    for pattern in patterns:
+        m = pattern.search(stdout)
+        if m:
+            candidate = Path(m.group(1))
+            if not candidate.is_absolute():
+                candidate = workspace / candidate
+            try:
+                resolved = candidate.resolve()
+                resolved.relative_to(ws_resolved)
+            except ValueError:
+                continue
+            if candidate.exists():
+                return candidate
+    # 兜底：按扩展名取最新文件
+    globs = [f"*.{ext}" for ext in exts]
+    matches = sorted(
+        (p for g in globs for p in ws_resolved.rglob(g)),
+        key=lambda p: p.stat().st_mtime, reverse=True,
+    )
+    if matches:
+        return matches[0]
+    raise OutputNotFoundError(f"工作空间 {workspace} 中未找到 {exts} 输出")
+
+
+def probe_mp4(path: Path) -> VideoMeta:
+    """调用 ffprobe 提取视频时长、分辨率、帧率和文件大小。"""
+    meta = VideoMeta(file_size_bytes=path.stat().st_size if path.exists() else None)
+    try:
+        result = run(
+            ["ffprobe", "-v", "quiet", "-print_format", "json",
+             "-show_format", "-show_streams", str(path)],
+            stdout=PIPE, stderr=PIPE, text=True, timeout=30,
+        )
+        if result.returncode != 0:
+            return meta
+        data = json.loads(result.stdout)
+        fmt = data.get("format", {})
+        if "duration" in fmt:
+            meta.duration_seconds = round(float(fmt["duration"]), 3)
+        for stream in data.get("streams", []):
+            if stream.get("codec_type") == "video":
+                w = stream.get("width")
+                h = stream.get("height")
+                if w and h:
+                    meta.resolution = f"{w}x{h}"
+                rfr = stream.get("r_frame_rate", "")
+                if "/" in rfr:
+                    num, den = rfr.split("/", 1)
+                    if int(den) != 0:
+                        meta.fps = round(int(num) / int(den))
+                break
+    except (FileNotFoundError, json.JSONDecodeError, OSError, ValueError):
+        pass
+    return meta
+
+
+async def probe_mp4_async(path: Path) -> VideoMeta:
+    """异步封装 probe_mp4（将阻塞 ffprobe 调用卸载到默认执行器）。"""
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(None, probe_mp4, path)

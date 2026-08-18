@@ -1,0 +1,182 @@
+// 通用产物预览面板（三技能共用）：video → MediaPlayer / image → 图片 / html → HtmlPreview。
+// 默认收起（宽 0）、展开至 50%（min 360px），新产物轮到达由上层 ModuleWorkspacePage
+// 自动展开；一个会话多轮产物时提供轮次切换条。
+
+import { artifactStreamUrl, downloadArtifact } from '../../api/sessions';
+import { HtmlPreview } from '../../components/Artifact/HtmlPreview';
+import { VideoModuleIcon } from '../../shared/icons';
+import { MediaPlayer } from './MediaPlayer';
+
+export interface ArtifactPreviewProps {
+  open: boolean;
+  onClose: () => void;
+  sid: string | null;
+  /** 当前会话携带产物的轮次索引（升序）。 */
+  artifactTurns: number[];
+  /** 预览面板正在播放的轮次；null 时展示占位。 */
+  activeTurn: number | null;
+  onSelectTurn: (turnIndex: number) => void;
+  /** 产物媒体类型（由 AgentRegistry 派生，如 video/mp4 / text/html / image/svg+xml）。 */
+  mediaType: string;
+}
+
+function Placeholder({ label }: { label: string }) {
+  return (
+    <div className="video-placeholder">
+      <div className="video-placeholder-icon">
+        <VideoModuleIcon />
+      </div>
+      <div className="video-placeholder-title">暂无产物</div>
+      <div className="video-placeholder-text">
+        在左侧对话中描述你的需求，轮次完成且携带产物时会自动在此{label}
+      </div>
+    </div>
+  );
+}
+
+/** 按媒体类型渲染产物内容（video 播放器 / image 图片 / html 三端预览 / 其余下载占位）。 */
+function ArtifactView({
+  sid,
+  turnIndex,
+  mediaType,
+}: {
+  sid: string;
+  turnIndex: number;
+  mediaType: string;
+}) {
+  if (mediaType.startsWith('video/')) {
+    // 下载统一由面板头部按钮触发（MediaPlayer 内嵌下载仅对视频有意义）
+    return <MediaPlayer key={turnIndex} src={artifactStreamUrl(sid, turnIndex)} />;
+  }
+  if (mediaType.startsWith('image/')) {
+    return (
+      <div className="flex h-full w-full items-center justify-center overflow-auto bg-black/10 p-4">
+        <img
+          src={artifactStreamUrl(sid, turnIndex)}
+          alt="产物预览"
+          className="max-h-full max-w-full object-contain"
+        />
+      </div>
+    );
+  }
+  if (mediaType.startsWith('text/html')) {
+    // html 产物：三端设备切换 + 源码查看（与消息内嵌 HtmlPreview 同源，compact 撑满面板）
+    return <HtmlPreview key={turnIndex} sid={sid} turnIndex={turnIndex} compact />;
+  }
+  return (
+    <div className="video-placeholder">
+      <div className="video-placeholder-title">该产物类型暂不支持内嵌预览</div>
+      <div className="video-placeholder-text">请使用右上角「下载」按钮获取文件</div>
+    </div>
+  );
+}
+
+/** 按媒体类型取下载默认文件名（video 沿用 sid_turn 命名，其余用产物语义名）。 */
+function downloadName(sid: string, turnIndex: number, mediaType: string): string {
+  const ext =
+    mediaType === 'text/html'
+      ? 'html'
+      : mediaType.startsWith('image/')
+        ? mediaType.slice('image/'.length).replace('svg+xml', 'svg')
+        : mediaType.startsWith('video/')
+          ? mediaType.slice('video/'.length).replace('mp4', 'mp4')
+          : 'bin';
+  return `${sid.slice(0, 8)}_turn${turnIndex}.${ext}`;
+}
+
+export function ArtifactPreview({
+  open,
+  onClose,
+  sid,
+  artifactTurns,
+  activeTurn,
+  onSelectTurn,
+  mediaType,
+}: ArtifactPreviewProps) {
+  const playable = open && sid !== null && activeTurn !== null;
+  const isVideo = mediaType.startsWith('video/');
+
+  return (
+    <aside className={`panel-preview${open ? ' expanded' : ''}`} aria-label="产物预览面板">
+      <div className="video-preview">
+        <div className="video-preview-header">
+          <div className="video-preview-title">
+            <VideoModuleIcon />
+            产物预览
+            {activeTurn !== null && (
+              <span className="font-normal text-muted" style={{ fontSize: 12 }}>
+                第 {activeTurn + 1} 轮产物
+              </span>
+            )}
+          </div>
+          <div className="video-preview-toolbar">
+            {playable && (
+              <button
+                type="button"
+                className="btn-video-action"
+                onClick={() => downloadArtifact(sid, activeTurn, downloadName(sid, activeTurn, mediaType))}
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <polyline points="7 10 12 15 17 10" />
+                  <line x1="12" y1="15" x2="12" y2="3" />
+                </svg>
+                <span className="action-text">下载</span>
+              </button>
+            )}
+            <button type="button" className="btn-video-action" onClick={onClose} aria-label="收起预览">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <line x1="18" y1="6" x2="6" y2="18" />
+                <line x1="6" y1="6" x2="18" y2="18" />
+              </svg>
+              <span className="action-text">收起</span>
+            </button>
+          </div>
+        </div>
+
+        {/* 多轮产物切换条（一个会话多轮产物时提供轮次切换） */}
+        {artifactTurns.length > 1 && (
+          <div
+            role="tablist"
+            aria-label="产物轮次切换"
+            className="flex gap-1.5 border-b border-line bg-surface px-4 py-2 overflow-x-auto"
+          >
+            {artifactTurns.map((turn) => (
+              <button
+                key={turn}
+                type="button"
+                role="tab"
+                aria-selected={turn === activeTurn}
+                className="btn-video-action"
+                onClick={() => onSelectTurn(turn)}
+                style={
+                  turn === activeTurn
+                    ? {
+                        background: 'color-mix(in srgb, var(--app-accent) 12%, var(--app-surface))',
+                        color: 'var(--app-accent)',
+                        borderColor: 'var(--app-accent)',
+                      }
+                    : undefined
+                }
+              >
+                第 {turn + 1} 轮
+              </button>
+            ))}
+          </div>
+        )}
+
+        <div className="video-preview-body">
+          {playable ? (
+            <ArtifactView
+              sid={sid}
+              turnIndex={activeTurn}
+              mediaType={mediaType}
+            />
+          ) : (
+            <Placeholder label={isVideo ? '播放' : '展示'} />
+          )}
+        </div>
+      </div>
+    </aside>
+  );
+}

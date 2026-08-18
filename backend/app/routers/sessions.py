@@ -1,0 +1,800 @@
+"""/v1/sessions REST 接口（非 WebSocket 端点）。
+
+- ``POST /v1/sessions`` — 创建会话（带速率限制、配额检查）。
+- ``GET /v1/sessions`` — 租户会话列表（分页，含业务字段）。
+- ``GET /v1/sessions/{sid}`` — 会话详情。
+- ``DELETE /v1/sessions/{sid}`` — 软删除（标记 deleted，保留对话记录；清理 MinIO 产物与容器资源）。
+- ``POST /v1/sessions/{sid}/turns`` — 非 WS 对话轮次回退（忙碌时返回 409）。
+- ``GET /v1/sessions/{sid}/turns`` — 历史对话轮次（游标分页，只读模式可用）。
+- ``GET /v1/sessions/{sid}/turns/{idx}/artifact`` — 产物下载（支持 Range）。
+- ``GET /v1/sessions/{sid}/workspace/files`` — 工作空间文件列表（实时/归档）。
+- ``GET /v1/sessions/{sid}/workspace/files/{path}` — 工作空间文件下载。
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import time
+import uuid
+from datetime import datetime, time as dt_time, timezone
+from pathlib import Path
+from typing import AsyncGenerator
+
+log = logging.getLogger(__name__)
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import StreamingResponse
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.config import settings
+from app.deps import get_db, get_guip_user_info
+from app.deps import GuipUserInfo
+from app.models import (
+    Conversation,
+    ConversationTurn,
+    SessionStatus,
+    TurnArtifact,
+    TurnStatus,
+)
+from app.observability.metrics import SESSION_CREATE_DURATION
+from app.schemas import (
+    ArtifactResponse,
+    DeleteResponse,
+    ModelTypeInfo,
+    SessionCreateRequest,
+    SessionListResponse,
+    SessionResponse,
+    SessionSummary,
+    SkillTypeInfo,
+    TurnListResponse,
+    TurnResponse,
+    TurnSubmitRequest,
+)
+from app.pool.admission import PoolAdmissionError, LoginQuotaExceeded
+from app.session.supervisor import CapacityFullError, SessionNotFound, get_supervisor
+from app.runtime.process import BackendProcessError
+from app.storage.s3 import storage_for_kind
+
+router = APIRouter(prefix="/v1/sessions", tags=["sessions"])
+
+# Content-Disposition 文件名白名单（SS-6）：[\w\-.] 之外的字符会被替换，
+# 防止恶意构造的文件名注入头部语法。
+_FILENAME_SAFE = re.compile(r"[^\w\-.]")
+
+
+def _sanitize_filename(name: str) -> str:
+    return _FILENAME_SAFE.sub("_", name)
+
+
+_ARTIFACT_CONTENT_TYPES = {
+    ".html": "text/html; charset=utf-8",
+    ".htm": "text/html; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".mp4": "video/mp4",
+    ".webm": "video/webm",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+}
+
+
+def _artifact_content_type(filename: str | None) -> str:
+    """按产物扩展名推断 Content-Type（未知扩展名回退 video/mp4）。"""
+    if filename:
+        ct = _ARTIFACT_CONTENT_TYPES.get(Path(filename).suffix.lower())
+        if ct:
+            return ct
+    return "video/mp4"
+
+
+def _to_response(conv: Conversation, request: Request) -> SessionResponse:
+    ws_url = None
+    if conv.status != SessionStatus.CLOSED:
+        ws_url = f"/v1/sessions/{conv.id}/ws"
+    # read_only：终结态（closed）或已软删除的会话仅可查看历史，不可交互。
+    # 由生命周期阶段派生（不再依赖独立列）；deleted 会话虽默认隐藏于列表，
+    # 若按 id 直接访问同样为只读。
+    read_only = conv.deleted or conv.status == SessionStatus.CLOSED
+    return SessionResponse(
+        id=conv.id,
+        status=conv.status,
+        session_type=conv.session_type,
+        permission_policy=conv.permission_policy,
+        turn_count=conv.turn_count,
+        # REST 客户端可路由的会话 ID = 主键（uuid4）；`conv.session_id` 是
+        # OpenHarness 原生快照 ID（derive_session_id 的 uuid-hex 拼接格式），
+        # 仅供内部 resume/MinIO 使用，不能作为路径参数（sid: uuid.UUID）。
+        session_id=str(conv.id),
+        created_at=conv.created_at,
+        last_active_at=conv.last_active_at,
+        ws_url=ws_url,
+        read_only=read_only,
+        login_name=conv.login_name,
+        user_name=conv.user_name,
+    )
+
+
+async def _load_owned(
+    sid: uuid.UUID, db: AsyncSession, login_name: str
+) -> Conversation:
+    """加载会话并校验归属（按会话 login_name 过滤）。
+
+    参考 ppt_agent 的用户区分：login_name 由前端传递（X-User-Login-Name 头 /
+    WS query param），所有数据访问按该维度隔离；不匹配返回 404
+    （不泄露会话存在性）。身份头由中间件/依赖强制非空（缺失 401），
+    因此不再有空值跳过归属校验的兜底。
+    """
+    conv = await db.get(Conversation, sid)
+    if conv is None or conv.login_name != login_name:
+        raise HTTPException(status_code=404, detail="会话未找到")
+    return conv
+
+
+async def _business_fields(conv: Conversation) -> tuple[bool, bool]:
+    """统一的 ``(resumable, read_only)`` 映射（session-history-switch D7/D8）
+    —— 内部状态映射到前端协议的唯一位置。
+
+    ``read_only``: 终结态（closed）或已软删除（deleted）的会话仅可查看历史，
+    不可继续交互。由生命周期阶段 + deleted 标记派生。
+    ``resumable``: 非只读，且对于 COLD 会话可由后端本地数据目录重建
+    （实际恢复成功与否由 ws.py create_session_from_existing 内部的本地目录
+     存在性检查决定；此处仅做粗略的状态级判定）。
+    """
+    read_only = conv.deleted or conv.status == SessionStatus.CLOSED
+    resumable = not read_only
+    if resumable and conv.status == SessionStatus.COLD:
+        # COLD 会话可由后端本地数据目录重建。
+        resumable = True
+    return resumable, read_only
+
+
+# 注意：集合路由注册在 ``/{sid}`` 路由之前（D9）——
+# ``sid: uuid.UUID`` 转换器本身不会匹配 ""，但此排序使解析显式明确。
+@router.get("", response_model=SessionListResponse)
+async def list_sessions(
+    request: Request,
+    status: SessionStatus | None = Query(default=None),
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    user: GuipUserInfo = Depends(get_guip_user_info),
+    db: AsyncSession = Depends(get_db),
+) -> SessionListResponse:
+    """会话列表：最新优先，分页，含业务字段（D9）。已软删除的会话不在此返回。
+
+    按当前用户（login_name）隔离，仅返回本人的会话。
+    """
+    where: list[object] = [
+        Conversation.deleted.is_(False),
+        Conversation.login_name == user.login_name,
+    ]
+    if status is not None:
+        where.append(Conversation.status == status)
+    total = (await db.execute(
+        select(func.count()).select_from(Conversation).where(*where)
+    )).scalar_one()
+    convs = (await db.execute(
+        select(Conversation)
+        .where(*where)
+        .order_by(Conversation.created_at.desc())
+        .limit(limit)
+        .offset(offset)
+    )).scalars().all()
+    # 标题来源：整页的首轮 prompt 在一次查询中获取（无 N+1），截断至 80 字符。
+    titles: dict[uuid.UUID, str] = {}
+    if convs:
+        rows = (await db.execute(
+            select(ConversationTurn.conversation_id, ConversationTurn.prompt).where(
+                ConversationTurn.conversation_id.in_([c.id for c in convs]),
+                ConversationTurn.turn_index == 0,
+            )
+        )).all()
+        titles = {cid: prompt[:80] for cid, prompt in rows}
+    items = []
+    for conv in convs:
+        resumable, read_only = await _business_fields(conv)
+        items.append(
+            SessionSummary(
+                session_id=conv.id,
+                status=conv.status,
+                session_type=conv.session_type,
+                title=titles.get(conv.id),
+                turn_count=conv.turn_count,
+                resumable=resumable,
+                read_only=read_only,
+                created_at=conv.created_at,
+                last_active_at=conv.last_active_at,
+                login_name=conv.login_name,
+                user_name=conv.user_name,
+            )
+        )
+    return SessionListResponse(items=items, total=total, limit=limit, offset=offset)
+
+
+# ── 技能类型查询 —— 前端选择技能时调用 ──────────────────────────────
+
+
+@router.get("/skill-types", response_model=list[SkillTypeInfo])
+async def list_skill_types() -> list[SkillTypeInfo]:
+    """返回所有可用的设计技能类型（供前端技能选择下拉框使用）。"""
+    from app.plugins.registry import list_skill_types
+
+    return [SkillTypeInfo(**vars(item)) for item in list_skill_types()]
+
+
+@router.get("/model-types", response_model=list[ModelTypeInfo])
+async def list_model_types() -> list[ModelTypeInfo]:
+    """返回可选模型列表（自建 / OpenAI 兼容网关，按 --model 名称路由）。
+
+    前端模型切换下拉据此渲染；value 即传给 oh 的 --model 名称。
+    """
+    options = [o.strip() for o in settings.model_options.split(",") if o.strip()]
+    return [
+        ModelTypeInfo(value=name, label=name, description=f"网关模型：{name}")
+        for name in options
+    ]
+
+
+@router.post("", response_model=SessionResponse, status_code=201)
+async def create_session(
+    body: SessionCreateRequest,
+    request: Request,
+    user: GuipUserInfo = Depends(get_guip_user_info),
+    db: AsyncSession = Depends(get_db),
+) -> SessionResponse:
+    # E2E 故障注入（受门控，生产默认关闭）。让前端 E2E 测试能够
+    # 在不消耗共享容量或修改日配额配置的情况下验证 403/503 创建失败路径。
+    if os.environ.get("E2E_FAULT_INJECTION") == "1":
+        fault = request.query_params.get("fault")
+        if fault == "403":
+            raise HTTPException(status_code=403, detail="注入的 403 (e2e)")
+        if fault == "503":
+            raise HTTPException(
+                status_code=503,
+                detail="注入的 503 (e2e)",
+                headers={"Retry-After": "1"},
+            )
+
+    sup = get_supervisor()
+    # 用户身份以服务端可信头为准（X-User-Login-Name），body 不再接收
+    # login_name/user_name 兑底（参考 ppt_agent：login_name 由前端获取）。
+    login_name = user.login_name
+    user_name = user.user_name
+    # 租户级每日创建配额（SS-18），在配额锁（SS-3）下执行。
+    # 按 login_name 统计当日创建数（每用户配额，非全局计数）。
+    # 并发配额 + 容量检查已移入 ContainerPool.acquire（WS-D）：
+    # 其 check-and-claim 区域在事件循环内是原子的，因此此前锁保护的
+    # TOCTOU 漏洞不再存在——而在可能排队等待的 create 期间持有锁
+    # 会将每个租户的创建串行化，破坏 FIFO 队列语义。
+    async with sup.quota_lock:
+        if settings.tenant_max_daily > 0:
+            day_start = datetime.combine(
+                datetime.now(timezone.utc).date(), dt_time.min, tzinfo=timezone.utc
+            )
+            created_today = (await db.execute(
+                select(func.count())
+                .select_from(Conversation)
+                .where(
+                    Conversation.created_at >= day_start,
+                    Conversation.login_name == login_name,
+                )
+            )).scalar_one()
+            if created_today >= settings.tenant_max_daily:
+                # 结构化错误码 (E1): 让客户端能区分"配额耗尽"与无权限 403，
+                # 无需依赖文本匹配。
+                raise HTTPException(
+                    status_code=403,
+                    detail={
+                        "code": "daily_quota_exceeded",
+                        "message": "今日会话配额已用尽",
+                    },
+                )
+
+    started = time.monotonic()
+    conv = None
+    for attempt in range(2):
+        try:
+            conv = await sup.create_session(
+                db=db,
+                login_name=login_name,
+                session_type=body.session_type,
+                permission_policy=body.permission_policy,
+                extra_args=body.extra_args,
+                user_name=user_name,
+                extra_oh_args=body.extra_oh_args,
+            )
+            break
+        except LoginQuotaExceeded:
+            # 自动让位（tenant_max_concurrent=1）：新建即切换意图 ——
+            # 先停用本登录名下空闲的 live 会话（快照可恢复）再重试一次；
+            # 无可让位（旧会话执行中）或重试仍满才真正 429（排队语义
+            # 只在此时出现，由前端映射为可理解的提示）。
+            if attempt == 0 and await sup.yield_for_login(login_name) > 0:
+                continue
+            raise HTTPException(status_code=429, detail="并发会话配额已用尽")
+        except PoolAdmissionError as exc:
+            # 队列满 / 队列超时（WS-D）：以 Retry-After 回压。
+            raise HTTPException(
+                status_code=503,
+                detail=str(exc),
+                headers={"Retry-After": str(exc.retry_after or max(1, int(settings.pool_queue_timeout)))},
+            )
+        except CapacityFullError:
+            # 队列禁用（pool_queue_size=0）：池前快速失败行为。
+            raise HTTPException(status_code=503, detail="节点容量已满")
+        except BackendProcessError as exc:
+            # C3（变更 2）：后端无法启动（如凭证缺失）——
+            # supervisor 内部将会话收敛为 FAILED；向外部暴露 503
+            # 并携带业务错误码（而非内部 C1–C4 分类码）。
+            raise HTTPException(
+                status_code=503,
+                detail={"code": "backend_start_failed", "message": str(exc)},
+            )
+    # 冷启动延迟直方图（WS-D 可观测性）：准入等待 + stage-in + 后端启动。
+    SESSION_CREATE_DURATION.observe(time.monotonic() - started)
+    return _to_response(conv, request)
+
+
+@router.get("/{sid}", response_model=SessionResponse)
+async def get_session(
+    sid: uuid.UUID,
+    request: Request,
+    user: GuipUserInfo = Depends(get_guip_user_info),
+    db: AsyncSession = Depends(get_db),
+) -> SessionResponse:
+    conv = await _load_owned(sid, db, user.login_name)
+    return _to_response(conv, request)
+
+
+@router.delete("/{sid}", response_model=DeleteResponse)
+async def delete_session(
+    sid: uuid.UUID,
+    request: Request,
+    user: GuipUserInfo = Depends(get_guip_user_info),
+    db: AsyncSession = Depends(get_db),
+) -> DeleteResponse:
+    conv = await _load_owned(sid, db, user.login_name)
+    sup = get_supervisor()
+    # 1) 释放底层容器资源（幂等：会话已不在存活态则忽略）。
+    try:
+        await sup.close(sid, db=db)
+    except SessionNotFound:
+        pass
+    # 2) 清理 MinIO 产物对象（记录保留，仅删除实际文件）。
+    artifacts = (await db.execute(
+        select(TurnArtifact).where(TurnArtifact.conversation_id == sid)
+    )).scalars().all()
+    for art in artifacts:
+        try:
+            storage_for_kind(art.storage_kind).delete(art.storage_key)
+        except Exception:  # noqa: BLE001 - 产物清理失败不应阻断软删
+            log.warning("删除会话 %s 产物失败: %s", sid, art.storage_key)
+    # 3) 会话归档一并清理（H2：容器内存档 key 以 derive session_id 为准，
+    # 与 SessionStore 的 {login_name}/{sid} 布局一致；不再依赖废弃的
+    # minio_session_path 列）。
+    try:
+        from app.store.session import SessionStore
+
+        store = SessionStore()
+        await store.delete_session(
+            conv.login_name, conv.session_id or str(conv.id)
+        )
+    except RuntimeError:
+        pass  # MinIO 未配置（process 模式）：无归档可清理
+    except Exception:  # noqa: BLE001
+        log.warning("删除会话 %s 归档失败", sid)
+    # 4) 软删除：仅标记 deleted，保留对话与文件元数据（仍可按 id 回看）。
+    # 不覆盖 status —— 原生命周期状态保持不变，deleted 才是删除的权威信号，
+    # 与 status 解耦（CLOSED 不再兼承载"已删除"语义）。
+    conv.deleted = True
+    await db.commit()
+    return DeleteResponse(
+        session_id=sid,
+        status=conv.status,
+        deleted=True,
+        message="会话已删除",
+    )
+
+
+@router.get("/{sid}/turns", response_model=TurnListResponse)
+async def list_turns(
+    sid: uuid.UUID,
+    request: Request,
+    after_index: int = Query(default=-1, ge=-1),
+    limit: int = Query(default=50, ge=1, le=200),
+    user: GuipUserInfo = Depends(get_guip_user_info),
+    db: AsyncSession = Depends(get_db),
+) -> TurnListResponse:
+    """历史对话轮次，按 ``after_index`` 游标分页（D9）。
+
+    已关闭/过期的会话仍可读取（只读历史记录）；按用户隔离
+    （其他用户的会话返回 404）。
+    """
+    await _load_owned(sid, db, user.login_name)
+    total = (await db.execute(
+        select(func.count())
+        .select_from(ConversationTurn)
+        .where(ConversationTurn.conversation_id == sid)
+    )).scalar_one()
+    turns = (await db.execute(
+        select(ConversationTurn)
+        .where(
+            ConversationTurn.conversation_id == sid,
+            ConversationTurn.turn_index > after_index,
+        )
+        .order_by(ConversationTurn.turn_index.asc())
+        .limit(limit)
+    )).scalars().all()
+    # 批量查询当前页的 has_artifact 标记（单次查询，无 N+1）。
+    artifact_turns: set[int] = set()
+    if turns:
+        artifact_turns = set((await db.execute(
+            select(TurnArtifact.turn_index).where(
+                TurnArtifact.conversation_id == sid,
+                TurnArtifact.turn_index.in_([t.turn_index for t in turns]),
+            )
+        )).scalars().all())
+    items = [
+        TurnResponse(
+            turn_id=t.id,
+            turn_index=t.turn_index,
+            status=t.status,
+            prompt=t.prompt,
+            assistant_text=t.assistant_text,
+            error_message=t.error_message,
+            has_artifact=t.turn_index in artifact_turns,
+            started_at=t.started_at,
+            finished_at=t.finished_at,
+        )
+        for t in turns
+    ]
+    return TurnListResponse(items=items, total=total)
+
+
+@router.post("/{sid}/turns", response_model=TurnResponse)
+async def submit_turn_rest(
+    sid: uuid.UUID,
+    body: TurnSubmitRequest,
+    request: Request,
+    user: GuipUserInfo = Depends(get_guip_user_info),
+    db: AsyncSession = Depends(get_db),
+) -> TurnResponse:
+    """非 WS 对话轮次回退。正在处理中的会话返回 409。"""
+    await _load_owned(sid, db, user.login_name)
+    sup = get_supervisor()
+    try:
+        live = sup.get(sid)
+    except SessionNotFound:
+        raise HTTPException(status_code=409, detail="会话未活跃；请通过 WebSocket 重连")
+    if live.busy:
+        raise HTTPException(status_code=409, detail="当前正在处理对话轮次")
+    # 运行对话轮次直至完成（收集最终帧集合）。
+    final_turn = None
+    has_artifact = False
+    async for frame in sup.stream_turn(
+        sid, body.text, db=db, permission_mode=body.permission_mode
+    ):
+        if frame.get("type") == "turn_complete":
+            has_artifact = bool(frame.get("has_artifact", False))
+            turns = (await db.execute(
+                select(ConversationTurn)
+                .where(ConversationTurn.conversation_id == sid)
+                .order_by(ConversationTurn.turn_index.desc())
+                .limit(1)
+            )).scalars().first()
+            final_turn = turns
+            break
+        if frame.get("type") == "turn_error":
+            raise HTTPException(status_code=502, detail=frame.get("message", "对话轮次错误"))
+    if final_turn is None:
+        raise HTTPException(status_code=502, detail="对话轮次未完成")
+    return TurnResponse(
+        turn_id=final_turn.id,
+        turn_index=final_turn.turn_index,
+        status=final_turn.status,
+        prompt=final_turn.prompt,
+        assistant_text=final_turn.assistant_text,
+        error_message=final_turn.error_message,
+        has_artifact=has_artifact,
+        started_at=final_turn.started_at,
+        finished_at=final_turn.finished_at,
+    )
+
+
+async def _iterfile(fileobj, start: int = 0, length: int | None = None, chunk: int = 1024 * 1024) -> AsyncGenerator[bytes, None]:
+    try:
+        if start:
+            fileobj.seek(start)
+        remaining = length
+        while remaining is None or remaining > 0:
+            read_size = min(chunk, remaining) if remaining is not None else chunk
+            data = await run_in_threadpool(fileobj.read, read_size)
+            if not data:
+                break
+            if remaining is not None:
+                remaining -= len(data)
+            yield data
+    finally:
+        fileobj.close()
+
+
+@router.get("/{sid}/turns/{idx}/artifact")
+async def download_artifact(
+    sid: uuid.UUID,
+    idx: int,
+    request: Request,
+    user: GuipUserInfo = Depends(get_guip_user_info),
+    db: AsyncSession = Depends(get_db),
+):
+    """下载对话轮次产物，支持 HTTP Range（镜像 service/）。"""
+    await _load_owned(sid, db, user.login_name)
+    art = (await db.execute(
+        select(TurnArtifact).where(
+            TurnArtifact.conversation_id == sid,
+            TurnArtifact.turn_index == idx,
+        ).limit(1)
+    )).scalars().first()
+    if art is None:
+        raise HTTPException(status_code=404, detail="产物未找到")
+
+    storage = storage_for_kind(art.storage_kind)
+    # 源码查看（mode=source）：html 类产物以文本返回，供预览面板「源码」
+    # tab 展示；二进制产物（mp4 等）返回 415。
+    if request.query_params.get("mode") == "source":
+        try:
+            fileobj, _ = storage.open(art.storage_key)
+        except FileNotFoundError:
+            raise HTTPException(status_code=404, detail="产物文件未找到")
+        try:
+            data = fileobj.read()
+        finally:
+            fileobj.close()
+        if b"\x00" in data:
+            raise HTTPException(status_code=415, detail="产物为二进制，不支持源码查看")
+        return Response(
+            content=data.decode("utf-8", errors="replace"),
+            media_type="text/plain; charset=utf-8",
+        )
+
+    # 下载/流式均由本服务同源返回：预签名 302 跳转到 MinIO 内网域名
+    # （minio:9000）浏览器无法解析，且跨域后 <a download> 失效会变成
+    # 页面跳转 —— 移除该路径，统一走下方流式（attachment + Range）。
+
+    try:
+        fileobj, size = storage.open(art.storage_key)
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="产物文件未找到")
+
+    start = 0
+    end = size - 1 if size else 0
+    range_header = request.headers.get("Range")
+    if range_header and range_header.startswith("bytes="):
+        spec = range_header[len("bytes="):].strip()
+        try:
+            start_str, _, end_str = spec.partition("-")
+            if not start_str:
+                suffix = int(end_str)
+                start = max(0, size - suffix)
+                end = size - 1
+            else:
+                start = int(start_str)
+                end = min(int(end_str), size - 1) if end_str else size - 1
+        except (ValueError, IndexError):
+            start = 0
+            end = size - 1 if size else 0
+    start = max(0, min(start, end)) if size else 0
+    content_length = end - start + 1 if size else 0
+    is_range = range_header is not None and range_header.startswith("bytes=")
+    filename = _sanitize_filename(art.filename or f"{sid}_{idx}.mp4")
+    # Content-Type 按扩展名推断：html/svg/png 等非视频产物用 stream 模式
+    # 返回时若仍写 video/mp4，HtmlPreview/图片预览会拿到错误 MIME 而失败。
+    content_type = _artifact_content_type(art.filename)
+    # Content-Disposition：stream 模式供 <iframe>/<video>/<img> 内嵌渲染，
+    # 必须用 inline —— attachment 会让浏览器改为触发下载、iframe 区域
+    # 保持空白（预览失效根因之一）；其余模式（直链下载）保持 attachment。
+    mode = request.query_params.get("mode")
+    disposition = (
+        "inline"
+        if mode == "stream"
+        else f'attachment; filename="{filename}"'
+    )
+    headers = {
+        "Content-Type": content_type,
+        "Content-Disposition": disposition,
+        "Accept-Ranges": "bytes",
+        "Content-Length": str(content_length),
+    }
+    if is_range:
+        headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+    return StreamingResponse(
+        _iterfile(fileobj, start=start, length=content_length),
+        status_code=206 if is_range else 200,
+        media_type=content_type,
+        headers=headers,
+    )
+
+
+# ── 会话激活 / 停用（预暖池）─────────────────────────────────────────
+
+
+@router.post("/{sid}/activate", response_model=SessionResponse)
+async def activate_session(
+    sid: uuid.UUID,
+    request: Request,
+    user: GuipUserInfo = Depends(get_guip_user_info),
+    db: AsyncSession = Depends(get_db),
+) -> SessionResponse:
+    """激活 COLD 会话：从 MinIO 加载工作空间并分配预暖池容器。
+
+    在预暖池模式下，此操作通过从 MinIO 加载数据到可用容器来恢复
+    之前停用的会话。process/container 模式下降级为普通 rehydrate。
+
+    返回更新后的会话元数据，含 WS 连接 URL。
+    """
+    conv = await _load_owned(sid, db, user.login_name)
+    sup = get_supervisor()
+
+    if sup.has(sid):
+        return _to_response(conv, request)
+
+    if conv.status != SessionStatus.COLD:
+        raise HTTPException(
+            status_code=409,
+            detail=f"无法激活处于 {conv.status.value} 状态的会话",
+        )
+
+    try:
+        # M1：supervisor 内无存活实例（停用 / 网关重启后）时，用 DB 行
+        # 重新武装（re-arm）live 会话：注册 + 快照恢复决策 + spawn
+        # （内部 resolve_for_conversation 会匹配刚注册的 live → RESUME）。
+        # 旧实现误用 rehydrate —— 它要求 live 仍注册在 supervisor 内，
+        # 此处 sup.get() 必然抛 SessionNotFound → 永远 404。
+        await sup.create_session_from_existing(conv, user.login_name, db=db)
+        conv = await db.get(Conversation, sid)
+        if conv is None:
+            raise HTTPException(status_code=404, detail="activate 后会话未找到")
+        return _to_response(conv, request)
+    except CapacityFullError:
+        raise HTTPException(status_code=503, detail="池内无可用容器")
+    except BackendProcessError as exc:
+        # 与 create 路径一致：后端启动失败暴露 503 + 业务错误码。
+        raise HTTPException(
+            status_code=503,
+            detail={"code": "backend_start_failed", "message": str(exc)},
+        )
+    except SessionNotFound:
+        raise HTTPException(status_code=404, detail="会话未找到")
+
+
+@router.post("/{sid}/deactivate")
+async def deactivate_session(
+    sid: uuid.UUID,
+    request: Request,
+    user: GuipUserInfo = Depends(get_guip_user_info),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, object]:
+    """停用 LIVE 会话：保存工作空间到 MinIO 并释放容器。
+
+    会话数据持久保存在 MinIO 中以供后续重新激活。容器归还至预暖池，
+    等待下一个会话使用。状态收敛为 COLD（可恢复），区别于 DELETE 的
+    CLOSED 终结态。
+    """
+    conv = await _load_owned(sid, db, user.login_name)
+    sup = get_supervisor()
+
+    if not sup.has(sid):
+        raise HTTPException(status_code=409, detail="会话未活跃")
+
+    try:
+        await sup.deactivate(sid)
+    except SessionNotFound:
+        raise HTTPException(status_code=404, detail="会话未找到")
+
+    # M2：容器内存档只含产物 + metadata.json（无对话轮次）；此处补写
+    # turns.json + 元数据，使 MinIO 存档与 SessionStore 格式一致
+    # （minio-history / 恢复路径可读轮次）。sid 用 derive session_id
+    # （与容器侧存档 key 一致，H4）。
+    try:
+        from app.store.session import SessionStore
+
+        turn_rows = (await db.execute(
+            select(ConversationTurn)
+            .where(ConversationTurn.conversation_id == sid)
+            .order_by(ConversationTurn.turn_index.asc())
+        )).scalars().all()
+        store = SessionStore()
+        await store.save_session(
+            login_name=conv.login_name,
+            sid=conv.session_id or str(conv.id),
+            session_type=(
+                conv.session_type.value
+                if hasattr(conv.session_type, "value")
+                else str(conv.session_type)
+            ),
+            turns=[
+                {
+                    "turn_index": t.turn_index,
+                    "prompt": t.prompt,
+                    "assistant_text": t.assistant_text,
+                    "status": t.status.value if hasattr(t.status, "value") else str(t.status),
+                    "started_at": t.started_at.isoformat() if t.started_at else None,
+                    "finished_at": t.finished_at.isoformat() if t.finished_at else None,
+                }
+                for t in turn_rows
+            ],
+        )
+    except Exception:  # noqa: BLE001 - 存档补写失败不应阻断停用
+        log.warning("停用会话 %s 补写 turns.json 失败", sid)
+
+    return {"session_id": str(sid), "status": "deactivated"}
+
+
+# ── MinIO 会话历史 ──────────────────────────────────────────────────
+
+
+@router.get("/{sid}/minio-history")
+async def get_session_minio_history(
+    sid: uuid.UUID,
+    request: Request,
+    user: GuipUserInfo = Depends(get_guip_user_info),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, object]:
+    """从 MinIO 获取会话归档信息（元数据 + 对话轮次可用性）。
+
+    前端用于在激活前显示会话预览。
+    """
+    conv = await _load_owned(sid, db, user.login_name)
+
+    try:
+        from app.store.session import SessionStore
+
+        store = SessionStore()
+        # 存档 key 以 derive session_id 为准（H4）：容器侧 OH_SESSION_ID /
+        # MinIO 存档与 create 路径统一，uuid 路由 id 读不到存档。
+        archive_sid = conv.session_id or str(conv.id)
+        meta, turns, ws_restored = await store.load_session(
+            login_name=conv.login_name, sid=archive_sid,
+        )
+        return {
+            "session_id": str(sid),
+            "session_type": conv.session_type,
+            "created_at": conv.created_at.isoformat() if conv.created_at else None,
+            "status": conv.status.value if conv.status else "unknown",
+            "turn_count_db": conv.turn_count,
+            "minio_archive": {
+                "available": meta is not None,
+                "archived_at": meta.get("archived_at") if meta else None,
+                "turn_count_archive": meta.get("turn_count", 0) if meta else 0,
+                "workspace_restored": ws_restored,
+                "session_type": meta.get("session_type") if meta else None,
+            } if meta else {"available": False},
+        }
+    except RuntimeError:
+        return {
+            "session_id": str(sid),
+            "session_type": conv.session_type,
+            "minio_archive": {"available": False, "error": "MinIO 未配置"},
+        }
+
+
+@router.get("/minio-sessions")
+async def list_minio_sessions(
+    request: Request,
+    user: GuipUserInfo = Depends(get_guip_user_info),
+) -> list[dict[str, object]]:
+    """直接从 MinIO 列出当前用户的所有已归档会话。
+
+    绕过数据库——前端用于发现已归档但未记录在本地 DB 的会话。
+    """
+    try:
+        from app.store.session import SessionStore
+
+        store = SessionStore()
+        # login_name 由依赖强制非空（缺失 401），直接按此维度列出。
+        return await store.list_sessions(user.login_name)
+    except RuntimeError:
+        return []

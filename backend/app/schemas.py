@@ -1,0 +1,253 @@
+"""会话 API 的 Pydantic 请求 / 响应 Schema。"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+
+from pydantic import BaseModel, Field, field_validator
+
+from app.models import SessionStatus, SessionType, TurnStatus
+from app.security import vet_extra_args, InvalidArgError
+
+
+# ── 请求模型 ───────────────────────────────────────────────────────
+
+# 对话轮次提交文本的最大长度唯一来源。同时被 REST schema（下方）和
+# WS submit 分支（F5）引用，确保跨协议传输的长度上限保持一致。
+# 与前端 MAX_INPUT_LENGTH 对齐。
+MAX_TURN_TEXT_LEN = 32000
+
+
+class SessionCreateRequest(BaseModel):
+    session_type: SessionType = Field(..., description="会话对应的设计技能类型")
+    # 前端 ExecutionPolicy 的两个值（interactive 为历史遗留值，仅读不写）。
+    permission_policy: str = Field(default="full_auto", pattern="^(full_auto|interactive|default)$")
+    extra_args: list[str] = Field(default_factory=list, max_length=50)
+    # 前端（OpenHarness 主 agent 模型切换通道①）实际发出的字段名：
+    # 建会话时把 --model <name> 注入此列表。后端需接收并与 extra_args 合并。
+    extra_oh_args: list[str] = Field(default_factory=list, max_length=50)
+    # 用户身份（login_name/user_name）统一由前端经 X-User-Login-Name /
+    # X-User-Name 头传递（参考 ppt_agent），此处不再接收 body 兜底。
+
+    @field_validator("extra_args", "extra_oh_args")
+    @classmethod
+    def _vet_extra_args(cls, v: list[str]) -> list[str]:
+        try:
+            return vet_extra_args(v)
+        except InvalidArgError as exc:
+            raise ValueError(str(exc)) from exc
+
+
+class ModelTypeInfo(BaseModel):
+    """模型下拉项（GET /v1/sessions/model-types）。
+
+    value 即传给 oh 的 --model 名称（网关按此路由到具体模型）。
+    """
+    value: str
+    label: str
+    description: str = ""
+
+
+class TurnSubmitRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=MAX_TURN_TEXT_LEN)
+    # 静默切换执行策略：随轮次提交携带，与本会话当前策略不同时后端
+    # 内部下发 /permissions set（不回显前端）。
+    permission_mode: str | None = Field(default=None, pattern="^(full_auto|default)$")
+
+
+class ApprovalRequest(BaseModel):
+    request_id: str
+    allowed: bool = True
+    # 枚举约束（SS-15）：未验证的 reply 会直接传入子进程协议；
+    # 不符合枚举值的输入在 Pydantic 校验阶段即被拒绝（422）。
+    reply: str | None = Field(default=None, pattern="^(once|always|reject)$")
+    answer: str | None = None  # 用于提问模态框
+
+
+# ── 响应模型 ───────────────────────────────────────────────────────
+
+class SessionResponse(BaseModel):
+    id: uuid.UUID
+    status: SessionStatus
+    session_type: SessionType
+    permission_policy: str
+    turn_count: int
+    session_id: str | None = None
+    created_at: datetime
+    last_active_at: datetime
+    ws_url: str | None = None
+    # 对终结态（CLOSED）或已软删除（deleted）的会话为 True——仅可查看历史，
+    # 不可继续交互。由生命周期阶段 + deleted 标记派生，不再依赖独立列。
+    read_only: bool = False
+    # GUIP 用户身份
+    login_name: str = ""
+    user_name: str = ""
+
+    model_config = {"from_attributes": True}
+
+
+class TurnResponse(BaseModel):
+    turn_id: uuid.UUID
+    turn_index: int
+    status: TurnStatus
+    prompt: str
+    assistant_text: str | None = None
+    error_message: str | None = None
+    # A1：镜像 WS turn_complete 帧的产物标记，使 REST 回退路径的
+    # 产物预览 / 下载行为与 WS 路径保持一致。
+    has_artifact: bool = False
+    started_at: datetime
+    finished_at: datetime | None = None
+
+    model_config = {"from_attributes": True}
+
+
+class SessionSummary(BaseModel):
+    """``GET /v1/sessions`` 的列表元素（session-history-switch D7/D9）。
+
+    ``resumable`` / ``read_only`` 是前端唯一的决策输入——
+    客户端永远不应自行解析内部 ``status`` 枚举值。
+    """
+
+    session_id: uuid.UUID
+    status: SessionStatus
+    session_type: SessionType
+    # 首轮对话的 prompt，截断至 80 字符；0-turn 会话为 None。
+    title: str | None = None
+    turn_count: int
+    resumable: bool
+    read_only: bool
+    created_at: datetime
+    last_active_at: datetime
+    # GUIP 用户身份
+    login_name: str = ""
+    user_name: str = ""
+
+    model_config = {"from_attributes": True}
+
+
+class SessionListResponse(BaseModel):
+    items: list[SessionSummary]
+    total: int
+    limit: int
+    offset: int
+
+
+class TurnListResponse(BaseModel):
+    """``GET /v1/sessions/{sid}/turns`` 的历史对话轮次（游标分页）。"""
+
+    items: list[TurnResponse]
+    total: int
+
+
+class ArtifactResponse(BaseModel):
+    artifact_id: uuid.UUID
+    turn_index: int
+    storage_kind: str
+    filename: str | None = None
+    file_size_bytes: int | None = None
+    duration_seconds: float | None = None
+    resolution: str | None = None
+    fps: int | None = None
+
+    model_config = {"from_attributes": True}
+
+
+class DeleteResponse(BaseModel):
+    session_id: uuid.UUID
+    status: SessionStatus
+    # 删除的权威信号：软删除仅置位该标记，status 保持原生命周期值不变。
+    deleted: bool = True
+    message: str
+
+
+class SkillTypeInfo(BaseModel):
+    """前端技能选择列表的条目（GET /v1/sessions/skill-types）。"""
+    type: str
+    display_name: str
+    description: str
+    default_permission_policy: str
+
+
+class HealthResponse(BaseModel):
+    status: str
+    db: str
+    # P1-3 可观测字段：服务版本（pyproject source of truth）、oh 后端二进制路径、
+    # 会话运行时（process/container）——实况验收/排障时可直接从 healthz 读取。
+    version: str
+    openharness_bin: str
+    runtime: str
+
+
+class ReadyResponse(BaseModel):
+    status: str
+    db: str
+    live_sessions: int
+    capacity: int
+
+
+# ── 个人空间：作品收藏与任务统计 ────────────────────────────────────
+
+
+class SavedArtifactResponse(BaseModel):
+    id: uuid.UUID
+    artifact_id: uuid.UUID
+    conversation_id: uuid.UUID | None
+    turn_index: int | None
+    skill: str
+    kind: str  # html | video | drawio | other
+    title: str | None
+    saved_storage_key: str
+    storage_kind: str
+    filename: str | None
+    file_size_bytes: int | None
+    created_at: datetime
+
+
+class SavedArtifactListResponse(BaseModel):
+    items: list[SavedArtifactResponse]
+    total: int
+    limit: int
+    offset: int
+
+
+class UserStatsResponse(BaseModel):
+    # 完成数 = 用户所有未软删会话里成功产出的作品数（turn_artifacts 行数）。
+    completed_count: int
+    # 收藏数 = saved_artifacts 行数。
+    saved_count: int
+
+
+class UserStatsItem(BaseModel):
+    """单用户（按 login_name 聚合）的作品 / 收藏明细。"""
+
+    login_name: str
+    user_name: str | None = None
+    completed_count: int
+    saved_count: int
+
+
+class SkillStatsItem(BaseModel):
+    """按技能类型聚合的作品 / 收藏明细。"""
+
+    skill: str
+    kind: str | None = None
+    completed_count: int
+    saved_count: int
+
+
+class SiteStatsResponse(BaseModel):
+    """全站聚合：所有用户总作品数 / 总收藏数，以及按用户、按技能的下钻。
+
+    不引入任务表：完成数直接来自 ``turn_artifacts``（JOIN 未软删会话），
+    收藏数来自 ``saved_artifacts``。
+    """
+
+    total_completed_count: int
+    total_saved_count: int
+    user_count: int
+    # 按用户分组明细（仅统计有作品或收藏的用户）。
+    by_user: list[UserStatsItem]
+    # 按技能分组明细。
+    by_skill: list[SkillStatsItem]
