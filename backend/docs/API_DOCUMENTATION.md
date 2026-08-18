@@ -1,96 +1,68 @@
-# OpenHarness Interactive Session Service — API 接口文档
+<!-- 最后更新：2026-08-18 -->
 
-> 本文档由后端代码库（`session-service/app`）静态分析生成，供前端开发对齐与人工复核。
+# Design Agent Backend — API 接口文档
+
+> 本文档基于后端代码静态分析编写，供前端开发对齐与人工复核。
 >
-> - 服务名称：**OpenHarness Interactive Session Service**
-> - 版本：`0.1.0`（`app/main.py`）
-> - 框架：FastAPI，默认端口 `8001`（`config.api_port` 对应 `OH_API_PORT`；但 `main.py` 不消费该字段，实际绑定端口由 ASGI 启动器/部署命令决定）
-> - 交互式文档：`/docs`（Swagger UI）、`/redoc`、`/openapi.json`（FastAPI 自带）
-> - 代码来源：`app/routers/sessions.py`、`app/routers/ws.py`、`app/routers/health.py`、`app/observability/metrics.py`、`app/schemas.py`、`app/config.py`、`app/models.py`、`app/security.py`、`app/session/supervisor.py`
+> - 服务名称：**Design Agent Backend**
+> - 版本：`0.1.0`（`app/main.py`；`/healthz` 返回的 `version` 以 `pyproject.toml` 为唯一数据源）
+> - 框架：FastAPI，默认端口 `8001`（`config.api_port`，实际绑定由 uvicorn 启动器决定）
+> - 交互式文档：`/docs`（Swagger UI）、`/redoc`、`/openapi.json`（FastAPI 自带；WS 接口不出现在 OpenAPI 中）
+> - 代码来源：`app/routers/sessions.py`、`app/routers/ws.py`、`app/routers/health.py`、`app/routers/saved_artifacts.py`、`app/schemas.py`、`app/config.py`、`app/models.py`、`app/security.py`、`app/deps.py`、`app/observability/metrics.py`、`app/plugins/*/router.py`
 
 ---
 
 ## 1. 全局约定
 
-### 1.1 鉴权（Authentication）
+### 1.1 用户身份与数据隔离（鉴权）
 
-由全局 HTTP 中间件实现（`app/main.py`）：
+本服务**已移除 API Key / 租户体系**，改为 GUIP 平台用户身份维度（参考 ppt_agent）：
 
-- **触发条件**：`OH_REQUIRE_AUTH=true` 或配置了 `OH_API_KEY` 或 `api_keys` 表非空时启用鉴权；否则全部开放（open mode，解析为租户 `default`）。
-- **HTTP 鉴权方式**：请求头 `X-API-Key: <api_key>`，统一经 `security.resolve_tenant` 解析：① 单 key 模式——与 `OH_API_KEY` 常量时间比对，命中则租户为 `default`；② 多 key 模式——`sha256(key)` 查 `api_keys` 表（仅 `active=true`），命中则租户为该行 `tenant_id`，`actor_key_id` 记录 key id 供审计。解析结果有进程内 TTL 缓存（`OH_APIKEY_CACHE_TTL`，默认 60s），吊销 key 最多在 TTL 后生效。key 的增删查走 `scripts/manage_api_keys.py create/revoke/list`（只存 hash，明文仅创建时打印一次）。
-- **WebSocket 鉴权方式**：在 `accept()` **之前**校验，同一 `resolve_tenant` 路径；密钥可通过请求头 `X-API-Key` **或** 查询参数 `?api_key=<key>` 传递（浏览器 WS 握手无法自定义请求头）。鉴权失败以关闭码 `4401` 关闭连接。
-- **失败响应（HTTP）**：`401`，响应体 `{"detail": "Invalid API key"}`。
-- **豁免路径**：`/healthz`、`/readyz`、`/metrics`（注意：与 video-service 不同，本服务的 `/metrics` **也豁免**鉴权）。
-- **租户**：多 key 模式下每个 key 归属一个租户（`request.state.tenant_id`），所有会话按租户隔离（非本租户会话一律 404）；单 key/开放模式固定为 `default`，与历史行为完全兼容。
-- **启动校验**：`require_auth=true` 但未设置 `api_key` 时启动抛 `RuntimeError`。
-- **日志脱敏**：`api_key`（含 WS 查询参数 `?api_key=` 形式）在服务端访问日志中自动脱敏为 `***`，不会明文落盘。
-
-| 环境变量 | 说明 | 默认值 |
-| --- | --- | --- |
-| `OH_API_KEY` | 单 key 模式的 API 密钥（SecretStr，租户 `default`） | 无 |
-| `OH_REQUIRE_AUTH` | 是否强制鉴权 | `false` |
-| `OH_APIKEY_CACHE_TTL` | 多 key 解析结果的进程内缓存 TTL（秒，吊销生效上限） | `60` |
+- **REST 鉴权方式**：请求头 `X-User-Login-Name: <login_name>`（必填）标识用户，`X-User-Name`（可选）携带中文姓名。由中间件（`app/main.py`）提取到 `request.state`，经 `get_guip_user_info()` 依赖暴露。**头缺失或为空 → `401`**，响应体 `{"detail": "身份缺失：请通过 X-User-Login-Name 头传递登录名"}`；另有 `?user_login=` 查询参数回退（产物 URL 由 `<iframe>`/`<video>`/`<a download>` 浏览器导航加载时无法携带自定义头）。
+- **WebSocket 鉴权方式**：浏览器 WS 握手无法自定义请求头，身份走查询参数 `?user_login=<login_name>`（必填，`min_length=1`）。归属不匹配时发送 `error` 帧后以关闭码 `3003` 关闭连接。
+- **数据隔离**：所有会话按 `login_name` 维度隔离（列表过滤、详情/轮次/产物/收藏的归属校验）；访问他人会话一律 `404`（不泄露存在性），收藏类接口为 `403`。
+- **豁免路径**：`/healthz`、`/readyz`、`/metrics`（中间件直接放行，无身份要求）。
+- **前端职责**：`login_name` 由前端统一获取并注入（GUIP SDK / URL `?User=xxx` / localStorage / `'local-dev'` 四级降级，`initGuipUser` 保证非空），后端不做 body 兜底。
 
 ### 1.2 CORS
 
-- `OH_CORS_ORIGINS`（逗号分隔显式来源）控制；默认空 => 不允许跨域。仅配置了显式来源时启用 `allow_credentials`。
+`CORS_ORIGINS`（逗号分隔显式来源）控制；默认空 => 不允许跨域。仅配置了显式来源时启用 `allow_credentials`。允许方法 `GET/POST/DELETE/OPTIONS`，允许头 `X-User-Login-Name`/`X-User-Name`/`Content-Type`。
 
-### 1.3 限流与配额
+### 1.3 配额与准入（无独立限流中间件）
 
-主要作用于 `POST /v1/sessions`（IP 令牌桶 + 租户并发/每日配额）。
-
-> ✅ **WS 连接限流已实现**：openspec 要求 **per-tenant WS 连接建立** 同样受同一令牌桶限流；`app/routers/ws.py` 在 `accept()` 前校验，超限以关闭码 `4429`（`Rate limit exceeded`）关闭连接。`POST /v1/sessions` 的限流同上。
+> ⚠️ 与旧版不同：**IP 令牌桶限流已移除**（`rate_limit_capacity`/`rate_limit_refill` 仅为配置残留，代码不再消费；`trusted_proxy` 同样不再使用）。当前只有三类配额/容量约束：
 
 | 机制 | 规则 | 超限响应 |
 | --- | --- | --- |
-| IP 令牌桶限流 | 容量 `OH_RATE_LIMIT_CAPACITY`（默认 10），每秒补充 `OH_RATE_LIMIT_REFILL`（默认 1.0），令牌扣减为 Redis Lua 原子操作；Redis 不可用时放行（fail-open） | `429` `{"detail": "Rate limit exceeded"}` |
-| 租户并发配额 | 每租户最多 `OH_TENANT_MAX_CONCURRENT`（**默认 1**：单租户单活跃会话，配合 per-tenant 同步锁消除对租户 MinIO 前缀的并发写；调高则接受租户数据 last-writer-wins）个 live 会话；检查在 `ContainerPool` 准入第①段（事件循环原子，无 TOCTOU）。**同租户 IDLE 让位（session-history-switch）**：配额超限时若本租户存在可让位会话（live/idle、无 WS 连接、非 busy、非驱逐中），最久空闲者先被驱逐为 `cold` 腾出配额，新会话直接准入（**不返回 429**）；仅当无可让位候选（如唯一会话正在执行 turn 或仍有 WS 挂着）才拒绝 | `429` `{"detail": "Concurrent session quota exceeded"}` |
-| 租户每日配额 | 每租户每日（UTC 日历日）最多创建 `OH_TENANT_MAX_DAILY`（默认 200）个会话；设为 `0` 关闭 | `403` `{"code": "daily_quota_exceeded", ...}` |
-| 节点容量（四段式准入，WS-D） | 单节点最多 `OH_MAX_LIVE_SESSIONS`（默认 16）个 live 后端（process 子进程或 container）。create/rehydrate 统一走 `ContainerPool.acquire`：① 租户配额（429）→ ② 容量未满直接准入 → ③ 满则驱逐最久空闲 IDLE 会话为 COLD 腾位 → ④ 无可驱逐时进有界 FIFO 队列（`OH_POOL_QUEUE_SIZE` 默认 32，等待上限 `OH_POOL_QUEUE_TIMEOUT` 默认 15s）。队满/超时 → `503` + `Retry-After` 头；单租户队列占位 ≤ `OH_TENANT_MAX_CONCURRENT`（防刷满，超出立即 429）；槽位释放（退出/销毁/驱逐）唤醒队头；`OH_POOL_QUEUE_SIZE=0` 退化为旧 fail-fast（满 → 裸 `503`，无 Retry-After） | `503`（队满/超时带 `Retry-After`） |
+| 用户每日配额 | 每用户每日（UTC 日历日）最多创建 `TENANT_MAX_DAILY`（默认 `200`）个会话；设为 `0` 关闭 | `403` `{"code": "daily_quota_exceeded", "message": "今日会话配额已用尽"}` |
+| 用户并发配额 | 每用户最多 `TENANT_MAX_CONCURRENT`（默认 `1`）个 live 会话。**创建时自动让位**：配额满时先尝试停用本用户最久空闲的 live 会话（`yield_for_login`，快照可恢复为 COLD）并重试一次；无可让位（如旧会话正在执行 turn）才拒绝 | `429` `{"detail": "并发会话配额已用尽"}` |
+| 节点容量 | 单节点最多 `MAX_LIVE_SESSIONS`（默认 `16`）个 live 后端（warm_pool 池容量 = `WARM_POOL_SIZE` 默认 3）。满时进入 FIFO 准入队列（`POOL_QUEUE_SIZE` 默认 `32`，等待上限 `POOL_QUEUE_TIMEOUT` 默认 `15s`）；`POOL_QUEUE_SIZE=0` 时退化为快速失败 | `503` + `Retry-After` 头（队满/超时）或 `503` `{"detail": "节点容量已满"}` |
+| 后端启动失败 | oh 进程/容器无法拉起（如模型网关凭证缺失） | `503` `{"code": "backend_start_failed", "message": "..."}` |
 
-**限流客户端 IP 判定（`X-Forwarded-For` 信任策略）**：
-
-- 仅当**直连对端**地址在 `OH_TRUSTED_PROXY`（逗号分隔 IP 列表，默认空）名单中时，才读取 `X-Forwarded-For` 首个地址作为限流 key；否则一律使用 socket 对端地址，客户端伪造 XFF 头无法绕过限流。
-- ⚠️ **部署提示**：经 nginx 等反向代理部署时必须配置 `OH_TRUSTED_PROXY`（填反代的出口 IP），否则所有请求将共享同一个限流桶。
-
-| 环境变量 | 说明 | 默认值 |
-| --- | --- | --- |
-| `OH_TRUSTED_PROXY` | 可信反代 IP 列表（逗号分隔），在名单内才信任 XFF | `""`（从不信任） |
-| `OH_TENANT_MAX_CONCURRENT` | 每租户并发 live 会话上限（兼作队列占位上限） | `1` |
-| `OH_TENANT_MAX_DAILY` | 每租户每日创建上限（`0` = 关闭） | `200` |
-| `OH_MAX_LIVE_SESSIONS` | 单节点 live 后端容量 | `16` |
-| `OH_POOL_QUEUE_SIZE` | 准入等待队列长度（`0` = 禁用排队，退化 fail-fast） | `32` |
-| `OH_POOL_QUEUE_TIMEOUT` | 队内最长等待秒数（也是 `Retry-After` 建议值） | `15` |
-| `OH_BACKEND_EVENT_MAX_BYTES` | 单条后端事件 payload 上限（超限拒绝解析，见 §3.1） | `1048576`（1 MiB） |
-
-### 1.3.1 多租户数据隔离（MinIO 权威源，WS-B）
-
-配置了 `OH_MINIO_ENDPOINT` 时启用（未配置则完全旁路，行为不变）：租户的 agent 记忆/会话快照等数据以 MinIO bucket 前缀 `tenants/{tenant_id}/` 为权威源；create/rehydrate 前 **stage-in** 镜像到节点本地暂存 `/tenants/{tenant_id}/`（MinIO 不可达 → `503 tenant data store unavailable`，fail-fast 不建会话）；turn 完成/驱逐/关闭/孤儿回收四钩子 **stage-out** 镜像回 bucket（指数退避重试，耗尽后计 `oh_tenant_sync_failures_total`）。丢失窗口 SLO：节点崩溃最多丢失自上一次 stage-out（即上一个完成 turn）以来的增量记忆。DELETE 会在 final stage-out 后同时清理暂存与 bucket 内该会话的 `data/memory|sessions/{oh_session_id}*` 痕迹（租户级记忆保留）。
-
-| 环境变量 | 说明 | 默认值 |
-| --- | --- | --- |
-| `OH_MINIO_ENDPOINT` | MinIO 地址（空 = 禁用租户数据隔离） | 无（compose 内 `minio:9000`） |
-| `OH_MINIO_ACCESS_KEY` / `OH_MINIO_SECRET_KEY` | 凭据（SecretStr，不落 bucket/暂存） | 无 |
-| `OH_MINIO_BUCKET` | 租户数据 bucket | `oh-tenants` |
-| `OH_TENANTS_ROOT` | 节点本地暂存根（所有本地清理路径必须 resolve 在其租户前缀下） | `/tenants` |
+> `LoginQuotaExceeded`（并发满且无法让位）在 WS 恢复路径表现为 `error` 帧 `code=QUOTA_EXCEEDED` + close `3001`（见 §3.1）。
 
 ### 1.4 通用错误响应结构
 
-FastAPI 标准结构：`{"detail": "..."}`；参数校验失败（`422`）时 `detail` 为数组（`loc`/`msg`/`type`）。
+FastAPI 标准结构：`{"detail": "..."}`；参数校验失败（`422`）时 `detail` 为数组（`loc`/`msg`/`type`）。配额/业务类错误使用结构化 `detail` 对象（`{"code": ..., "message": ...}`），客户端按 `code` 区分而非文本匹配。
 
-### 1.5 枚举
+### 1.5 枚举（`app/models.py`）
 
-**`SessionStatus`**（`app/models.py`）：
+**`SessionStatus`**（仅四个真实写入路径的生命周期态；删除由独立 `deleted` 布尔标记承载，不污染 `status`）：
 
 | 值 | 含义 |
 | --- | --- |
-| `creating` | 创建中 |
-| `live` | 子进程存活，可交互 |
-| `idle` | 无 WS 连接的宽限期（默认 300s） |
-| `cold` | 已驱逐，快照保留，可通过 WS 重连自动复活（`--resume`） |
-| `closed` | 已关闭（保留 turn 记录） |
-| `expired` | 超过会话 TTL（默认 86400s） |
-| `failed` | 失败 |
+| `creating` | 创建中（默认初始态） |
+| `live` | 主 agent 进程/容器已启动，可交互 |
+| `cold` | 无活跃容器（含停用/驱逐/启动恢复失败后的可重试态），可通过 activate / resume 复活 |
+| `closed` | 显式关闭 / 已终结 |
+
+**`SessionType`**（会话创建时选定，不可切换）：
+
+| 值 | 技能 |
+| --- | --- |
+| `design-taste-frontend` | UI 原型设计 |
+| `drawio-skill` | DrawIO 架构图设计 |
+| `hyperframes` | 宣传视频生成 |
 
 **`TurnStatus`**：
 
@@ -102,40 +74,82 @@ FastAPI 标准结构：`{"detail": "..."}`；参数校验失败（`422`）时 `d
 | `interrupted` | 被中断 |
 | `timed_out` | 超时（单轮超时默认 900s） |
 
+### 1.6 `extra_args` / `extra_oh_args` 白名单（`app/security.py`）
+
+- 两个字段都经 `vet_extra_args` 校验：**参数成对出现**（偶数位为参数名，奇数位为值）；参数名必须在白名单内；值不可为空、不可以 `-` 开头、不可含空白（防注入）。非法返回 `422`。
+- 白名单：`--model`、`--base-url`、`--api-url`、`--api-format`、`--api-key`、`--max-turns`、`--provider`、`--verbose`、`--debug`、`--log-level`、`--system-prompt`、`--append-system-prompt`。
+- 服务端固定注入、客户端不可覆盖：`--permission-mode`、`--cwd`、`--api-key`、`--resume`、`--backend-only`（注入的模型 API Key 为服务端密钥，不落库）。
+
+### 1.7 生命周期参数（可影响前端交互设计）
+
+| 环境变量 | 说明 | 默认值 |
+| --- | --- | --- |
+| `IDLE_GRACE_SECONDS` | 零 WS 连接后的空闲宽限期，超时驱逐到 COLD | `60` |
+| `NO_ACTIVITY_EVICT_SECONDS` | 「页面仍打开但无真实交互」驱逐阈值（WS 心跳不算活跃，仅 submit/approve 刷新） | `300` |
+| `SESSION_TTL_SECONDS` | 会话总生存期上限 | `86400` |
+| `TURN_TIMEOUT_SECONDS` | 单轮超时（超时杀进程组） | `900` |
+| `MAX_TURNS_PER_SESSION` | 单会话最大轮次，超出后 submit 收到 `turn_error` | `200` |
+| `APPROVAL_TIMEOUT_SECONDS` | 审批/提问未回复超时 → 视为拒绝（`turn_error` code=`approval_timeout`） | `300` |
+| `SESSION_DEAD_SECONDS` | 重连截止窗口（重度降级后超时彻底关闭 WS） | `60` |
+| `RECOVERY_MAX_RETRIES` / `RECOVERY_RETRY_DELAY_SECONDS` | COLD 会话恢复最大重试次数 / 间隔 | `3` / `2.0` |
+| `BACKEND_EVENT_MAX_BYTES` | 单条后端事件 payload 上限，超限拒绝解析并转入诊断日志流 | `1048576`（1 MiB） |
+
 ---
 
 ## 2. 会话接口（`/v1/sessions`）
 
-Router 前缀：`/v1/sessions`，tag：`sessions`。
+Router 前缀：`/v1/sessions`，tag：`sessions`。**所有端点需要 `X-User-Login-Name` 头（缺失 401），按用户隔离。**
 
-### 2.1 创建会话
+### 2.1 技能 / 模型类型查询
+
+#### GET `/v1/sessions/skill-types`
+
+- **成功状态码**：`200 OK`
+- **说明**：返回所有可用的设计技能类型（供前端技能选择下拉框）。
+
+**响应体**（`SkillTypeInfo[]`）：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `type` | string | 技能类型（即 `session_type` 取值） |
+| `display_name` | string | 展示名（如「页面设计」） |
+| `description` | string | 描述 |
+| `default_permission_policy` | string | 默认权限策略（`full_auto`） |
+
+#### GET `/v1/sessions/model-types`
+
+- **成功状态码**：`200 OK`
+- **说明**：可选模型列表（自建 OpenAI 兼容网关，按 `--model` 名称路由）；`value` 即传给 oh 的 `--model` 名称，由 `MODEL_OPTIONS` 配置（默认 `deepseek-v4-flash,deepseek-v4-pro`）。
+
+**响应体**（`ModelTypeInfo[]`）：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `value` | string | 模型名（注入 `extra_oh_args: ["--model", value]`） |
+| `label` | string | 展示名 |
+| `description` | string | 描述 |
+
+### 2.2 创建会话
 
 - **请求路径**：`POST /v1/sessions`
-- **HTTP 方法**：`POST`
-- **鉴权**：需要（当鉴权启用时）
 - **成功状态码**：`201 Created`
-- **限流**：是（IP 令牌桶 + 租户并发配额）
 
 #### 请求体结构（`SessionCreateRequest`）
 
 | 字段 | 类型 | 是否必填 | 默认值 | 约束 | 说明 |
 | --- | --- | --- | --- | --- | --- |
-| `permission_policy` | string | 否 | `"full_auto"` | 正则 `^(full_auto|interactive)$` | `full_auto`：全自动无人值守；`interactive`：审批/提问回传客户端，关键操作需手动确认（与 openharness `--permission-mode` 一一对应） |
-| `extra_oh_args` | string[] | 否 | `[]` | 最多 50 项 | 转发给 `oh` CLI 的额外参数（白名单校验，见下） |
-
-**`extra_oh_args` 校验规则**（`app/security.py`，非法返回 `422`）：
-
-- 仅允许 `--flag` 形式 token。
-- 白名单：`--temperature`(float)、`--max-turns`(int)、`--model`(str)、`--no-cache`、`--verbose`、`--effort`(str) ← 注意比 video-service 多了 `--effort`。
-- 禁止（服务端固定注入，不可覆盖）：`--permission-mode`、`--permission_mode`（下划线变体）、`--output`、`--output-format`、`-p`、`--prompt`、`--workspace`、`--cwd`、`--root`、`--headed`、`--no-headless`、`--browser`、`--chromium`、`--api-key`、`-k`、`--resume`、`-r`、`--backend-only`。
-- 带值标志必须携带值；值禁含 shell 元字符，并做类型/长度校验。
+| `session_type` | string | 是 | — | 见 §1.5 `SessionType` | 会话使用的设计技能 |
+| `permission_policy` | string | 否 | `"full_auto"` | 正则 `^(full_auto\|interactive\|default)$` | `full_auto` 全自动；`default` 审批需客户端应答（`interactive` 为历史遗留值，仅读不写） |
+| `extra_args` | string[] | 否 | `[]` | 最多 50 项，白名单校验（§1.6） | 转发给 oh 的额外参数 |
+| `extra_oh_args` | string[] | 否 | `[]` | 最多 50 项，白名单校验（§1.6） | 同 `extra_args`，后端与前者合并（模型切换通道：`["--model", "<name>"]`） |
 
 #### 请求体示例
 
 ```json
 {
-  "permission_policy": "interactive",
-  "extra_oh_args": ["--model", "some-model", "--effort", "high"]
+  "session_type": "drawio-skill",
+  "permission_policy": "full_auto",
+  "extra_oh_args": ["--model", "deepseek-v4-pro"]
 }
 ```
 
@@ -143,211 +157,38 @@ Router 前缀：`/v1/sessions`，tag：`sessions`。
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `session_id` | UUID | 会话 ID |
+| `id` | UUID | 会话主键（路由参数 `sid` 用此值） |
 | `status` | SessionStatus | 会话状态（创建成功为 `live`） |
+| `session_type` | SessionType | 技能类型 |
 | `permission_policy` | string | 权限策略 |
 | `turn_count` | integer | 已完成轮次数 |
-| `oh_session_id` | string \| null | 底层 `oh` 会话 ID |
+| `session_id` | string \| null | OpenHarness 原生快照 ID（内部 resume/MinIO 存档用，**不能**作为路由参数） |
 | `created_at` | datetime | 创建时间 |
 | `last_active_at` | datetime | 最后活跃时间 |
-| `ws_url` | string \| null | WS 连接路径 `/v1/sessions/{sid}/ws`；`closed`/`expired` 状态时为 `null` |
-
-#### 响应示例
-
-```json
-{
-  "session_id": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
-  "status": "live",
-  "permission_policy": "interactive",
-  "turn_count": 0,
-  "oh_session_id": "oh-abc123",
-  "created_at": "2026-07-24T08:00:00Z",
-  "last_active_at": "2026-07-24T08:00:00Z",
-  "ws_url": "/v1/sessions/3fa85f64-5717-4562-b3fc-2c963f66afa6/ws"
-}
-```
+| `ws_url` | string \| null | WS 连接路径 `/v1/sessions/{sid}/ws`；`closed` 状态为 `null` |
+| `read_only` | boolean | `closed` 或已软删除的会话为 `true`（仅可查看历史） |
+| `login_name` / `user_name` | string | 用户身份回显 |
 
 #### 状态码说明
 
 | 状态码 | 含义 |
 | --- | --- |
 | `201` | 创建成功 |
-| `401` | 鉴权失败（启用鉴权时） |
-| `403` | 租户每日配额超限（`{"detail": "Daily session quota exceeded"}`，UTC 日起算） |
-| `422` | 请求体校验失败（含 `extra_oh_args` 非法） |
-| `429` | IP 限流 或 租户并发配额超限（`detail` 区分） |
-| `503` | 节点容量已满且无可驱逐会话（按 openspec；与 `/readyz` 一致） |
+| `401` | 身份头缺失/为空 |
+| `403` | 每日配额超限（`{"code": "daily_quota_exceeded", ...}`，UTC 日起算） |
+| `422` | 请求体校验失败（含 `session_type` 非法、`extra_args` 越权） |
+| `429` | 并发配额已满且无可让位会话（`{"detail": "并发会话配额已用尽"}`） |
+| `503` | 容量满且排队超时/队满（带 `Retry-After`）、队列禁用时容量满、或后端启动失败（`backend_start_failed`） |
+
+> 并发让位语义：默认 `TENANT_MAX_CONCURRENT=1` 下，新建会话会先停用本用户空闲的旧会话（转 COLD，快照保留可切回），无需手动关闭；仅当旧会话正在执行 turn 时才返回 429。
 
 ---
 
-### 2.2 查询会话详情
-
-- **请求路径**：`GET /v1/sessions/{sid}`
-- **HTTP 方法**：`GET`
-- **鉴权**：需要（当鉴权启用时）
-- **成功状态码**：`200 OK`
-
-#### 请求参数
-
-| 参数 | 位置 | 类型 | 是否必填 | 默认值 | 说明 |
-| --- | --- | --- | --- | --- | --- |
-| `sid` | path | UUID | 是 | — | 会话 ID |
-
-#### 响应体
-
-同 `SessionResponse`（见 2.1）。
-
-#### 状态码说明
-
-| 状态码 | 含义 |
-| --- | --- |
-| `200` | 成功 |
-| `401` | 鉴权失败（启用鉴权时） |
-| `404` | 会话不存在或不属于当前租户（`{"detail": "Session not found"}`） |
-| `422` | `sid` 非合法 UUID |
-
----
-
-### 2.3 关闭会话
-
-- **请求路径**：`DELETE /v1/sessions/{sid}`
-- **HTTP 方法**：`DELETE`
-- **鉴权**：需要（当鉴权启用时）
-- **成功状态码**：`200 OK`
-- **说明**：终止子进程、清理资源、状态置为 `closed`；**轮次（turn）记录保留**。若会话不在本节点 live，则仅在 DB 中标记 `closed`。
-
-#### 请求参数
-
-| 参数 | 位置 | 类型 | 是否必填 | 默认值 | 说明 |
-| --- | --- | --- | --- | --- | --- |
-| `sid` | path | UUID | 是 | — | 会话 ID |
-
-#### 响应体结构（`DeleteResponse`）
-
-| 字段 | 类型 | 说明 |
-| --- | --- | --- |
-| `session_id` | UUID | 会话 ID |
-| `status` | SessionStatus | 固定为 `closed` |
-| `message` | string | 固定为 `"Session closed"` |
-
-#### 状态码说明
-
-| 状态码 | 含义 |
-| --- | --- |
-| `200` | 关闭成功 |
-| `401` | 鉴权失败（启用鉴权时） |
-| `404` | 会话不存在或不属于当前租户 |
-| `422` | `sid` 非合法 UUID |
-
----
-
-### 2.4 提交一轮对话（REST 兜底，非流式）
-
-- **请求路径**：`POST /v1/sessions/{sid}/turns`
-- **HTTP 方法**：`POST`
-- **鉴权**：需要（当鉴权启用时）
-- **成功状态码**：`200 OK`
-- **说明**：无 WS 场景的兜底接口。**同步阻塞**至该轮完成后一次性返回结果；实时流式请使用 WS（见第 3 节）。要求会话已在本节点 live（COLD 会话需先通过 WS 重连复活）。
-
-#### 请求参数
-
-| 参数 | 位置 | 类型 | 是否必填 | 默认值 | 说明 |
-| --- | --- | --- | --- | --- | --- |
-| `sid` | path | UUID | 是 | — | 会话 ID |
-
-#### 请求体结构（`TurnSubmitRequest`）
-
-| 字段 | 类型 | 是否必填 | 默认值 | 约束 | 说明 |
-| --- | --- | --- | --- | --- | --- |
-| `text` | string | 是 | — | 长度 1~32000 | 用户输入文本 |
-
-#### 响应体结构（`TurnResponse`）
-
-| 字段 | 类型 | 说明 |
-| --- | --- | --- |
-| `turn_id` | UUID | 轮次 ID |
-| `turn_index` | integer | 轮次序号（会话内递增） |
-| `status` | TurnStatus | 轮次状态 |
-| `prompt` | string | 用户输入 |
-| `assistant_text` | string \| null | 助手完整回复文本 |
-| `error_message` | string \| null | 错误信息 |
-| `started_at` | datetime | 开始时间 |
-| `finished_at` | datetime \| null | 结束时间 |
-
-#### 响应示例
-
-```json
-{
-  "turn_id": "9f1c2d3e-...",
-  "turn_index": 3,
-  "status": "completed",
-  "prompt": "把背景换成夜景",
-  "assistant_text": "已完成背景替换……",
-  "error_message": null,
-  "started_at": "2026-07-24T08:10:00Z",
-  "finished_at": "2026-07-24T08:11:30Z"
-}
-```
-
-#### 状态码说明
-
-| 状态码 | 含义 |
-| --- | --- |
-| `200` | 该轮完成 |
-| `401` | 鉴权失败（启用鉴权时） |
-| `404` | 会话不存在或不属于当前租户 |
-| `409` | `{"detail": "Session not live; reconnect via WebSocket"}`（会话不在本节点 live）或 `{"detail": "A turn is already in progress"}`（单写者：已有轮次进行中） |
-| `422` | 参数/请求体校验失败 |
-| `502` | 该轮出错（`turn_error`，如超时/后端进程退出）或未正常完成 |
-
----
-
-### 2.5 下载轮次产物（视频）
-
-- **请求路径**：`GET /v1/sessions/{sid}/turns/{idx}/artifact`
-- **HTTP 方法**：`GET`
-- **鉴权**：需要（当鉴权启用时）
-- **成功状态码**：`200 OK` / `206 Partial Content` / `302 Found`（S3 预签名重定向）
-- **说明**：支持 HTTP Range 分段下载。产物在 S3 且可预签名时默认 302 重定向；`?mode=stream` 可强制流式返回。
-
-#### 请求参数
-
-| 参数 | 位置 | 类型 | 是否必填 | 默认值 | 说明 |
-| --- | --- | --- | --- | --- | --- |
-| `sid` | path | UUID | 是 | — | 会话 ID |
-| `idx` | path | integer | 是 | — | 轮次序号 |
-| `mode` | query | string | 否 | （重定向优先） | 传 `stream` 强制流式返回字节，否则 S3 命中时 302 |
-| `Range` | header | string | 否 | — | 如 `bytes=0-1023`、`bytes=-500` |
-
-#### 响应体结构
-
-- 二进制视频流，`Content-Type: video/mp4`，非 JSON。
-- 响应头：`Content-Disposition: attachment; filename="{filename|sid_idx.mp4}"`、`Accept-Ranges: bytes`、`Content-Length`；Range 请求附 `Content-Range`。
-- **文件名 sanitize**：`filename` 仅保留 `[A-Za-z0-9_\-.]` 及 Unicode 字母数字字符，其余（含 `/`、`"`、控制字符等）替换为 `_`（防响应头注入）；前端不应假设下载文件名与产物原始名完全一致。
-- S3 命中且未指定 `mode=stream`：`302` + `Location` 预签名 URL。
-
-#### 状态码说明
-
-| 状态码 | 含义 |
-| --- | --- |
-| `200` | 完整文件流 |
-| `206` | Range 分段返回 |
-| `302` | 重定向到 S3 预签名 URL |
-| `401` | 鉴权失败（启用鉴权时） |
-| `404` | 会话不存在 / 产物记录不存在（`Artifact not found`）/ 存储上文件缺失（`Artifact file not found`） |
-| `422` | `sid`/`idx` 类型校验失败 |
-
-> 注：`ArtifactResponse` schema（`artifact_id`、`turn_index`、`storage_kind`、`filename`、`file_size_bytes`、`duration_seconds`、`resolution`、`fps`）已定义，但当前路由未暴露产物元数据 JSON 接口，仅提供文件下载。前端如需元数据列表接口请与后端确认。
-
----
-
-### 2.6 会话历史列表
+### 2.3 会话列表
 
 - **请求路径**：`GET /v1/sessions`
-- **HTTP 方法**：`GET`
-- **鉴权**：需要（当鉴权启用时）
 - **成功状态码**：`200 OK`
-- **说明**：当前租户的会话列表（含 `cold`/`closed` 历史会话），按 `created_at` **倒序**（最新在前）分页返回。用于「会话历史/切换」侧栏（session-history-switch D9）。
+- **说明**：当前用户（按 `login_name`）的会话列表（不含已软删除），按 `created_at` **倒序**分页。用于「会话历史/切换」侧栏。
 
 #### 请求参数
 
@@ -362,9 +203,8 @@ Router 前缀：`/v1/sessions`，tag：`sessions`。
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
 | `items` | SessionSummary[] | 会话摘要列表 |
-| `total` | integer | 过滤条件下的总条数（用于分页） |
-| `limit` | integer | 回显生效的 limit |
-| `offset` | integer | 回显生效的 offset |
+| `total` | integer | 过滤条件下的总条数 |
+| `limit` / `offset` | integer | 回显生效的分页参数 |
 
 **`SessionSummary`**：
 
@@ -372,60 +212,110 @@ Router 前缀：`/v1/sessions`，tag：`sessions`。
 | --- | --- | --- |
 | `session_id` | UUID | 会话 ID |
 | `status` | SessionStatus | 内部状态（仅供展示；**前端决策请只用 `resumable`/`read_only`**） |
+| `session_type` | SessionType | 技能类型 |
 | `title` | string \| null | 首轮 prompt 截断 80 字符（页内一次批量查询）；0 轮会话为 `null` |
 | `turn_count` | integer | 已完成轮次数 |
-| `resumable` | bool | 是否可通过连 WS 复活继续对话（见下方语义） |
-| `read_only` | bool | 是否只读（仅可查历史，不可再交互） |
-| `created_at` | datetime | 创建时间 |
-| `last_active_at` | datetime | 最后活跃时间 |
-
-**`resumable` / `read_only` 语义**（`_business_fields`，内部状态到前端契约的唯一映射点）：
-
-- `read_only = status ∈ {closed, expired}`（终态只读）。
-- `resumable = not read_only`，且对 `cold`/`failed` 会话额外要求**快照存在性检查**通过（本地暂存 `sessions/{oh_session_id}*` 优先，缺失回退 MinIO bucket 前缀查询）；**例外**：`turn_count == 0` 的 `cold` 会话即使无快照也保持 `resumable=true`（rehydrate 会自动回退为全新拉起，没有上下文可丢）。
-- 前端渲染建议：`resumable=true` → 可点击切换（连 WS）；`read_only=true` → 仅展示历史（走 2.7 接口）；两者皆 false（如快照已丢失的 `cold`）→ 置灰并提示不可恢复。
-
-#### 响应示例
-
-```json
-{
-  "items": [
-    {
-      "session_id": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
-      "status": "cold",
-      "title": "把背景换成夜景",
-      "turn_count": 3,
-      "resumable": true,
-      "read_only": false,
-      "created_at": "2026-07-24T08:00:00Z",
-      "last_active_at": "2026-07-24T09:12:00Z"
-    }
-  ],
-  "total": 12,
-  "limit": 20,
-  "offset": 0
-}
-```
+| `resumable` | boolean | 是否可通过 activate / 连 WS resume 继续对话（非只读即 true） |
+| `read_only` | boolean | 是否只读（`closed` 或已软删除，仅可查历史） |
+| `created_at` / `last_active_at` | datetime | 创建 / 最后活跃时间 |
+| `login_name` / `user_name` | string | 用户身份回显 |
 
 #### 状态码说明
 
 | 状态码 | 含义 |
 | --- | --- |
 | `200` | 成功（无会话时 `items=[]`、`total=0`） |
-| `401` | 鉴权失败（启用鉴权时） |
-| `422` | 查询参数校验失败（`limit`/`offset`/`status` 非法） |
+| `401` | 身份头缺失/为空 |
+| `422` | 查询参数校验失败 |
 
-> 租户隔离：仅返回当前租户的会话，他租户会话不可见（不是 404，而是根本不出现在列表里）。
+> 用户隔离：仅返回当前用户（`login_name`）的会话，他人会话不出现在列表里。
+
+---
+
+### 2.4 会话详情
+
+- **请求路径**：`GET /v1/sessions/{sid}`
+- **成功状态码**：`200 OK`
+- **响应体**：同 `SessionResponse`（见 2.2）。
+
+| 状态码 | 含义 |
+| --- | --- |
+| `200` | 成功 |
+| `401` | 身份头缺失/为空 |
+| `404` | 会话不存在或不属于当前用户（`{"detail": "会话未找到"}`） |
+| `422` | `sid` 非合法 UUID |
+
+---
+
+### 2.5 关闭（软删除）会话
+
+- **请求路径**：`DELETE /v1/sessions/{sid}`
+- **成功状态码**：`200 OK`
+- **说明**：软删除——释放底层容器/进程资源、清理 MinIO 产物与会话归档，但**保留对话记录与元数据**（DB 行仅置 `deleted=true`，`status` 保持原生命周期值不变）。已删除会话默认隐藏于列表，按 id 直接访问仍为只读。
+
+#### 响应体结构（`DeleteResponse`）
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `session_id` | UUID | 会话 ID |
+| `status` | SessionStatus | 原生命周期状态（**不变**） |
+| `deleted` | boolean | 固定 `true`（删除的权威信号） |
+| `message` | string | 固定 `"会话已删除"` |
+
+| 状态码 | 含义 |
+| --- | --- |
+| `200` | 删除成功 |
+| `401` | 身份头缺失/为空 |
+| `404` | 会话不存在或不属于当前用户 |
+| `422` | `sid` 非合法 UUID |
+
+---
+
+### 2.6 提交一轮对话（REST 兜底，非流式）
+
+- **请求路径**：`POST /v1/sessions/{sid}/turns`
+- **成功状态码**：`200 OK`
+- **说明**：无 WS 场景的兜底接口，**同步阻塞**至该轮完成后一次性返回；实时流式请使用 WS（§3）。要求会话已在本节点 live（COLD 会话需先 `POST /activate` 或通过 WS resume 复活）。
+
+#### 请求体结构（`TurnSubmitRequest`）
+
+| 字段 | 类型 | 是否必填 | 默认值 | 约束 | 说明 |
+| --- | --- | --- | --- | --- | --- |
+| `text` | string | 是 | — | 长度 1~32000 | 用户输入文本 |
+| `permission_mode` | string | 否 | `null` | 正则 `^(full_auto\|default)$` | 随轮次静默切换执行策略（内部下发 `/permissions set`，不回显前端） |
+
+#### 响应体结构（`TurnResponse`）
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `turn_id` | UUID | 轮次 ID |
+| `turn_index` | integer | 轮次序号（会话内递增） |
+| `status` | TurnStatus | 轮次状态 |
+| `prompt` | string | 用户输入 |
+| `assistant_text` | string \| null | 助手完整回复文本 |
+| `error_message` | string \| null | 错误信息 |
+| `has_artifact` | boolean | 该轮是否产出作品级产物（镜像 WS `turn_complete` 帧标记） |
+| `started_at` | datetime | 开始时间 |
+| `finished_at` | datetime \| null | 结束时间 |
+
+#### 状态码说明
+
+| 状态码 | 含义 |
+| --- | --- |
+| `200` | 该轮完成 |
+| `401` | 身份头缺失/为空 |
+| `404` | 会话不存在或不属于当前用户 |
+| `409` | `{"detail": "会话未活跃；请通过 WebSocket 重连"}`（不在本节点 live）或 `{"detail": "当前正在处理对话轮次"}`（单写者） |
+| `422` | 参数/请求体校验失败 |
+| `502` | 该轮出错（`turn_error`，如超时/后端进程退出）或未正常完成 |
 
 ---
 
 ### 2.7 轮次历史列表（回显）
 
 - **请求路径**：`GET /v1/sessions/{sid}/turns`
-- **HTTP 方法**：`GET`
-- **鉴权**：需要（当鉴权启用时）
 - **成功状态码**：`200 OK`
-- **说明**：按 `turn_index` 升序返回历史轮次，游标分页。用于切换会话时先回显历史对话；`closed`/`expired` 会话**依然可读**（只读历史）。
+- **说明**：按 `turn_index` 升序返回历史轮次，游标分页。用于切换会话时先回显历史对话；`closed`/已删除会话**依然可读**（只读历史）。
 
 #### 请求参数
 
@@ -439,7 +329,7 @@ Router 前缀：`/v1/sessions`，tag：`sessions`。
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `items` | TurnResponse[] | 轮次列表（字段同 2.4 的 `TurnResponse`，含 `has_artifact`，批量查询产物标记） |
+| `items` | TurnResponse[] | 轮次列表（字段同 2.6，含 `has_artifact` 批量标记） |
 | `total` | integer | 该会话的轮次总数（不受游标影响，用于判断是否还有下一页） |
 
 #### 状态码说明
@@ -447,79 +337,98 @@ Router 前缀：`/v1/sessions`，tag：`sessions`。
 | 状态码 | 含义 |
 | --- | --- |
 | `200` | 成功 |
-| `401` | 鉴权失败（启用鉴权时） |
-| `404` | 会话不存在或不属于当前租户 |
+| `401` | 身份头缺失/为空 |
+| `404` | 会话不存在或不属于当前用户 |
 | `422` | 参数校验失败 |
 
 ---
 
-### 2.8 工作区文件列表
+### 2.8 下载轮次产物
 
-- **请求路径**：`GET /v1/sessions/{sid}/workspace/files`
-- **HTTP 方法**：`GET`
-- **鉴权**：需要（当鉴权启用时）；跨租户访问返回 `404`
-- **成功状态码**：`200 OK`
-- **说明**：列出会话工作目录（`/workspaces/{sid}`）的文件，`closed`/`expired` 会话**依然可读**（读 MinIO 归档）。**归档自本功能上线起生效**：上线前已 `closed` 的存量会话无归档，返回 `source:"none"` + 空列表（不 404）。
-
-#### 双源语义（`source`）
-
-| 取值 | 含义 |
-| --- | --- |
-| `live` | 会话 LIVE/IDLE 且在本节点：实时读本地目录（视图与归档规则一致：忽略名单/软链/同步状态文件不列出）；无归档但本地目录仍在（如本节点 COLD、未配 MinIO）时也走此源 |
-| `archive` | 读 MinIO `manifest.json`（`sync_state="complete"` 快照），附 `sync_seq`/`last_synced_at` |
-| `none` | 既无归档也无本地目录：空列表 |
-
-`stale=true`：会话状态为 LIVE/IDLE 但走了 `archive` 源（典型：跨节点 LIVE），表示返回的是最近一次归档快照，至多落后一个 turn。
+- **请求路径**：`GET /v1/sessions/{sid}/turns/{idx}/artifact`
+- **成功状态码**：`200 OK` / `206 Partial Content`
+- **说明**：支持 HTTP Range 分段下载；`Content-Type` 按产物扩展名推断（html/svg/png/mp4/webm/jpg），不再固定 `video/mp4`。
 
 #### 请求参数
 
 | 参数 | 位置 | 类型 | 是否必填 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- | --- |
 | `sid` | path | UUID | 是 | — | 会话 ID |
-| `limit` | query | integer | 否 | `500` | 每页条数，1~5000 |
-| `page_token` | query | string | 否 | — | 不透明游标（上一页的 `next_page_token`）；非法游标 `400` |
-| `prefix` | query | string | 否 | — | 路径前缀过滤（如 `out/`） |
+| `idx` | path | integer | 是 | — | 轮次序号 |
+| `mode` | query | string | 否 | — | `source`：以文本返回源码（供预览面板「源码」tab；二进制产物返回 415）；`stream`：`Content-Disposition: inline`（供 `<iframe>`/`<video>`/`<img>` 内嵌渲染） |
+| `Range` | header | string | 否 | — | 如 `bytes=0-1023`、`bytes=-500` |
 
-#### 响应体结构（`WorkspaceFileListResponse`）
+#### 响应说明
 
-| 字段 | 类型 | 说明 |
-| --- | --- | --- |
-| `source` | string | `live` / `archive` / `none` |
-| `stale` | boolean | 见上表；仅 `archive` 源可能为 `true` |
-| `sync_seq` | integer\|null | 归档同步序号（仅 `archive` 源） |
-| `last_synced_at` | string\|null | 最近一次归档时间 ISO-8601（仅 `archive` 源） |
-| `total` | integer | prefix 过滤后的文件总数（不受分页影响） |
-| `files` | WorkspaceFileEntry[] | 本页文件：`path`/`size`/`mtime`/`etag`（`etag` 仅 `archive` 源） |
-| `next_page_token` | string\|null | 下一页游标，末页为 `null` |
+- 二进制/文本流，非 JSON。`Content-Disposition`：默认 `attachment; filename="{文件名}"`（文件名 sanitize：`[\w\-.]` 之外字符替换为 `_`，防响应头注入）；`mode=stream` 时为 `inline`。
+- 响应头：`Accept-Ranges: bytes`、`Content-Length`；Range 请求附 `Content-Range` 且状态码 `206`。
+- `mode=source` 仅适用于文本类产物（html/svg 等），`mp4` 等二进制返回 `415`。
 
 #### 状态码说明
 
 | 状态码 | 含义 |
 | --- | --- |
-| `200` | 成功（含 `source:"none"` 空列表） |
-| `400` | `page_token` 非法 |
-| `401` | 鉴权失败（启用鉴权时） |
-| `404` | 会话不存在或不属于当前租户 |
+| `200` | 完整文件流 |
+| `206` | Range 分段返回 |
+| `401` | 身份头缺失/为空 |
+| `404` | 会话不存在 / 产物记录不存在（`{"detail": "产物未找到"}`）/ 存储文件缺失（`{"detail": "产物文件未找到"}`） |
+| `415` | `mode=source` 请求二进制产物 |
+| `422` | `sid`/`idx` 类型校验失败 |
 
 ---
 
-### 2.9 工作区文件下载
+### 2.9 会话激活 / 停用（预暖池）
 
-- **请求路径**：`GET /v1/sessions/{sid}/workspace/files/{path}`（`path` 为工作区相对路径，可含子目录）
-- **HTTP 方法**：`GET`
-- **鉴权**：需要（当鉴权启用时）
-- **成功状态码**：`200 OK`（流式）或 `302 Found`（presigned 重定向）
-- **说明**：`live` 源流式读本地文件；`archive` 源在配置了 `OH_S3_PUBLIC_ENDPOINT` 时优先返回 presigned `302`（可用 `?mode=stream` 强制网关流式代理），否则网关流式代理。响应带 `Content-Disposition: attachment` 与按扩展名推断的 `Content-Type`。
+预暖池模式（`SESSION_RUNTIME=warm_pool`，默认）下，会话容器常驻池中；COLD 会话复活与 LIVE 会话释放通过以下两个端点显式管理：
 
-#### 状态码说明
+#### POST `/v1/sessions/{sid}/activate`
+
+- **说明**：激活 COLD 会话——从 MinIO 加载工作空间并分配预暖池容器（process/container 模式下降级为普通 rehydrate）。返回更新后的 `SessionResponse`（含 `ws_url`）。
+- **幂等**：会话已在 supervisor 中存活时直接返回当前元数据。
 
 | 状态码 | 含义 |
 | --- | --- |
-| `200` | 流式返回文件内容 |
-| `302` | 重定向到 presigned URL（仅 `archive` 源且配置了公开端点） |
-| `400` | 路径非法（`..`、绝对路径、反斜杠、软链逃逸） |
-| `401` | 鉴权失败（启用鉴权时） |
-| `404` | 会话/文件不存在、不属于当前租户，或请求了同步状态文件 `.oh_sync_state.json` |
+| `200` | 激活成功（返回 `SessionResponse`） |
+| `401` | 身份头缺失/为空 |
+| `404` | 会话不存在或不属于当前用户 |
+| `409` | 会话非 COLD 状态（`{"detail": "无法激活处于 <status> 状态的会话"}`） |
+| `503` | 池内无可用容器 / 后端启动失败（`backend_start_failed`） |
+
+#### POST `/v1/sessions/{sid}/deactivate`
+
+- **说明**：停用 LIVE 会话——保存工作空间到 MinIO（补写 `turns.json` 使归档与 SessionStore 格式一致）并释放容器归还预暖池，状态收敛为 **COLD**（可恢复，区别于 DELETE 的终结态）。
+- **响应体**：`{"session_id": "<sid>", "status": "deactivated"}`
+
+| 状态码 | 含义 |
+| --- | --- |
+| `200` | 停用成功 |
+| `401` | 身份头缺失/为空 |
+| `404` | 会话不存在或不属于当前用户 |
+| `409` | 会话未活跃（`{"detail": "会话未活跃"}`） |
+
+---
+
+### 2.10 MinIO 会话归档查询
+
+#### GET `/v1/sessions/{sid}/minio-history`
+
+- **说明**：读取会话的 MinIO 归档信息（元数据 + 对话轮次可用性），前端用于激活前显示会话预览。归档 key 以 OpenHarness 原生 `session_id` 为准（容器侧存档 key 一致）。
+
+**响应体**：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `session_id` | string | 路由 sid |
+| `session_type` | string | 技能类型 |
+| `created_at` | string \| null | 创建时间 ISO-8601 |
+| `status` | string | 会话状态 |
+| `turn_count_db` | integer | DB 内轮次数 |
+| `minio_archive` | object | `{"available": bool, "archived_at"?, "turn_count_archive"?, "workspace_restored"?, "session_type"?}`；MinIO 未配置时 `{"available": false, "error": "MinIO 未配置"}` |
+
+#### GET `/v1/sessions/minio-sessions`
+
+- **说明**：直接从 MinIO 列出当前用户的所有已归档会话（绕过数据库），用于发现已归档但未记录在本地 DB 的会话。MinIO 未配置时返回 `[]`。
+- **响应体**：`SessionStore.list_sessions(login_name)` 结果（对象数组，结构见 `/openapi.json` 运行时为准）。
 
 ---
 
@@ -528,137 +437,216 @@ Router 前缀：`/v1/sessions`，tag：`sessions`。
 ### 3.1 会话 WS 连接
 
 - **请求路径**：`WS /v1/sessions/{sid}/ws`（`ws://` 或 `wss://`）
-- **HTTP 方法**：`GET`（WebSocket Upgrade）
-- **鉴权**：需要（当鉴权启用时），在 `accept()` 前校验；支持 `X-API-Key` 头或 `?api_key=` 查询参数
-- **说明**：实时流式对话通道。连接时若会话为 `cold` 会自动通过 `--resume` 复活；**多个客户端并发重连同一 COLD 会话时，仅触发一次 `--resume`，其余连接等待并复用同一复活后的会话**（单写者保证）；多节点部署时若会话归属其他节点，服务端**透明反向代理**（客户端无感知）。
+- **身份**：查询参数 `user_login`（必填，`min_length=1`）；缺失由 FastAPI 校验拒绝（`422`）
+- **说明**：实时流式对话通道，单会话多连接广播（turn 流帧发给该会话所有存活连接，断线重连兜底）。
 
 #### 请求参数
 
 | 参数 | 位置 | 类型 | 是否必填 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- | --- |
 | `sid` | path | UUID | 是 | — | 会话 ID |
-| `last_turn_index` | query | integer | 否 | `null` | 断线重连时客户端已见的最后轮次序号；服务端会补发（replay）此后已完成轮次的 `turn_complete` 帧 |
-| `api_key` | query | string | 否 | — | WS 鉴权替代方式（等价于 `X-API-Key` 头） |
+| `resume` | query | boolean | 否 | `false` | `false`：全新会话（POST /sessions 后连接）；`true`：重连现有会话（激活 COLD / 热重连） |
+| `user_login` | query | string | 是 | — | 用户登录名（与 REST 的 `X-User-Login-Name` 对应） |
 
-#### 连接关闭码（握手/校验失败）
+> 其他查询参数（如前端遗留的 `last_turn_index`）后端**不消费**（FastAPI 忽略未知参数）：断线补发已由「turn 流帧广播 + 心跳保活」机制取代，无需客户端游标。
 
-| 关闭码 | reason | 含义 |
-| --- | --- | --- |
-| `4400` | `Invalid session id` | `sid` 非合法 UUID |
-| `4401` | `Invalid API key` | 鉴权失败 |
-| `4403` | `Session is closed` | 会话已关闭/过期 |
-| `4404` | `Session not found` | 会话不存在或不属于当前租户 |
-| `4429` | `Rate limit exceeded` | 限流（WS 连接建立频率超限，与 `POST /v1/sessions` 同一 IP 令牌桶） |
+#### 连接语义（按状态分支）
 
-#### 准入失败关闭码（accept 后、rehydrate/切换阶段，session-history-switch D6）
+| 场景 | 行为 |
+| --- | --- |
+| 本地 live 且归属匹配 | 直接桥接（`attach_ws` 登记，会话进入 HOT 并取消空闲计时） |
+| 本地无此会话 + `resume=true` + COLD | 自动恢复（`create_session_from_existing`，最多 `RECOVERY_MAX_RETRIES=3` 次、间隔 `2s`）；0 轮无快照自动回退全新拉起 |
+| 本地无此会话 + `resume=false` + COLD | `error` 帧 `code=SESSION_COLD`（`"会话未活跃，请先调用 POST /v1/sessions/{sid}/activate"`）+ close `3001` |
+| 本地无此会话 + 非 COLD | `error` 帧 `"会话未处于可恢复状态"` + close `3001` |
+| 本地 live 但归属不匹配 | `error` 帧 `"无权访问该会话"` + close `3003` |
+| `resume=true` 且 live 已为 COLD（停用/驱逐后） | 同 COLD 分支 re-arm 复活 |
 
-准入失败时服务端**先发一帧结构化错误**再关闭连接（错误帧发送失败不影响 close）：
-
-```json
-{ "type": "error", "code": "<reason 常量>", "message": "<人类可读说明>" }
-```
-
-close 帧的 `reason` 字段携带同一机器可解析常量（WS reason 限 123 字节，长文本走错误帧）：
-
-| 关闭码 | reason 常量 | 含义 | 前端建议 |
-| --- | --- | --- | --- |
-| `4430` | `TENANT_QUOTA_EXCEEDED` | 租户并发配额已满且无可让位会话（如另一会话正在执行 turn 或仍有 WS 连接） | 提示先断开/等待其他会话；`4429` 已被握手限流占用，故用 `4430` |
-| `4503` | `CAPACITY_FULL` | 节点容量已满（队满/排队超时，对应 REST 的 `503`） | 可稍后指数退避重试 |
-| `4500` | `SESSION_UNAVAILABLE` | 会话不可用（复活失败等内部错误；内部驱逐异常不外泄，未知异常一律降级到此码） | 提示重试或新建会话 |
+**连接生命周期**：连接退出自动 detach；无连接且过 `IDLE_GRACE_SECONDS`（默认 60s）宽限期后 supervisor 自动驱逐会话释放槽位；`resume=true` 且会话重度降级时启动重连截止倒计时（`SESSION_DEAD_SECONDS=60s`，超时 close `1001` reason `"重连截止已过"`）。
 
 #### 客户端 → 服务端消息（JSON 文本帧）
 
-| `op` | 字段 | 说明 |
+| `type` | 字段 | 说明 |
 | --- | --- | --- |
-| `submit` | `text: string`（必填，非空） | 提交一轮输入；已有轮次进行中时收到 `busy` 帧 |
-| `interrupt` | — | 中断当前轮次 |
-| `approval` | `request_id: string`（必填）、`allowed: bool`（默认 `true`）、`reply: string \| null`（仅限 `"once"`/`"always"`/`"reject"`，用于 edit_diff）、`answer: string \| null`（用于 question 弹窗） | 响应审批/提问请求（`interactive` 策略下）；**非法 `reply` 值会被拒绝**，返回 `{"type":"error","message":"invalid reply: ..."}` 帧且不透传给子进程；超时未答默认拒绝（默认 300s） |
-| `ping` | — | 心跳，服务端回 `{"type": "pong"}` |
+| `submit` | `text: string`（必填，非空）、`permission_mode?: string`（`full_auto`/`default`，静默切换执行策略） | 提交一轮输入；已有轮次进行中时收到 `busy` 帧 |
+| `approve` | `request_id: string`（必填）、`allowed: bool`（默认 `false`）、`reply?: string`（仅限 `"once"`/`"always"`/`"reject"`）、`answer?: string`（提问弹窗回答） | 响应审批/提问请求；超时未答默认拒绝（`APPROVAL_TIMEOUT_SECONDS=300`） |
+| `retry` | — | 请求重连（服务端 close `1001` reason `"客户端请求重连"`，客户端重新协商） |
+| `ping` | — | 心跳，服务端回 `{"type": "pong", "ts": ...}` |
 
-非法 JSON → `{"type":"error","message":"invalid JSON"}`；未知 `op` → `{"type":"error","message":"unknown op: ..."}`。
+非法 JSON → `{"type": "error", "message": "无效的 JSON"}`；`submit` 空文本 → `{"type": "error", "message": "文本不能为空"}`；未知 `type` 仅记日志（不报错）。
 
 #### 服务端 → 客户端帧（JSON）
 
 | `type` | 字段 | 说明 |
 | --- | --- | --- |
-| `session_ready` | `session_id?` | 会话就绪（连接建立后先于首轮下发） |
-| `delta` | `text`、`turn_index`、`final?: true` | 助手增量文本；`final: true` 表示该段为完整文本收尾 |
+| `session_ready` | — | 会话就绪（连接建立后、首轮前下发；连接时若容器未就绪则阻塞等待 ready 事件） |
+| `heartbeat` | `ts` | 半开连接探测：30s 无入站消息发送；客户端无响应连续 3 次判定断开并释放连接 |
+| `busy` | — | 并发提交被拒（单写者约束） |
+| `delta` | `text`、`turn_index`、`final?: true` | 助手增量文本；`final: true` 为权威全文覆写（前端 replace，禁止拼接） |
 | `tool_start` | `tool_name`、`tool_input`、`turn_index` | 工具调用开始 |
 | `tool_end` | `tool_name`、`output`、`is_error`、`turn_index` | 工具调用结束 |
 | `todo` | `todo_markdown`、`turn_index` | TODO 列表更新 |
-| `approval_request` | `request_id`、`modal`（原始弹窗对象）、`turn_index` | 需客户端以 `op=approval` 应答 |
-| `turn_complete` | `turn_index`、`interrupted?: true`、`replayed?: true`、`assistant_text?`（仅补发帧携带） | 轮次完成；补发（replay）帧带 `replayed: true` |
-| `turn_error` | `message`、`turn_index?` | 轮次错误（超时 `turn timed out`、后端退出、超过 `max_turns_per_session` 等） |
-| `busy` | — | 并发提交被拒（单写者约束） |
-| `pong` | — | 心跳应答 |
-| `error` | `message`、`code?` | 协议级错误（非法 JSON、未知 op）；准入失败时额外携带 `code`（reason 常量，见上方准入失败表）并随后 close |
-| `event` | `event`（原始事件透传）、`turn_index` | 未知后端事件透传 |
+| `approval_request` | `request_id`、`modal`（原始弹窗对象）、`turn_index` | 需客户端以 `type=approve` 应答 |
+| `turn_complete` | `turn_index`、`has_artifact?: bool`、`interrupted?: bool` | 轮次完成（含产物标记，前端实时刷新预览） |
+| `turn_error` | `message`、`turn_index?`、`has_artifact?: bool`、`code?: string` | 轮次错误；`code=approval_timeout` 表示审批超时视为拒绝（结构化，无需文本匹配） |
+| `session_evicted` | `reason: "no_activity"` | 「无操作驱逐」通知（`NO_ACTIVITY_EVICT_SECONDS=300` 无真实交互后）；随后 close `4001`，前端应冻结自动重连，用户下次提交时按需 resume 唤醒 |
+| `pong` | `ts` | 心跳应答 |
+| `error` | `message`、`code?` | 协议级错误/准入错误；`code` 取值：`SESSION_COLD`（需先 activate）、`QUOTA_EXCEEDED`（并发配额超限） |
+| `event` | `event`（原始事件）、`turn_index` | 未知后端事件透传（健壮性兜底） |
 
-> ⚠️ **超大事件保护**：单条后端事件 payload 超过 `OH_BACKEND_EVENT_MAX_BYTES`（默认 1 MiB）时**不会**作为任何帧下发，而是截断后转入服务端诊断日志流（防内存耗尽）。
+> ⚠️ **超大事件保护**：单条后端事件 payload 超过 `BACKEND_EVENT_MAX_BYTES`（默认 1 MiB）时不会作为任何帧下发，截断后转入服务端诊断日志流。
+
+#### 连接关闭码
+
+| 关闭码 | reason | 含义 |
+| --- | --- | --- |
+| `3001` | （多种） | 会话未找到 / 未处于可恢复状态 / 恢复失败（重试耗尽）/ 并发配额超限（先发 `error` 帧 `code=QUOTA_EXCEEDED`）/ COLD 未激活（先发 `error` 帧 `code=SESSION_COLD`）/ 会话已释放 / 会话已关闭 |
+| `3003` | — | 无权访问该会话（归属不匹配，先发 `error` 帧） |
+| `4001` | `no_activity_evicted` | 无操作驱逐（先发 `session_evicted` 帧） |
+| `1001` | `重连截止已过` / `客户端请求重连` / `会话已关闭` | 重连截止倒计时到期 / 客户端主动 retry / 会话生命周期终止 |
+| `1011` | — | 内部桥接异常 |
 
 #### 典型交互时序
 
 ```
 Client                            Server
-  |--- WS connect (?api_key&last_turn_index) -->|
-  |<-- {"type":"session_ready"} ----------------|
-  |<-- turn_complete (replayed) x N ------------|   # 补发错过的轮次
-  |--- {"op":"submit","text":"..."} ----------->|
-  |<-- delta / tool_start / tool_end / todo ----|   # 流式
-  |<-- {"type":"approval_request",...} ---------|   # interactive 策略
-  |--- {"op":"approval","request_id":...} ----->|
-  |<-- {"type":"turn_complete","turn_index":N} -|
+  |--- WS connect (?resume=true&user_login=...) -->|
+  |<-- {"type":"session_ready"} -------------------|
+  |--- {"type":"submit","text":"..."} ------------>|
+  |<-- delta / tool_start / tool_end / todo -------|   # 流式
+  |<-- {"type":"approval_request",...} ------------|   # default 策略
+  |--- {"type":"approve","request_id":...,"allowed":true} -->|
+  |<-- {"type":"turn_complete","turn_index":N} ----|
 ```
 
-### 3.2 历史会话切换流程（session-history-switch）
-
-前端实现「会话历史侧栏 + 点击切换」的推荐流程：
+### 3.2 历史会话切换流程（会话历史侧栏）
 
 1. **列表**：`GET /v1/sessions` 拉取会话列表，用 `resumable`/`read_only` 决定每项可否点击切换/仅只读（不要自行解读 `status`）。
 2. **回显**：点击目标会话后先 `GET /v1/sessions/{sid}/turns` 分页回显历史对话（只读会话到此为止）。
-3. **连目标 WS**：`resumable=true` 时直接连 `WS /v1/sessions/{sid}/ws`（可带 `last_turn_index` 去重已回显轮次）：
-   - 目标为 `cold` → 服务端自动 `--resume` 复活；0 轮无快照时自动回退全新拉起；
-   - 若本租户配额已满但原会话处于空闲（无 WS、非 busy），原会话**自动让位**被驱逐为 `cold`（快照保留，后续可切回），无需先手动断开/关闭；
-   - 让位不可行（原会话正在执行 turn 或仍有 WS 挂着）→ 收到 `error` 帧 `code=TENANT_QUOTA_EXCEEDED` + close `4430`。
-4. **就绪**：收到首帧 `session_ready` 后即可继续 `submit`；来回切换重复 1–4 即可（A ↔ B 切换时另一侧自动变 `cold`，历史不丢）。
-
-并发切换同一租户多个目标时，让位驱逐有单飞行保护（恰驱逐一次）：恰好一个连接获得槽位，其余收 `4430`。
+3. **激活/连 WS**：`resumable=true` 时调用 `POST /v1/sessions/{sid}/activate`（COLD）或直接连 `WS /v1/sessions/{sid}/ws?resume=true`（activate 与 resume 二选一，resume 内部自带 re-arm）：
+   - COLD 且未 activate → 收到 `error` 帧 `code=SESSION_COLD`；
+   - 并发配额满但旧会话空闲 → 创建/恢复路径自动让位（旧会话转 COLD，快照保留）；
+   - 旧会话正在执行 turn → `error` 帧 `code=QUOTA_EXCEEDED` + close `3001`。
+4. **就绪**：收到首帧 `session_ready` 后即可继续 `submit`；来回切换时另一侧自动变 COLD（历史不丢）。
 
 ---
 
-## 4. 健康检查接口
+## 4. 个人空间接口（作品收藏 / 任务统计）
 
-Tag：`health`。**均豁免鉴权。**
+Router 前缀：`/v1`，tag：`saved-artifacts`。**均需 `X-User-Login-Name` 头。**
 
-### 4.1 存活探针
+> 业务口径：完成数 = 用户所有未软删会话里成功产出的作品级产物数（`turn_artifacts` 行数，后端聚合）；收藏数 = `saved_artifacts` 行数。收藏采用「引用 + 转存」：保存时把物理文件从原 `storage_key` 深拷贝到独立 `artifact/{artifact_id}/...` 路径，原会话软删清 MinIO 时不影响已收藏作品。
+
+### 4.1 收藏作品
+
+- **请求路径**：`POST /v1/artifacts/{artifact_id}/save`
+- **成功状态码**：`201 Created`
+- **说明**：收藏作品到个人空间（**幂等**：同一用户重复收藏返回已有记录，不重复拷贝）。
+
+#### 响应体结构（`SavedArtifactResponse`）
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `id` | UUID | 收藏记录 ID |
+| `artifact_id` | UUID | 原产物 ID |
+| `conversation_id` | UUID \| null | 原会话 ID |
+| `turn_index` | integer \| null | 轮次序号 |
+| `skill` | string | 技能类型 |
+| `kind` | string | 作品大类：`html` / `video` / `drawio` / `other` |
+| `title` | string \| null | 标题（原文件名） |
+| `saved_storage_key` | string | 收藏独立存储路径 |
+| `storage_kind` | string | 存储类型（local/s3） |
+| `filename` | string \| null | 文件名 |
+| `file_size_bytes` | integer \| null | 文件大小 |
+| `created_at` | datetime | 收藏时间 |
+
+| 状态码 | 含义 |
+| --- | --- |
+| `201` | 收藏成功（或返回已有记录） |
+| `401` | 身份头缺失/为空 |
+| `403` | 产物不属于当前用户（`{"detail": "无权操作该产物"}`） |
+| `404` | 产物/原会话不存在 |
+| `502` | 收藏转存失败 |
+
+### 4.2 取消收藏
+
+- **请求路径**：`DELETE /v1/artifacts/{artifact_id}/save`
+- **成功状态码**：`200 OK`
+- **说明**：删记录 + 删用户独立路径的物理文件（**幂等**）。
+- **响应体**：`{"deleted": true}` 或 `{"deleted": false}`（本就没有收藏）。
+
+### 4.3 个人空间列表
+
+- **请求路径**：`GET /v1/users/me/saved-artifacts`
+- **成功状态码**：`200 OK`
+
+#### 请求参数
+
+| 参数 | 位置 | 类型 | 是否必填 | 默认值 | 说明 |
+| --- | --- | --- | --- | --- | --- |
+| `limit` | query | integer | 否 | `50` | 每页条数，1~200 |
+| `offset` | query | integer | 否 | `0` | 偏移量 |
+| `kind` | query | string | 否 | — | 按作品大类过滤（`html`/`video`/`drawio`/`other`） |
+
+#### 响应体结构（`SavedArtifactListResponse`）
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `items` | SavedArtifactResponse[] | 收藏列表（按 `created_at` 倒序） |
+| `total` | integer | 总数 |
+| `limit` / `offset` | integer | 回显分页参数 |
+
+### 4.4 个人任务统计
+
+- **请求路径**：`GET /v1/users/me/stats`
+- **成功状态码**：`200 OK`
+- **响应体**：`{"completed_count": <int>, "saved_count": <int>}`（完成数 / 收藏数，分开展示）。
+
+### 4.5 全站统计（管理员视角）
+
+- **请求路径**：`GET /v1/stats/all`
+- **成功状态码**：`200 OK`；`X-User-Login-Name` 缺失 → `401`（匿名不可读全站聚合）。
+
+#### 响应体结构（`SiteStatsResponse`）
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `total_completed_count` | integer | 全站作品数（未软删会话的产物行数） |
+| `total_saved_count` | integer | 全站收藏数 |
+| `user_count` | integer | 有作品或收藏的用户数 |
+| `by_user` | UserStatsItem[] | 按用户聚合：`login_name`/`user_name`/`completed_count`/`saved_count`（按总量倒序） |
+| `by_skill` | SkillStatsItem[] | 按技能聚合：`skill`/`kind`/`completed_count`/`saved_count`（按总量倒序） |
+
+---
+
+## 5. 健康检查接口
+
+Tag：`health`。**均豁免身份校验**（中间件直接放行）。
+
+### 5.1 存活探针
 
 - **请求路径**：`GET /healthz`
-- **HTTP 方法**：`GET`
-- **鉴权**：无需（豁免）
 - **成功状态码**：`200 OK`（**始终 200**，依赖状态在响应体中体现）
 
 #### 响应体结构（`HealthResponse`）
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `status` | string | `ok` 或 `degraded` |
-| `db` | string | `ok` / `error` |
-| `redis` | string | `ok` / `error` |
+| `status` | string | `ok` 或 `degraded`（DB 失败时为 degraded） |
+| `db` | string | `ok` / `error`（5s TTL 缓存探针） |
+| `version` | string | 服务版本（pyproject.toml 唯一数据源，失败回退 `"unknown"`） |
+| `openharness_bin` | string | oh 后端二进制路径（排障用） |
+| `runtime` | string | 会话运行时：`process` / `container` / `warm_pool` |
 
 #### 响应示例
 
 ```json
-{ "status": "ok", "db": "ok", "redis": "ok" }
+{ "status": "ok", "db": "ok", "version": "0.1.0", "openharness_bin": "/root/.local/bin/oh", "runtime": "warm_pool" }
 ```
 
----
-
-### 4.2 就绪探针
+### 5.2 就绪探针
 
 - **请求路径**：`GET /readyz`
-- **HTTP 方法**：`GET`
-- **鉴权**：无需（豁免）
-- **成功状态码**：`200 OK`；DB/Redis 不可用**或进程池无余量**（`live_sessions >= capacity`）时返回 `503`
+- **成功状态码**：`200 OK`；DB 不可用**或进程池无余量**（`live_sessions >= capacity`）时返回 `503`
 
 #### 响应体结构（`ReadyResponse`）
 
@@ -666,32 +654,23 @@ Tag：`health`。**均豁免鉴权。**
 | --- | --- | --- |
 | `status` | string | `ok` 或 `degraded` |
 | `db` | string | `ok` / `error` |
-| `redis` | string | `ok` / `error` |
 | `live_sessions` | integer | 本节点 live 会话数 |
-| `capacity` | integer | 本节点容量（`OH_MAX_LIVE_SESSIONS`，默认 16） |
+| `capacity` | integer | 本节点容量（`MAX_LIVE_SESSIONS`，默认 16） |
 
 #### 响应示例
 
 ```json
-{ "status": "ok", "db": "ok", "redis": "ok", "live_sessions": 3, "capacity": 16 }
+{ "status": "ok", "db": "ok", "live_sessions": 2, "capacity": 16 }
 ```
-
-#### 状态码说明
-
-| 状态码 | 含义 |
-| --- | --- |
-| `200` | 就绪 |
-| `503` | DB/Redis 不可用，或容量已满（响应体仍返回详情） |
 
 ---
 
-## 5. 监控指标接口
+## 6. 监控指标接口
 
-### 5.1 Prometheus 指标抓取
+### 6.1 Prometheus 指标抓取
 
 - **请求路径**：`GET /metrics`
-- **HTTP 方法**：`GET`
-- **鉴权**：无需（**本服务已豁免**，与 video-service 不同）
+- **鉴权**：无需（豁免）
 - **成功状态码**：`200 OK`
 - **响应体**：Prometheus 文本曝光格式，非 JSON。
 
@@ -699,45 +678,69 @@ Tag：`health`。**均豁免鉴权。**
 
 | 指标 | 类型 | 说明 |
 | --- | --- | --- |
-| `oh_session_live` | Gauge | 本节点 live 的 `oh --backend-only` 子进程数 |
-| `oh_session_turns_inflight` | Gauge | 当前正在流式执行的轮次数 |
+| `oh_session_live` | Gauge | 本节点 live 的 `oh --backend-only` 子进程/容器数 |
+| `oh_session_turns_inflight` | Gauge | 当前正在流式输出的对话轮次数 |
 | `oh_session_turn_duration_seconds` | Histogram | 单轮墙钟耗时（秒），buckets: 1~900 |
-| `oh_tenant_sync_failures_total{direction}` | Counter | 租户 stage-in/out 重试耗尽次数（`in`/`out`，WS-B） |
-| `oh_pool_backends_live` | Gauge | 池内当前占用的 live 后端槽位数（WS-D） |
+| `oh_tenant_sync_failures_total{direction}` | Counter | 租户 stage-in/out 镜像重试耗尽次数（`in`/`out`） |
+| `oh_workspace_sync_failures_total{direction}` | Counter | 工作空间归档 stage-in/out 重试耗尽次数（`in`/`out`） |
+| `oh_pool_backends_live` | Gauge | 池内当前占用的 live 后端槽位数 |
 | `oh_pool_queue_depth` | Gauge | 准入队列当前等待请求数 |
 | `oh_pool_queue_wait_seconds` | Histogram | 队内等待时长（秒），buckets: 0.1~60 |
 | `oh_pool_evictions_total` | Counter | 为腾槽位被驱逐到 COLD 的会话数 |
 | `oh_pool_admission_rejected_total{reason}` | Counter | 准入拒绝数（`tenant_quota`/`queue_full`/`queue_timeout`） |
-| `oh_session_create_duration_seconds` | Histogram | 会话创建端到端耗时（准入等待+stage-in+后端拉起），冷启动 P95 供变体 A 预热池立项评估 |
+| `oh_session_backend_failures_total{code}` | Counter | 后端启动（`BACKEND_START_FAILED`）/ 恢复（`RECOVERY_FAILED`）失败暴露次数 |
+| `oh_session_create_duration_seconds` | Histogram | 端到端会话创建耗时（准入+恢复+后端拉起），buckets: 0.5~120 |
 
 ---
 
-## 6. 接口总览
+## 7. 插件路由（功能模块）
 
-| # | 方法 | 路径 | 说明 | 鉴权 | 主要成功码 |
+由 `app/plugins/registry.py` 自动发现并挂载（`app/main.py` 遍历 `PLUGIN_REGISTRY`）。当前三个内置插件路由均为 **Demo 骨架**（占位实现，TODO 未对接 sessions 通用接口，前端请走 `/v1/sessions`）：
+
+| 前缀 | tags | 端点 |
+| --- | --- | --- |
+| `/ui` | 前端设计 | `POST /ui/create`（占位 `{"session_id": "placeholder-frontend", "status": "created"}`）、`GET /ui/templates`（`{"templates": []}`） |
+| `/drawio` | DrawIO 设计 | `POST /drawio/create`（占位）、`GET /drawio/templates`（`{"templates": []}`） |
+| `/video` | 视频生成 | `POST /video/create`（占位）、`GET /video/templates`（`{"templates": []}`） |
+
+---
+
+## 8. 接口总览
+
+| # | 方法 | 路径 | 说明 | 身份头 | 主要成功码 |
 | --- | --- | --- | --- | --- | --- |
-| 1 | POST | `/v1/sessions` | 创建会话 | 是* | 201 |
-| 2 | GET | `/v1/sessions` | 会话历史列表（分页/过滤，含 `resumable`/`read_only`） | 是* | 200 |
-| 3 | GET | `/v1/sessions/{sid}` | 查询会话详情 | 是* | 200 |
-| 4 | DELETE | `/v1/sessions/{sid}` | 关闭会话 | 是* | 200 |
-| 5 | POST | `/v1/sessions/{sid}/turns` | 提交一轮对话（REST 兜底，阻塞式） | 是* | 200 |
-| 6 | GET | `/v1/sessions/{sid}/turns` | 轮次历史列表（游标分页回显） | 是* | 200 |
-| 7 | GET | `/v1/sessions/{sid}/turns/{idx}/artifact` | 下载轮次产物（Range/S3 302） | 是* | 200/206/302 |
-| 8 | GET | `/v1/sessions/{sid}/workspace/files` | 工作区文件列表（live/archive 双源，分页） | 是* | 200 |
-| 9 | GET | `/v1/sessions/{sid}/workspace/files/{path}` | 工作区文件下载（presigned 302/流式） | 是* | 200/302 |
-| 10 | WS | `/v1/sessions/{sid}/ws` | 实时流式对话（submit/interrupt/approval） | 是*（头或 `?api_key=`） | — |
-| 11 | GET | `/healthz` | 存活探针 | 否（豁免） | 200 |
-| 12 | GET | `/readyz` | 就绪探针 | 否（豁免） | 200/503 |
-| 13 | GET | `/metrics` | Prometheus 指标 | 否（豁免） | 200 |
+| 1 | GET | `/v1/sessions/skill-types` | 技能类型列表 | 是 | 200 |
+| 2 | GET | `/v1/sessions/model-types` | 可选模型列表 | 是 | 200 |
+| 3 | POST | `/v1/sessions` | 创建会话 | 是 | 201 |
+| 4 | GET | `/v1/sessions` | 会话列表（分页/过滤） | 是 | 200 |
+| 5 | GET | `/v1/sessions/{sid}` | 会话详情 | 是 | 200 |
+| 6 | DELETE | `/v1/sessions/{sid}` | 关闭（软删除）会话 | 是 | 200 |
+| 7 | POST | `/v1/sessions/{sid}/turns` | 提交一轮对话（REST 兜底，阻塞式） | 是 | 200 |
+| 8 | GET | `/v1/sessions/{sid}/turns` | 轮次历史（游标分页回显） | 是 | 200 |
+| 9 | GET | `/v1/sessions/{sid}/turns/{idx}/artifact` | 下载/预览轮次产物（Range/源码） | 是* | 200/206 |
+| 10 | POST | `/v1/sessions/{sid}/activate` | 激活 COLD 会话（预暖池） | 是 | 200 |
+| 11 | POST | `/v1/sessions/{sid}/deactivate` | 停用 LIVE 会话（转 COLD） | 是 | 200 |
+| 12 | GET | `/v1/sessions/{sid}/minio-history` | MinIO 归档信息 | 是 | 200 |
+| 13 | GET | `/v1/sessions/minio-sessions` | 从 MinIO 直接列归档会话 | 是 | 200 |
+| 14 | WS | `/v1/sessions/{sid}/ws` | 实时流式对话（submit/approve/retry/ping） | 是** | — |
+| 15 | POST | `/v1/artifacts/{artifact_id}/save` | 收藏作品（幂等） | 是 | 201 |
+| 16 | DELETE | `/v1/artifacts/{artifact_id}/save` | 取消收藏（幂等） | 是 | 200 |
+| 17 | GET | `/v1/users/me/saved-artifacts` | 个人空间收藏列表 | 是 | 200 |
+| 18 | GET | `/v1/users/me/stats` | 个人任务统计 | 是 | 200 |
+| 19 | GET | `/v1/stats/all` | 全站统计（按用户/技能下钻） | 是 | 200 |
+| 20 | GET | `/healthz` | 存活探针 | 否（豁免） | 200 |
+| 21 | GET | `/readyz` | 就绪探针 | 否（豁免） | 200/503 |
+| 22 | GET | `/metrics` | Prometheus 指标 | 否（豁免） | 200 |
 
-> \* “是*” 表示仅当 `OH_REQUIRE_AUTH=true` 或配置了 `OH_API_KEY` 时才需要鉴权，否则开放访问。
+> \* 浏览器导航加载（`<iframe>`/`<video>`/`<a download>`）无法携带自定义头时可用 `?user_login=` 查询参数回退。
+> \*\* WS 身份走 `?user_login=` 查询参数（握手无法自定义头），缺失 → 422。
 
 ---
 
-## 7. 附录：人工复核提示
+## 9. 附录：人工复核提示
 
 - 本文档基于源码静态分析，运行时以 `/openapi.json` 为准（WS 接口不出现在 OpenAPI 中）。
-- 与 video-service 的差异点：本服务 `/metrics` 豁免鉴权；`extra_oh_args` 白名单额外允许 `--effort`；限流之外还有租户并发配额（`429`，`detail` 不同）与每日配额（`403`）。
-- 会话生命周期参数（可影响前端交互设计）：空闲宽限 `OH_IDLE_GRACE_SECONDS=300`、会话 TTL `OH_SESSION_TTL_SECONDS=86400`、单轮超时 `OH_TURN_TIMEOUT_SECONDS=900`、单会话最大轮次 `OH_MAX_TURNS_PER_SESSION=200`（超过后 submit 收到 `turn_error`）、审批超时 `OH_APPROVAL_TIMEOUT_SECONDS=300`（超时视为拒绝）。
-- WS 断线重连策略：带上 `last_turn_index` 可补发错过的 `turn_complete`（含 `assistant_text`）；`cold` 会话重连会自动复活（并发重连仅触发一次 `--resume`），首帧恒为 `session_ready`。会话切换（列表 → turns 回显 → 连目标 WS）见 §2.6/§2.7/§3.2；准入失败先收 `error` 帧（带 `code`）再收 close `4430`/`4503`/`4500`。
-- `ArtifactResponse` 已定义但无对应元数据查询路由，前端如需元数据列表接口请与后端确认。每日配额 `OH_TENANT_MAX_DAILY=200` **已强制校验**（超限 `403`，见 §1.3/§2.1）。
+- 与旧版（`session-service`）的差异：**API Key / 租户体系已移除**，改为 `X-User-Login-Name` 用户身份；**Redis/IP 限流已移除**（仅保留每日/并发/容量三类配额）；workspace 文件列表/下载接口已下线（工作空间归档走 activate/deactivate + minio-history 链路）；`SessionStatus` 收敛为 creating/live/cold/closed 四态，删除由 `deleted` 标记承载。
+- 会话生命周期参数（见 §1.7）可影响前端交互设计；「无操作驱逐」语义：页面开着但无真实交互（仅 WS 心跳不算）超 `NO_ACTIVITY_EVICT_SECONDS` 后收到 `session_evicted` + close `4001`，前端应冻结自动重连，下次提交时按需 resume 唤醒。
+- 产物下载 `Content-Disposition`：默认 `attachment`（直链下载），`mode=stream` 为 `inline`（iframe/video/img 内嵌预览），`mode=source` 为文本源码（二进制 415）；前端预览必须带对应 mode。
+- 关闭码契约以前端 `src/utils/constants.ts` 与本文档 §3.1 为准（3001/3003/4001/1001/1011，无 44xx 系列）。
