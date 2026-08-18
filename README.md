@@ -1,180 +1,167 @@
-<!-- 最后更新：2026-07-31 -->
+<!-- 最后更新：2026-08-18 -->
 
-# OpenHarness_HyperFrames
+# Design Agent Platform（设计智能体平台）
 
-单体仓库（monorepo）：把 OpenHarness 框架、后端**视频生成服务**（`service/`）、
-后端**交互会话服务**（`session-service/`）以及三套前端
-（`web/` 视频工厂、`session-frontend/` 会话前端、`design-agent-frontend/` 设计智能体平台）
-放在同一仓库、彼此平级，共享一套 Docker 镜像与 compose 拓扑。
+基于 [OpenHarness](https://github.com/Open-Harness) 的对话式设计智能体平台：通过自然语言对话驱动 AI 完成三类设计任务——**UI 原型设计**、**DrawIO 架构图设计**、**文本生成宣传视频**。三大能力域均为 GA，统一走真实的会话通道（REST + WebSocket 流式）。
+
+单体仓库（monorepo）结构：`backend/`（FastAPI 会话网关 + 预暖容器池）、`frontend/`（React 平台）、`skills/`（三套设计技能）。
+
+## 能力域总览
+
+| 能力域 | 前端路由 | 技能（session_type） | 产物类型 | 成熟度 |
+| --- | --- | --- | --- | --- |
+| 原型页面设计 | `/ui` | `design-taste-frontend` | HTML / React 工程（tar.gz） | GA |
+| Drawio 设计 | `/drawio` | `drawio-skill` | `.drawio` / PNG / SVG | GA |
+| 文本生成视频 | `/video` | `hyperframes` | 视频工程 + MP4 | GA |
+
+## 技术架构
+
+```
+浏览器 ── http://localhost:5175 ──▶ design-frontend (nginx :80)
+        │  /design_agent/ 前缀，同源反代 REST + WebSocket
+        ▼
+        backend (FastAPI :8001, uvicorn --workers 1)
+        │  ├── /v1/sessions/**   会话 CRUD / turns / artifacts / workspace
+        │  ├── WS /v1/sessions/{sid}/ws   流式对话（delta / tool_* / approval_request）
+        │  └── /v1/**            收藏 / 统计（个人空间）
+        ▼
+        WarmPool（预暖容器池，默认 3 个 oh-pool 容器，镜像 design-agent-platform:latest）
+        │  容器内 pool_agent 管理 oh 子进程（oh-wrapper.sh 按 --skill 加载技能）
+        ▼
+   ┌────────────┬─────────────┬──────────────┐
+   │ MinIO      │ PostgreSQL  │ Docker sock  │
+   │ 会话存档    │ 会话/轮次/   │ 池容器生命周期 │
+   │ 权威源      │ 产物元数据   │（内网部署）    │
+   └────────────┴─────────────┴──────────────┘
+```
+
+- **会话隔离**：每个会话运行在一个独立的预暖容器（`warm_pool` 默认）或子进程（`process`）中，崩溃/超时只影响该会话自身。
+- **持久化**：会话工作区/记忆以 `{login_name}/{session_id}/` 前缀增量归档到 MinIO（turn 完成/驱逐/关闭时机），容器与本地磁盘均可随时重建。
+- **恢复**：会话状态机 `creating → live ⇄ idle → cold → resume → live`；`cold` 会话经 WS 重连自动 `--resume` 复活，多轮上下文不丢。
+- **模型网关**：统一经一个 OpenAI 兼容网关出模型（默认 DeepSeek 官方 API），前端可随时切换 `MODEL_OPTIONS` 中的模型。
 
 ## 仓库结构
 
 ```
-OpenHarness_HyperFrames/
-├── OpenHarness/                # 框架源码（src/、ohmo/、frontend/、output_hyperprames/）
-├── service/                    # 后端①：FastAPI + Celery 视频生成服务（:8000）
-│   ├── app/                    # API / worker / runner
-│   ├── alembic/                # 数据库迁移
-│   ├── tests/                  # 服务测试
-│   └── API_DOCUMENTATION.md    # 完整 API 文档
-├── session-service/            # 后端②：FastAPI 交互会话服务（:8001，oh --backend-only 桥接）
-│   ├── app/                    # REST + WebSocket / 会话运行时 / MinIO stage-in/out
-│   ├── alembic/                # 独立迁移（version table: alembic_version_session）
-│   ├── tests/                  # 服务测试
-│   └── API_DOCUMENTATION.md    # 完整 API 文档
-├── web/                        # 前端①：视频工厂（Vite + React，nginx 镜像 :5173）
-├── session-frontend/           # 前端②：会话前端（Chat/Terminal 双模式，WS 流式，:5174）
-├── design-agent-frontend/      # 前端③：设计智能体平台（文本生成视频 GA + 个人空间 + ui/drawio demo，:5175）
-├── Qwen3-TTS-Script/           # Qwen3-TTS 声音克隆批量合成脚本（配合 vllm-omni）
-├── assets/tts-ref/             # QwenTTS 参考音频宿主机目录（挂载到容器 /opt/tts-ref）
-├── hyperframes_github_skills/  # 构建时 COPY 进镜像的 skill 集合（随仓库版本化）
-├── pptx2html_github_skills/    # pptx→html skill（同上）
-├── docker/                     # supervisord、chrome 等构建期资源
-├── e2e/                        # E2E / 冒烟 / 验收脚本与测试报告
-├── openspec/                   # OpenSpec 规格与变更提案（归档在 openspec/archive/）
-├── plans/                      # 实施计划文档
-├── docs/                       # 补丁说明、测试报告等文档
-├── Dockerfile                  # 主镜像（构建上下文 = 仓库根）
-├── Dockerfile.fix              # 在已有镜像上打补丁层（ARG BASE_IMAGE，不重建基础镜像）
-├── Dockerfile(.fix/.deps-patch/.e2e/.test/.session-test/.oh-test)  # 主镜像 + 补丁层 + 测试叠加层
-├── docker-compose.yml          # 运行时挂载 ./OpenHarness/*、./service、./session-service
-├── docker-compose.stub.yml     # session stub 模式 override（e2e/实况验收）
-├── docker-compose.e2e.yml      # e2e 专用 compose
-└── .env.example                # 环境变量模板（详见「配置说明」）
+Design_Agent_Platform/
+├── backend/                    # FastAPI 会话网关（:8001）
+│   ├── app/
+│   │   ├── core/               # oh 行协议 ↔ 类型化事件（protocol / adapter / artifacts / credentials）
+│   │   ├── session/            # 会话编排（supervisor / lifecycle / recovery / logs）
+│   │   ├── pool/               # 预暖容器池（admission / manager / agent / bridge）
+│   │   ├── runtime/            # 后端运行时抽象（process / container / factory）
+│   │   ├── plugins/            # 技能插件（frontend / drawio / hyperframes：archiver + prompts + router）
+│   │   ├── routers/            # /v1/sessions / ws / health / saved_artifacts
+│   │   ├── storage/            # 产物存储（local / s3）
+│   │   ├── store/              # 会话归档（MinIO）
+│   │   └── observability/      # structlog + Prometheus + OpenTelemetry
+│   ├── docs/                   # README.md + API_DOCUMENTATION.md
+│   └── pyproject.toml
+├── frontend/                   # 设计智能体平台前端（React + Vite + Zustand + Tailwind v4）
+│   └── src/
+│       ├── platform/           # AgentRegistry 能力域注册表 + SessionServiceAdapter
+│       ├── modules/            # home / workspace（三能力域共用）/ space（个人空间）
+│       ├── api/ ws/ store/ hooks/ components/ shared/ theme/
+│       ├── Dockerfile          # nginx 运行时镜像（容器外构建 dist）
+│       └── nginx.conf.template # 同源反代后端 REST + WS
+├── skills/                     # 设计技能（不 bake，运行时挂载 /skills，热更新）
+│   ├── design-taste-frontend/  # UI 原型设计技能（含 Vite 前端模板）
+│   ├── drawio-skill/           # DrawIO 图表设计技能
+│   ├── hyperframes/            # 视频生成技能（含 21 个子技能：slideshow / faceless-explainer / qwen3-tts 等）
+│   └── pptx-to-html/           # PPT → HTML 技能（hyperframes 依赖）
+├── docker/                     # oh-wrapper.sh（技能隔离包装）、supervisord.conf、chrome
+├── nginx/gateway.conf          # 平台网关（/design_agent/ 前缀 → 前端 :5175）
+├── Dockerfile                  # 主镜像（多阶段：whisper.cpp / Kokoro TTS / drawio CLI / Chrome）
+├── docker-compose.yml          # postgres + minio + backend + design-frontend
+├── docker-compose-gateway.yml  # 网关模式（:80 → /design_agent/）
+└── .env.example                # 环境变量模板
 ```
-
-## 服务拓扑与端口
-
-由 `docker-compose.yml` 统一编排，主镜像
-`design-agent-backend:latest`（仅 latest，无版本管理）：
-
-| 服务 | 端口 | 说明 |
-| --- | --- | --- |
-| api | 8000 | FastAPI 视频服务（uvicorn + celery worker/beat，启动时自动 alembic 迁移） |
-| session | 127.0.0.1:8001 | FastAPI 交互会话服务；仅绑定本机回环，容器间走 `session:8001`，前端经 nginx 同源反代 |
-| web | 5173 | 视频工厂前端（nginx 静态资源 + 反代 api/session，同源无 CORS） |
-| session-frontend | 5174 | 会话前端（nginx 反代 REST + WebSocket 到 session:8001） |
-| design-frontend | 5175 | 设计智能体平台前端（nginx 反代 REST + WebSocket 到 session:8001） |
-| openharness / shell | 3000–3003 | 框架 CLI/TUI 与 hyperframes preview 端口；**优先归 session**，`--service-ports` 启动时与 session 互斥 |
-| minio | （内部）9000 / 9001 | 租户数据与视频产物权威源，bucket `oh-tenants` |
-| postgres / redis | （内部） | 两个后端共用；redis 上 api 用 db=0、session 用 db=1 |
 
 ## 快速开始
 
 ### 1. 配置环境变量
 
 ```bash
-cp .env.example .env        # 至少填 ANTHROPIC_API_KEY / OPENAI_API_KEY 之一
+cp .env.example .env
+# 必填：MODEL_API_KEY（OpenAI 兼容网关 Key，默认 DeepSeek 官方 API）
 ```
 
-### 2. 一键拉起后端 + 三前端
+### 2. 准备 Chrome 并构建镜像
+
+`Dockerfile` 构建需要 `docker/chrome/chrome-headless-shell-linux64.zip`（被 git 忽略，需手动从上游下载放入）：
 
 ```bash
-docker compose up -d api session web session-frontend design-frontend
-docker compose logs -f session      # 追服务日志
-docker compose down                 # 停止并移除容器（数据卷保留）
+# 主镜像（backend 容器与预暖池容器共用：池容器按 SESSION_IMAGE 取 design-agent-platform:latest）
+docker build -t design-agent-platform:latest -t design-agent-backend:latest .
+
+# 前端镜像（容器外构建 dist 后封装 nginx）
+cd frontend && npm run build && docker build -t design-agent-frontend:latest .
 ```
 
-- 视频工厂前端：<http://localhost:5173>
-- 会话前端：<http://localhost:5174>
-- 设计智能体平台：<http://localhost:5175>
-- 视频服务健康检查：`GET http://localhost:8000/healthz`（另有 `/readyz`）
-- 会话服务健康检查：`GET http://127.0.0.1:8001/healthz`
-
-> **Chrome 预下载**：`Dockerfile` 构建时需要
-> `docker/chrome/chrome-headless-shell-linux64.zip`。该 zip 被 git 忽略，
-> 需手动从上游下载并放到 `docker/chrome/` 后再构建（与上游行为一致）。
-
-### 3. CLI / 交互终端（可选）
+### 3. 一键拉起全栈
 
 ```bash
-docker compose run --rm shell                          # 进入 bash（不映射端口）
-docker compose run --rm --service-ports shell          # 映射 3000-3003（需 session 未占用）
-docker compose run --rm openharness --version          # 运行 oh 子命令
+docker compose up -d
+docker compose logs -f backend     # 追后端日志
 ```
 
-### 4. 前端本地开发（可选）
+- 平台入口：<http://localhost:5175>
+- 健康检查：`GET http://localhost:8001/healthz`（另有 `/readyz`）
+- 交互式 API 文档：<http://localhost:8001/docs>
+
+### 4. 网关部署（可选，生产路径）
+
+对外暴露 `:80`，所有请求统一走 `/design_agent/` 前缀（剥离前缀后转发到前端 :5175，同源无 CORS）：
 
 ```bash
-cd web && npm install && npm run dev                # :5173，代理 /v1 → :8000
-cd session-frontend && npm install && npm run dev   # 见 session-frontend/README.md
-cd design-agent-frontend && npm install && npm run dev  # 见 design-agent-frontend/README.md
+docker compose -f docker-compose-gateway.yml up -d
+# 访问 http://<host>/design_agent/  → 平台首页
+# 访问 http://<host>/design_agent/v1/... → API / WebSocket
 ```
 
-## 后端 API 摘要
+## 服务拓扑与端口
 
-### 视频服务 api（:8000，前缀 `/v1/videos`）
-
-| 方法 | 路径 | 说明 |
+| 服务 | 端口 | 说明 |
 | --- | --- | --- |
-| GET | `/healthz` · `/readyz` | 健康 / 就绪检查 |
-| POST | `/v1/videos` | 创建任务（201），body：`{prompt, timeout_seconds, extra_oh_args[], idempotency_key?}` |
-| GET | `/v1/videos/{id}` | 查询任务 |
-| GET | `/v1/videos/{id}/file` | 视频文件（配置公网 MinIO 时 302 presigned URL，否则 HTTP Range 流式） |
-| GET | `/v1/videos/{id}/events` | SSE 事件流（`log`/`done`/`error`） |
-| DELETE | `/v1/videos/{id}` | 取消/删除任务 |
-
-完整文档见 [service/API_DOCUMENTATION.md](service/API_DOCUMENTATION.md)。
-
-### 交互会话服务 session（:8001，前缀 `/v1/sessions`）
-
-| 方法 | 路径 | 说明 |
-| --- | --- | --- |
-| GET | `/healthz` · `/readyz` | 健康 / 就绪检查 |
-| POST | `/v1/sessions` | 创建会话（201，每会话 spawn 一个 `oh --backend-only`） |
-| GET | `/v1/sessions` | 会话历史列表 |
-| GET | `/v1/sessions/{sid}` | 查询会话详情 |
-| DELETE | `/v1/sessions/{sid}` | 关闭会话 |
-| POST | `/v1/sessions/{sid}/turns` | 提交一轮对话（REST 兜底，非流式） |
-| GET | `/v1/sessions/{sid}/turns` | 轮次历史列表（回显） |
-| GET | `/v1/sessions/{sid}/turns/{idx}/artifact` | 下载轮次产物（视频） |
-| GET | `/v1/sessions/{sid}/workspace/files` | 工作目录文件列表 |
-| GET | `/v1/sessions/{sid}/workspace/files/{path}` | 下载工作目录文件 |
-| WS | `/v1/sessions/{sid}/ws` | WebSocket 流式对话 + 审批流（建连唯一语义入口） |
-
-完整文档见 [session-service/API_DOCUMENTATION.md](session-service/API_DOCUMENTATION.md)。
+| postgres | （内部）5432 | 会话 / 轮次 / 产物 / 收藏元数据（启动时自动建表） |
+| minio | （内部）9000 / 9001 | 会话存档权威源，bucket `design-agent`，按 `{login_name}/{session_id}/` 组织 |
+| backend | 127.0.0.1:8001 | FastAPI 会话网关（单 worker，容器间走 `backend:8001`） |
+| design-frontend | 5175:80 | 前端（nginx 静态资源 + 同源反代 REST/WS 到 backend:8001） |
+| gateway | 80 | 可选网关（`docker-compose-gateway.yml`），`/design_agent/` 前缀路由 |
+| oh-pool-{0..N-1} | （内部）9000+N / 9200+N | 预暖池容器（控制 API / WS 桥接端口，不对外发布） |
 
 ## 配置说明（`.env`）
 
-按 [.env.example](.env.example) 分组，常用项如下：
-
 | 分组 | 变量 | 说明 |
 | --- | --- | --- |
-| LLM Keys | `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` | 至少配置一个；可选 `OPENROUTER_API_KEY` 等 |
-| MinIO | `MINIO_ACCESS_KEY` / `MINIO_SECRET_KEY` / `MINIO_BUCKET` | 租户数据权威源，默认凭据仅供本地，生产务必更换 |
-| 视频存储 | `STORAGE_KIND`（默认 `local`）/ `S3_PUBLIC_ENDPOINT` | 产物存 MinIO（key 带租户前缀）；配置公网端点后下载 302 presigned URL，否则流式兜底；设 `local` 回退共享卷旧拓扑 |
-| Workspace 归档 | `WORKSPACE_SYNC_IGNORE` | 会话工作目录随 turn/驱逐/close 增量归档到 MinIO |
-| 会话运行时 | `SESSION_RUNTIME`（`process`/`container`）/ `OPENHARNESS_BIN` / `MAX_LIVE_SESSIONS` 等 | 容器运行时复用既有主镜像；池化调度容量与准入队列可调 |
-| QwenTTS | `QWENTTS_URL` / `QWENTTS_REF_AUDIO(_HOST_DIR)` / `QWENTTS_REF_TEXT` 等 | 本地 TTS 声音克隆；设 `QWENTTS_URL` 即启用 qwentts provider（优先级最高），参考音频 + 转写文本必配。服务部署与脚本见 [Qwen3-TTS-Script/README.md](Qwen3-TTS-Script/README.md) |
+| PostgreSQL | `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | 默认 `dap` / `123456`，生产务必修改 |
+| 模型网关 | `MODEL_BASE_URL` / `MODEL_API_KEY` / `MODEL_API_FORMAT` / `MODEL_OPTIONS` | OpenAI 兼容网关；`MODEL_OPTIONS` 为前端模型下拉项（逗号分隔，对应 `--model` 取值） |
+| MinIO | `MINIO_ACCESS_KEY` / `MINIO_SECRET_KEY` / `MINIO_BUCKET` | 会话存档与产物存储凭据（默认 `dap` / `dap123456`，密码至少 8 位） |
+| CORS | `CORS_ORIGINS` | 允许的跨域来源（逗号分隔）；compose 部署前端经 nginx 同源反代，通常无需配置 |
+| 会话超时 | `TURN_TIMEOUT_SECONDS` | 单轮超时（默认 2700s = 45 分钟；设计技能完整轮次常超 15 分钟，不宜调低） |
+| 热更新 | `HOST_SKILLS_DIR` / `HOST_BACKEND_DIR` | 宿主机绝对路径，挂载到池容器覆盖镜像内置代码/技能（`/opt/oh-skills-builtin`、`/opt/design-agent-backend`），改代码即时生效 |
+| 预暖池 | `SESSION_RUNTIME`（`warm_pool` 默认）/ `WARM_POOL_SIZE`（默认 3）/ `WARM_POOL_NETWORK` | 预暖容器数量即最大并发活跃会话数 |
 
-### CORS
+## 本地开发（不构建镜像）
 
-后端仅允许 `CORS_ORIGINS`（逗号分隔）中的来源
-跨域访问；为空则不允许跨域，`allow_credentials=false`。
-compose 部署下前端经 nginx 同源反代，无需配置 CORS；
-前端独立部署时用 `VITE_API_BASE` 指向后端地址（见 `web/README.md`）。
+```bash
+# 后端（需先准备 venv 依赖）
+cd backend && pip install -e . && uvicorn app.main:app --port 8001 --workers 1
 
-## 测试与 E2E
+# 前端（dev server :3002，/design_agent 前缀代理到 :8001）
+cd frontend && npm install && npm run dev
+```
 
-所有测试（单测、集成、E2E、冒烟）**必须在已有 Docker 镜像内执行**，
-宿主机只允许 `docker` / `docker compose` / `curl`：
+> 前端 dev server 与生产网关使用同一 `base=/design_agent/` 前缀，页面路径、API、WS 均带前缀，代理自动剥离后转发到 `localhost:8001`。
 
-- **后端单测**：在主镜像容器内跑 pytest，例如
-  `docker compose run --rm --entrypoint bash openharness -c "cd /opt/oh-service && python -m pytest ..."`
-  （session 服务对应 `/opt/oh-session-service`）。
-- **E2E / 冒烟 / 验收**：使用 `e2e/` 下既有脚本
-  （`run_e2e.sh`、`run-session-frontend-docker-tests.sh`、`run-web-docker-tests.sh`、
-  `run-design-frontend-docker-tests.sh`、`run-session-live-acceptance.sh` 等），
-  基于 `oh-e2e` / `oh-e2e-test` 系列叠层镜像。
-- **镜像变更**：用 `Dockerfile.fix`（`ARG BASE_IMAGE`）在已有镜像上打补丁层，不从零重建；
-  测试叠加层参考 `Dockerfile.e2e` → `Dockerfile.test` → `Dockerfile.session-test` 链条。
-- 源码（`OpenHarness/src`、`ohmo`、`service/`、`session-service/`）均为运行时 volume 挂载，
-  改代码后无需重建镜像即可测试。
+## 测试
+
+- **后端**：`cd backend && pytest`（pytest-asyncio 配置见 `pyproject.toml`；离线单测依赖 `aiosqlite` / `fakeredis` 等 dev 依赖）。
+- **前端**：`cd frontend && npm run lint`（eslint `--max-warnings 0`）；`npm run build`（`tsc -b && vite build`，产物在 `dist/`）。
 
 ## 说明
 
-- 原始 `OpenHarness/` 目录保留作为备份，本仓库为其派生 monorepo。
-- 框架内层 `.gitignore` 已移除，使 `OpenHarness/src/` 可被版本管理。
-- `hyperframes_github_skills/` 随仓库版本化（不忽略）；根目录
-  `sync_hyperframes_skills.sh` 用于与容器内 skill 同步（先删后拷）。
-- OpenSpec 变更流程：提案在 `openspec/changes/`，完成后归档至 `openspec/archive/`。
+- 技能目录不 bake 进主镜像：`docker-compose.yml` 将 `./skills` 只读挂载为 `/skills`（平台读取）与 `/opt/oh-skills-builtin`（池容器读取，`oh-wrapper.sh` 按 `--skill` 复制所需技能），更新 `skills/` 即时生效。
+- 池容器挂载 `/var/run/docker.sock`（仅 backend 容器）：预暖池创建 oh 会话容器所需。**docker.sock 等同于 root 权限**，请确保 backend 容器仅在内网可信网络可达，或经 docker-socket-proxy 收紧权限。
+- 会话产物登记强制走 S3 兼容存储（同一 MinIO，`STORAGE_KIND=s3`）：容器内工作区/视频目录均为可丢弃运行态，重启不丢数据。
+- 用户身份：后端信任 `X-User-Login-Name` / `X-User-Name` 头（GUIP SDK 或 URL `?User=xxx` 传递），数据按 `login_name` 隔离；头缺失返回 401。

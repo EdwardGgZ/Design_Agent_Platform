@@ -1,90 +1,102 @@
-<!-- 最后更新：2026-07-31 -->
+<!-- 最后更新：2026-08-18 -->
 
 # design-agent-frontend
 
-设计智能体平台前端（React 18.3 + TypeScript + Vite 6 + Zustand 5 + Tailwind v4）。以「平台 + 能力域」架构承载多个设计类智能体：**文本生成视频**（真实对接 `session-service`，GA）、**个人空间**、**原型页面设计**（演示）、**Drawio 流程图设计**（演示）。视觉基准为 `demo/设计智能体平台.html`。
+设计智能体平台前端（React 18 + TypeScript + Vite 6 + Zustand 5 + Tailwind v4）。
+以「平台 + 能力域」架构承载三个设计类智能体，**全部为 GA、统一走真实
+session-service 会话通道**：
 
-> 本工程独立于 `session-frontend/`、`web/`，不修改任何既有前端目录。视频能力域复用 session-service 的 REST + WebSocket 契约；演示能力域（ui/drawio）完全在客户端运行。
+| 能力域 | 路由 | session_type | 产物媒体 |
+| --- | --- | --- | --- |
+| 原型页面设计 | `/ui` | `design-taste-frontend` | HTML |
+| Drawio 设计 | `/drawio` | `drawio-skill` | SVG |
+| 文本生成视频 | `/video` | `hyperframes` | MP4 |
 
-## 能力概览
+> 所有页面/资源/API 统一挂在 `/design_agent/` 前缀下（vite `base` 与生产网关
+> 一致），dev server 代理自动剥离前缀转发到后端 :8001。
 
-- **平台架构**：`src/platform/` 定义能力域契约（`AgentDescriptor` / `SessionProvider` / `TurnStream` / `ArtifactProvider` / `WorkspaceProvider`），`AgentRegistry` 注册 `video-generation(ga)` / `ui-prototype(demo)` / `drawio-diagram(demo)`——主页卡片、路由、个人空间 tab 全部由注册表派生；`maturity !== ga` 的数据统一带「演示」标识。
-- **认证与健康**：欢迎页录入 API Key（`X-API-Key`，localStorage 键统一 `da.*` 前缀），401 自动清 Key 回认证页；`/healthz`、`/readyz` 健康探测。
-- **文本生成视频（GA）**：三栏工作台（历史/对话/预览），经 `SessionServiceAdapter` 对接 session-service。WS 流式渲染、模型切换（建会话注入 `--model`、空闲态经 `/model <name>` 双通道 + 乐观更新）、审批弹窗、`turn_complete.has_artifact` 后预览面板自动展开加载，`CustomVideoPlayer` 全套控制条 + 多轮产物切换 + `?api_key=` 直链下载。
-- **个人空间**：三 tab（视频/原型/流程图）+ 计数徽标 + 分页。视频 tab 经 `useVideoAssets` 聚合真实产物（sessions→turns 筛 `has_artifact`，并发 4，`sid+turn_count` 缓存，`finished_at` 倒序）；ui/drawio tab 为演示静态数据 + 演示角标。
-- **演示能力域**：`ui-prototype` / `drawio-diagram` 经 `DemoAdapter`（内存 SessionProvider + 固定延迟 TurnStream + 静态 ArtifactProvider）纯客户端运行，事件模型与真实通道同构，无需后端。
-- **WS 准入差异化**：4430（并发配额满，不自动重连）、4503（容量不足，15s×4 有界重连）、4500（内部错误）差异化提示。
+## 平台架构
+
+- **AgentRegistry**（`src/platform/registry.tsx`）：唯一的能力域清单。主页模块
+  卡片、路由表、个人空间 tab 全部由注册表派生；新增能力域只需注册一个
+  `AgentDescriptor`，零路由/零布局改动。
+- **SessionServiceAdapter**（`src/platform/sessionServiceAdapter.ts`）：三个能力域
+  复用同一真实会话适配器，仅产物媒体类型不同（`text/html` / `image/svg+xml` /
+  `video/mp4`）——会话创建、WS 流式对话、轮次历史、产物预览、审批流全部同构。
+- **认证与身份**：登录名经 GUIP SDK / URL `?User=xxx` / localStorage 四级降级
+  获取（`initGuipUser`），注入 `X-User-Login-Name` / `X-User-Name` 头；401
+  自动回认证页。WS 握手无法携带自定义头，登录名走 query param 拼接。
+- **WS 协议层**（`src/ws/`）：流式帧渲染（delta / tool_start / tool_end /
+  todo / approval_request / turn_complete / turn_error）、断线重连（带
+  `last_turn_index` 补发）、心跳 ping/pong、关闭码差异化状态机：`3001` COLD
+  会话自动带 `resume=true` 重连唤醒、`4001` 无操作驱逐冻结自动重连（提交时
+  唤醒）、`4430` 配额满不自动重连（手动 retry）、`4503` 容量满 / `4500`
+  内部错误 / `4429` 限流各自有界重试（语义对齐 `src/utils/constants.ts`）。
+- **个人空间**（`/space`）：收藏列表 + 用户/站点统计，聚合三个能力域产物。
 
 ## 目录结构
 
 ```
 src/
-├── platform/     能力域契约类型 + AgentRegistry + DemoAdapter / SessionServiceAdapter
-├── modules/      video / space / ui / drawio / demo-shared 能力域页面
-├── api/          REST 客户端（ky + 拦截器，da.* 存储）
-├── ws/           WS 协议层（重连/心跳/关闭码处理）
-├── store/        Zustand 仓（auth/session/conversation/ws/ui）
-├── hooks/        useSessionList / useTurnHistory / useVideoAssets / useConversation …
-├── components/   Chat / Terminal / Approval / Session / Layout / Settings …
-├── shared/       AppHeader / PlatformLayout / 内联 SVG 图标
-└── theme/        demo 设计令牌（CSS 变量）
+├── platform/      AgentRegistry（能力域清单）+ SessionServiceAdapter + 类型契约
+├── modules/       home（主页卡片）/ workspace（三能力域共用工作台）/ space（个人空间）
+├── api/           REST 客户端（ky + 拦截器：client / health / sessions）
+├── ws/            WS 协议层（WebSocketClient / protocol / useWebSocket）
+├── store/         Zustand 仓（auth / session / conversation / ws / ui）
+├── hooks/         useConversation / useSessionList / useTurnHistory / useApproval …
+├── components/    Chat / Terminal / Approval / Artifact / Session / Layout / Settings …
+├── shared/        AppHeader / 错误横幅 / 内联 SVG 图标
+└── theme/         demo 设计令牌（CSS 变量）
 ```
 
 ## 路由
 
-| 路径     | 页面                       | 成熟度 |
-| -------- | -------------------------- | ------ |
-| `/`      | 主页四模块卡片             | —      |
-| `/video` | 文本生成视频工作台         | GA     |
-| `/space` | 个人空间（三 tab 聚合）    | —      |
-| `/ui`    | 原型页面设计               | demo   |
-| `/drawio`| Drawio 流程图设计          | demo   |
+| 路径 | 页面 | 说明 |
+| --- | --- | --- |
+| `/` | 主页模块卡片 | 由 AgentRegistry 派生 |
+| `/ui` · `/drawio` · `/video` | 能力域工作台 | 三栏布局：历史 / 对话 / 产物预览 |
+| `/ui/:sid` 等 | 会话详情 | 同一页面，sid 由 sessionStore 持有 |
+| `/space` | 个人空间 | 收藏 + 统计（API 聚合） |
 
 ## 本地开发
 
 ```bash
 npm install
-npm run dev        # Vite dev server（/v1、/healthz、/readyz 代理到 :8001，见 vite.config.ts）
+npm run dev        # Vite dev server :3002（/design_agent/v1、/healthz、/readyz 代理到 :8001）
 npm run lint       # eslint（--max-warnings 0）
 npm run build      # tsc -b && vite build，产物在 dist/
 ```
 
-> 单测不在宿主机跑（见下方「测试」）；`npm run dev` 仅用于本地联调 UI。
+> 后端需先启动（`docker compose up -d backend` 或本地 `uvicorn app.main:app`）。
 
 ## Docker 镜像
 
 镜像为**容器外构建模式**：`npm run build` 产出 `dist/`，`Dockerfile` 仅封装
-`nginx:alpine` 运行时（`COPY dist` + nginx 模板 envsubst 渲染上游）。
+`nginx:alpine` 运行时（`COPY dist` + `docker-entrypoint.sh` 用 envsubst 渲染
+nginx 模板，`SESSION_HOST` / `SESSION_PORT` 可配置）。
 
 ```bash
-# compose 方式（自动拉起 session 依赖），访问 http://localhost:5175
-docker compose up -d --build design-frontend
+# 先构建镜像（dist 在容器外构建，见上）
+docker build -t design-agent-frontend:latest .
 
-# 独立运行，指向任意 session-service
+# compose 方式（自动拉起 backend 依赖），访问 http://localhost:5175
+docker compose up -d design-frontend
+
+# 独立运行，指向任意 backend
 docker run -p 5175:80 -e SESSION_HOST=your-host -e SESSION_PORT=8001 \
-  openharness_design_frontend:v0.1.0
+  design-agent-frontend:latest
 ```
 
 - 运行时 nginx 同源反代 REST + WebSocket 到 `SESSION_HOST:SESSION_PORT`
-  （默认 `session:8001`，`docker-entrypoint.sh` 用 envsubst 渲染 `nginx.conf.template`），
-  浏览器侧无 CORS 问题。
-- 镜像 tag 经 `DESIGN_FRONTEND_VERSION` 参数化（`.env`），**与 `package.json` 的
-  `version` 同步 bump**；未设时 compose 回退 `v0.1.0`。
+  （默认 `backend:8001`），浏览器侧无 CORS 问题；WS 升级、长连接超时（3600s）、
+  安全头（CSP / X-Frame-Options / Referrer-Policy 等）已在模板内置。
+- 开发调试：`docker run -p 5175:80 -v $(pwd)/dist:/usr/share/nginx/html ...`，
+  改源码 → `npm run build` → 容器即时生效，无需重建镜像。
 
-## 测试
+## 生产网关
 
-单元测试（vitest + Testing Library，jsdom 环境）：
+对外入口建议使用根目录 `docker-compose-gateway.yml`（nginx :80）：
 
-```bash
-cd design-agent-frontend
-npm run lint       # eslint（--max-warnings 0）
-npm test           # vitest run（组件 / store / WS 状态机等 27 文件）
-```
-
-> 说明：历史遗留的 Playwright E2E 目录（真实后端链路用例）已移除——其编排脚本
-> 与配套服务从未落地，且引用已删除的旧组件流程；逻辑层回归由 vitest 单测覆盖。
-
-## 相关文档
-
-- 变更与契约：`openspec/changes/add-design-agent-frontend/`（proposal / design / specs / tasks）
-- 后端契约：[session-service/API_DOCUMENTATION.md](../session-service/API_DOCUMENTATION.md)
+- `http://<host>/design_agent/` → 平台首页（剥离前缀转发到 :5175）
+- `http://<host>/design_agent/v1/**` → API / WebSocket（同源，无 CORS）
+- 未带前缀的请求一律 404（严格隔离，入口即约束）
