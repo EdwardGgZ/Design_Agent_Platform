@@ -13,7 +13,8 @@ session-service 会话通道**：
 | 文本生成视频 | `/video` | `hyperframes` | MP4 |
 
 > 所有页面/资源/API 统一挂在 `/design_agent/` 前缀下（vite `base` 与生产网关
-> 一致），dev server 代理自动剥离前缀转发到后端 :8001。
+> 一致）。后端端口不发布到宿主机，无 dev proxy；本地调试走生产链路
+> （`design-frontend` nginx 同源反代到 `backend:8001`）。
 
 ## 平台架构
 
@@ -62,12 +63,13 @@ src/
 
 ```bash
 npm install
-npm run dev        # Vite dev server :3002（/design_agent/v1、/healthz、/readyz 代理到 :8001）
 npm run lint       # eslint（--max-warnings 0）
 npm run build      # tsc -b && vite build，产物在 dist/
 ```
 
-> 后端需先启动（`docker compose up -d backend` 或本地 `uvicorn app.main:app`）。
+> 已取消 dev proxy：backend 端口不发布到宿主机，`npm run dev` 无法直连后端。
+> 本地联调统一走生产链路——`docker compose up -d backend design-frontend`
+> 后访问 `http://localhost:5175`（或经网关 `http://localhost/design_agent/`）。
 
 ## Docker 镜像
 

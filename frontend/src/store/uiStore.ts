@@ -68,7 +68,7 @@ interface UiState {
   setSidebarOpen: (open: boolean) => void;
   setSelectedModel: (model: string | null) => void;
   setExecutionPolicy: (policy: ExecutionPolicy) => void;
-  /** 从后端拉取模型列表（方案 A：前端候选统一走 .env MODEL_OPTIONS）；失败保留硬编码兜底。 */
+  /** 从后端拉取模型列表（后端读 MODELS 注册表）；失败保留硬编码兜底。 */
   loadModelOptions: () => Promise<void>;
 }
 

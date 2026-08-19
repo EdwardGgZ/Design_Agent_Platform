@@ -43,10 +43,13 @@ class ModelTypeInfo(BaseModel):
     """模型下拉项（GET /v1/sessions/model-types）。
 
     value 即传给 oh 的 --model 名称（网关按此路由到具体模型）。
+    base_url 为该模型对应的网关地址（多网关模式下一模型一 URL，
+    同 URL 模型共用同一网关，不同 URL 各自独立）；不返回密钥。
     """
     value: str
     label: str
     description: str = ""
+    base_url: str | None = None
 
 
 class TurnSubmitRequest(BaseModel):

@@ -233,14 +233,20 @@ async def list_skill_types() -> list[SkillTypeInfo]:
 
 @router.get("/model-types", response_model=list[ModelTypeInfo])
 async def list_model_types() -> list[ModelTypeInfo]:
-    """返回可选模型列表（自建 / OpenAI 兼容网关，按 --model 名称路由）。
+    """返回可选模型列表（MODELS 注册表）。
 
     前端模型切换下拉据此渲染；value 即传给 oh 的 --model 名称。
+    每个模型携带各自的 base_url（不含密钥）：同 URL 模型共用同一网关，
+    不同 URL 各自独立路由。
     """
-    options = [o.strip() for o in settings.model_options.split(",") if o.strip()]
     return [
-        ModelTypeInfo(value=name, label=name, description=f"网关模型：{name}")
-        for name in options
+        ModelTypeInfo(
+            value=e.name,
+            label=e.name,
+            description=f"网关模型：{e.name}",
+            base_url=e.base_url or None,
+        )
+        for e in settings.effective_models
     ]
 
 

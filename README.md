@@ -38,7 +38,7 @@
 - **会话隔离**：每个会话运行在一个独立的预暖容器（`warm_pool` 默认）或子进程（`process`）中，崩溃/超时只影响该会话自身。
 - **持久化**：会话工作区/记忆以 `{login_name}/{session_id}/` 前缀增量归档到 MinIO（turn 完成/驱逐/关闭时机），容器与本地磁盘均可随时重建。
 - **恢复**：会话状态机 `creating → live ⇄ idle → cold → resume → live`；`cold` 会话经 WS 重连自动 `--resume` 复活，多轮上下文不丢。
-- **模型网关**：统一经一个 OpenAI 兼容网关出模型（默认 DeepSeek 官方 API），前端可随时切换 `MODEL_OPTIONS` 中的模型。
+- **模型网关**：统一经 OpenAI 兼容网关出模型（默认 DeepSeek 官方 API）。模型由 `MODELS` 注册表配置（JSON 数组）：`name` 支持逗号分隔多个模型名（同网关多模型写一个条目，自动展开并进入 oh 的 `allowed_models`），也可逐条配置独立 URL/Key 指向不同提供商，前端可随时切换。
 
 ## 仓库结构
 
@@ -83,7 +83,7 @@ Design_Agent_Platform/
 
 ```bash
 cp .env.example .env
-# 必填：MODEL_API_KEY（OpenAI 兼容网关 Key，默认 DeepSeek 官方 API）
+# 必填：MODELS（模型注册表 JSON 数组，含 base_url / api_key，默认 DeepSeek 官方 API）
 ```
 
 ### 2. 准备 Chrome 并构建镜像
@@ -105,9 +105,9 @@ docker compose up -d
 docker compose logs -f backend     # 追后端日志
 ```
 
-- 平台入口：<http://localhost:5175>
-- 健康检查：`GET http://localhost:8001/healthz`（另有 `/readyz`）
-- 交互式 API 文档：<http://localhost:8001/docs>
+- 平台入口：<http://localhost:5175>（或经网关 <http://localhost/design_agent/>）
+- 健康检查：`GET http://localhost:5175/healthz`（design-frontend 同源反代到 backend）
+- 交互式 API 文档：backend 端口未发布到宿主机，需 `docker exec` 进容器或临时加 `-p` 映射访问
 
 ### 4. 网关部署（可选，生产路径）
 
@@ -125,7 +125,7 @@ docker compose -f docker-compose-gateway.yml up -d
 | --- | --- | --- |
 | postgres | （内部）5432 | 会话 / 轮次 / 产物 / 收藏元数据（启动时自动建表） |
 | minio | （内部）9000 / 9001 | 会话存档权威源，bucket `design-agent`，按 `{login_name}/{session_id}/` 组织 |
-| backend | 127.0.0.1:8001 | FastAPI 会话网关（单 worker，容器间走 `backend:8001`） |
+| backend | （内部）8001 | FastAPI 会话网关（单 worker；不发布宿主机端口，仅容器内网 `backend:8001`） |
 | design-frontend | 5175:80 | 前端（nginx 静态资源 + 同源反代 REST/WS 到 backend:8001） |
 | gateway | 80 | 可选网关（`docker-compose-gateway.yml`），`/design_agent/` 前缀路由 |
 | oh-pool-{0..N-1} | （内部）9000+N / 9200+N | 预暖池容器（控制 API / WS 桥接端口，不对外发布） |
@@ -135,24 +135,28 @@ docker compose -f docker-compose-gateway.yml up -d
 | 分组 | 变量 | 说明 |
 | --- | --- | --- |
 | PostgreSQL | `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | 默认 `dap` / `123456`，生产务必修改 |
-| 模型网关 | `MODEL_BASE_URL` / `MODEL_API_KEY` / `MODEL_API_FORMAT` / `MODEL_OPTIONS` | OpenAI 兼容网关；`MODEL_OPTIONS` 为前端模型下拉项（逗号分隔，对应 `--model` 取值） |
+| 模型网关 | `MODELS` | 模型注册表（JSON 数组，唯一配置源）：`name` 即前端模型下拉项（对应 `--model` 取值），支持逗号分隔多个模型名（同网关多模型写一个条目，自动展开并自动进入 oh 的 `allowed_models`）；每模型可独立 `base_url`/`api_key`/`api_format` 指向不同提供商，省略则继承第一个带 `base_url` 的条目（默认网关） |
 | MinIO | `MINIO_ACCESS_KEY` / `MINIO_SECRET_KEY` / `MINIO_BUCKET` | 会话存档与产物存储凭据（默认 `dap` / `dap123456`，密码至少 8 位） |
 | CORS | `CORS_ORIGINS` | 允许的跨域来源（逗号分隔）；compose 部署前端经 nginx 同源反代，通常无需配置 |
 | 会话超时 | `TURN_TIMEOUT_SECONDS` | 单轮超时（默认 2700s = 45 分钟；设计技能完整轮次常超 15 分钟，不宜调低） |
-| 热更新 | `HOST_SKILLS_DIR` / `HOST_BACKEND_DIR` | 宿主机绝对路径，挂载到池容器覆盖镜像内置代码/技能（`/skills`、`/opt/design-agent-backend`），改代码即时生效 |
+| 热更新 | `HOST_SKILLS_DIR` / `HOST_BACKEND_DIR` | 可选（留空即可）：后端启动自动从自身容器挂载反查 compose 解析出的宿主绝对路径，挂载到池容器覆盖镜像内置代码/技能（`/skills`、`/opt/design-agent-backend`），改代码即时生效；仅当 compose 布局特殊时才需显式指定路径 |
 | 预暖池 | `SESSION_RUNTIME`（`warm_pool` 默认）/ `WARM_POOL_SIZE`（默认 3）/ `WARM_POOL_NETWORK` | 预暖容器数量即最大并发活跃会话数 |
 
 ## 本地开发（不构建镜像）
 
 ```bash
-# 后端（需先准备 venv 依赖）
+# 后端（需先准备 venv 依赖，独立运行时可自由监听端口）
 cd backend && pip install -e . && uvicorn app.main:app --port 8001 --workers 1
 
-# 前端（dev server :3002，/design_agent 前缀代理到 :8001）
-cd frontend && npm install && npm run dev
+# 前端：已取消 dev proxy（backend 端口不发布宿主机，dev server 无法直连后端）；
+# 改代码 → npm run build → 产物挂载进 design-frontend 验证（容器外构建模式）
+cd frontend && npm install && npm run build
 ```
 
-> 前端 dev server 与生产网关使用同一 `base=/design_agent/` 前缀，页面路径、API、WS 均带前缀，代理自动剥离后转发到 `localhost:8001`。
+> 联调统一走生产链路：`docker compose up -d` 后访问 `http://localhost:5175`
+> （或经网关 `http://localhost/design_agent/`）。前端 dev server 与生产网关
+> 使用同一 `base=/design_agent/` 前缀；如需 `npm run dev` 直连后端，请临时给
+> backend 加 `-p` 映射，勿在 compose 中长驻。
 
 ## 测试
 

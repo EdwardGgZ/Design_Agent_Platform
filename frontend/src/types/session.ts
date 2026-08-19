@@ -20,7 +20,7 @@ export interface SkillTypeInfo {
   default_permission_policy: PermissionPolicy;
 }
 
-/** 模型类型信息（GET /v1/sessions/model-types，后端读 .env MODEL_OPTIONS）。 */
+/** 模型类型信息（GET /v1/sessions/model-types，后端读 MODELS 注册表）。 */
 export interface ModelTypeInfo {
   /** 传给 oh 的 --model 名称（网关按此路由到具体模型）。 */
   value: string;

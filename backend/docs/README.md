@@ -8,7 +8,7 @@
 （`drawio-skill`）、**宣传视频生成**（`hyperframes`）。
 
 - 版本：`0.1.0`（`app/main.py`）
-- 端口：`8001`（uvicorn 启动器决定，compose 内 `127.0.0.1:8001`）
+- 端口：`8001`（uvicorn 启动器决定，仅容器内网监听，不发布到宿主机）
 - 交互式文档：`/docs`（Swagger UI）、`/redoc`、`/openapi.json`（FastAPI 自带）
 
 ## 功能概览
@@ -111,7 +111,7 @@ backend/
 | GET | `/healthz` · `/readyz` | 存活 / 就绪探针（DB + 池余量） |
 | GET | `/metrics` | Prometheus 指标 |
 | GET | `/v1/sessions/skill-types` | 技能列表（前端能力域选择） |
-| GET | `/v1/sessions/model-types` | 模型下拉项（`MODEL_OPTIONS` 解析） |
+| GET | `/v1/sessions/model-types` | 模型下拉项（`MODELS` 注册表，每项含独立 `base_url`） |
 | POST | `/v1/sessions` | 创建会话（201；`permission_policy` + `extra_oh_args` 白名单） |
 | GET | `/v1/sessions` | 会话历史列表（分页 / 状态过滤） |
 | GET | `/v1/sessions/{sid}` | 查询会话详情 |
@@ -139,7 +139,8 @@ WS 客户端 → 服务端 `op`：`submit`（`text`）、`interrupt`、`approval
 
 ```bash
 docker compose up -d backend         # 依赖 postgres + minio 自动拉起
-# 后端地址 http://localhost:8001，前端经 design-frontend (:5175) 同源反代
+# 后端不发布宿主机端口：外部经 design-frontend (:5175) nginx 同源反代访问，
+# 入口统一走 gateway(:80) 的 http://localhost/design_agent/
 ```
 
 ### 本地直接运行
@@ -174,13 +175,13 @@ pytest -v        # 需要 dev 依赖（pytest-asyncio / aiosqlite / fakeredis）
 | 运行时 | `SESSION_RUNTIME` | `warm_pool` | `warm_pool` / `process` / `container` |
 | | `SESSION_IMAGE` | `design-agent-platform:latest` | 池容器 / container 模式镜像（绝不重建） |
 | 预暖池 | `WARM_POOL_SIZE` / `WARM_POOL_NETWORK` / `WARM_POOL_CONTAINER_PREFIX` | `3` / `design-agent-platform_default` / `oh-pool` | 池大小即最大并发；容器资源限额见 `CONTAINER_MEM_LIMIT` 等 |
-| | `HOST_SKILLS_DIR` / `HOST_BACKEND_DIR` | 空 | 宿主机绝对路径，bind 挂载覆盖镜像内置（热更新） |
+| | `HOST_SKILLS_DIR` / `HOST_BACKEND_DIR` | 空（自动发现） | 可选覆盖项；留空时后端启动从自身容器 bind 挂载自动反查 compose 解析出的宿主绝对路径，无需写死路径（热更新） |
 | 会话 | `TURN_TIMEOUT_SECONDS` | `900` | 单轮超时（compose 放宽到 `2700`，设计技能轮次常超 15 分钟） |
 | | `IDLE_GRACE_SECONDS` / `NO_ACTIVITY_EVICT_SECONDS` / `SESSION_TTL_SECONDS` | `60` / `300` / `86400` | 空闲驱逐 / 无交互驱逐 / 会话总生存期 |
 | | `MAX_LIVE_SESSIONS` | `16` | 节点最大活跃会话数 |
 | | `TENANT_MAX_CONCURRENT` / `TENANT_MAX_DAILY` | `1` / `200` | 每登录名并发 / 每日会话配额 |
 | | `APPROVAL_TIMEOUT_SECONDS` / `MAX_TURNS_PER_SESSION` | `300` / `200` | 审批超时（默认拒绝）/ 单会话最大轮次 |
-| 模型 | `MODEL_BASE_URL` / `MODEL_API_KEY` / `MODEL_API_FORMAT` / `MODEL_OPTIONS` | DeepSeek 占位 | OpenAI 兼容网关；每次 spawn 即时读取（不缓存），轮换 Key 下个会话即生效 |
+| 模型 | `MODELS` | 空（JSON 数组） | 模型注册表（唯一配置源）：每个模型独立 `base_url`/`api_key`/`api_format`，不同模型可共用同一 URL 也可各自独立（如 DeepSeek 与 GLM 官方 API）；省略 `base_url`/`api_key` 的条目自动继承第一个带 `base_url` 的条目（同网关多模型只需写 `name`）；`name` 即前端下拉/`--model` 取值 |
 | oh CLI | `OPENHARNESS_BIN` / `SKILLS_ROOT` / `HEADLESS_SHELL_PATH` / `GLOBAL_SETTINGS_PATH` | — | oh 路径 / 技能根 `/skills` / Chrome / 全局 settings.json |
 | 池调度 | `POOL_QUEUE_SIZE` / `POOL_QUEUE_TIMEOUT` | `32` / `15` | 准入 FIFO 队列；`0` 关闭排队快速失败 `503` |
 | CORS | `CORS_ORIGINS` | 空 | 逗号分隔；空 = 不允许跨域 |
@@ -191,8 +192,9 @@ pytest -v        # 需要 dev 依赖（pytest-asyncio / aiosqlite / fakeredis）
   backend 容器供预暖池使用；任何能访问该 socket 的人都能控制宿主机。请确保
   容器仅在内网可信网络可达，或将 `DOCKER_HOST` 指向仅放行
   `create/start/attach/kill/delete/events/ping` 的 docker-socket-proxy。
-- **端口绑定**：compose 仅将网关发布为 `127.0.0.1:8001`；外部客户端经
-  design-frontend（:5175）同源访问，nginx 负责 WS 升级与安全头。
+- **端口绑定**：backend（:8001）不发布宿主机端口，仅容器内网可达；
+  外部客户端统一经 gateway（:80）→ design-frontend（:5175）同源访问，
+  nginx 负责 WS 升级与安全头。
 - **产物路径防护**：工作区文件下载校验 `..` / 绝对路径 / 软链逃逸；产物
   Content-Disposition 文件名白名单过滤。
 - **额外参数白名单**：`extra_oh_args` 仅允许 `--temperature` / `--max-turns` /

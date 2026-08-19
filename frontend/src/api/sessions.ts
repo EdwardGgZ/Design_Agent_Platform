@@ -27,7 +27,7 @@ export async function listSkillTypes(): Promise<SkillTypeInfo[]> {
   return api.get(`${API_BASE_PATH}/v1/sessions/skill-types`).json<SkillTypeInfo[]>();
 }
 
-/** 获取可选模型列表（GET /v1/sessions/model-types，后端读 .env MODEL_OPTIONS）。 */
+/** 获取可选模型列表（GET /v1/sessions/model-types，后端读 MODELS 注册表）。 */
 export async function listModelTypes(): Promise<ModelTypeInfo[]> {
   return api.get(`${API_BASE_PATH}/v1/sessions/model-types`).json<ModelTypeInfo[]>();
 }

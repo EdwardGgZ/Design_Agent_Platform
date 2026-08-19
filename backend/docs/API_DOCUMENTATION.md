@@ -119,7 +119,7 @@ Router 前缀：`/v1/sessions`，tag：`sessions`。**所有端点需要 `X-User
 #### GET `/v1/sessions/model-types`
 
 - **成功状态码**：`200 OK`
-- **说明**：可选模型列表（自建 OpenAI 兼容网关，按 `--model` 名称路由）；`value` 即传给 oh 的 `--model` 名称，由 `MODEL_OPTIONS` 配置（默认 `deepseek-v4-flash,deepseek-v4-pro`）。
+- **说明**：可选模型列表（`MODELS` 注册表，按 `--model` 名称路由）；`value` 即传给 oh 的 `--model` 名称。每个模型可携带独立 `base_url` —— 不同模型可共用同一 URL（同一网关多模型），也可各自独立指向不同提供商（如 DeepSeek 与 GLM 官方 API）。
 
 **响应体**（`ModelTypeInfo[]`）：
 
@@ -128,6 +128,7 @@ Router 前缀：`/v1/sessions`，tag：`sessions`。**所有端点需要 `X-User
 | `value` | string | 模型名（注入 `extra_oh_args: ["--model", value]`） |
 | `label` | string | 展示名 |
 | `description` | string | 描述 |
+| `base_url` | string \| null | 该模型对应的网关地址（不含密钥）；多网关模式下各模型可能不同 |
 
 ### 2.2 创建会话
 

@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import socket
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Optional
@@ -122,6 +123,10 @@ class WarmPool:
         self._session: Optional[aiohttp.ClientSession] = None
         self._docker: Optional[aiodocker.Docker] = None
         self._initialized = False
+        # 宿主源码 / 技能目录（供池容器 bind 挂载）。.env 显式配置优先；
+        # 留空则由 _discover_host_dirs 启动时从自身容器挂载自动反查。
+        self._host_backend_dir: str = settings.host_backend_dir
+        self._host_skills_dir: str = settings.host_skills_dir
 
     # ── 初始化 / 关闭 ───────────────────────────────────────────────────
 
@@ -139,6 +144,10 @@ class WarmPool:
 
             # 重启容错：清理同名旧容器，避免 409 Conflict（容器名被占用）
             await self._cleanup_stale_containers()
+
+            # 宿主目录自动发现：.env 未配置绝对路径时，从自身容器的
+            # bind 挂载反查 Compose 解析后的宿主绝对路径（见 _discover_host_dirs）
+            await self._discover_host_dirs()
 
             for i in range(self._size):
                 slot = PoolSlot(
@@ -179,6 +188,74 @@ class WarmPool:
                     logger.warning("清理容器 %s 失败：%s", name, exc)
         # 等待 daemon 释放容器名，避免后续 create 立即 409 竞态
         await asyncio.sleep(1.0)
+
+    async def _discover_host_dirs(self) -> None:
+        """自动发现宿主机源码 / 技能目录，替代 .env 里的绝对路径。
+
+        为什么需要宿主绝对路径：Docker Engine API 创建容器时要求宿主侧路径
+        必须为绝对路径（相对路径会相对 daemon 工作目录解析，不可用）。而
+        docker-compose.yml 已把 ``./backend -> /opt/design-agent-backend``、
+        ``./skills -> /skills`` 挂进本容器（Compose 会把相对路径解析为宿主
+        绝对路径），因此 inspect 自身容器的 bind 挂载即可拿到与 compose 一致
+        的宿主绝对路径 —— 无需在 .env 写死。
+
+        仅当 .env 未显式配置 HOST_BACKEND_DIR / HOST_SKILLS_DIR 时生效
+        （显式配置优先）；容器外（本地 process 运行时）自动跳过。
+        """
+        if self._docker is None:
+            return
+        if self._host_backend_dir and self._host_skills_dir:
+            return
+        try:
+            info = await self._inspect_own_container()
+            for mnt in (info or {}).get("Mounts") or []:
+                src = mnt.get("Source") or ""
+                dst = (mnt.get("Destination") or "").rstrip("/")
+                if dst == "/opt/design-agent-backend" and not self._host_backend_dir:
+                    self._host_backend_dir = src
+                elif dst == "/skills" and not self._host_skills_dir:
+                    self._host_skills_dir = src
+            logger.info(
+                "宿主目录自动发现：backend=%r skills=%r",
+                self._host_backend_dir or "（未挂载）",
+                self._host_skills_dir or "（未挂载）",
+            )
+        except Exception as exc:
+            logger.warning(
+                "宿主目录自动发现失败（保留 .env 显式配置/留空不挂载）：%s", exc
+            )
+
+    async def _inspect_own_container(self) -> Optional[dict[str, Any]]:
+        """定位并 inspect 后端自身所在容器（优先 hostname，回退全量扫描）。"""
+        try:
+            me = socket.gethostname()
+            if me:
+                container = await self._docker.containers.get(me)  # type: ignore[union-attr]
+                # aiodocker 0.27：DockerContainer 的 inspect 为 show()（旧版 inspect 不存在）
+                info = await container.show()
+                if info:
+                    return info
+        except Exception:
+            pass
+        # hostname 不可用（如本地直连 daemon）：扫描同时挂载了 backend 源码
+        # 与 skills 的容器。此刻旧池容器已被 _cleanup_stale_containers 清理，
+        # 命中者即为后端自身容器。
+        try:
+            containers = await self._docker.containers.list()  # type: ignore[union-attr]
+        except Exception:
+            return None
+        for c in containers:
+            try:
+                c_info = await c.show()
+            except Exception:
+                continue
+            mnts = {
+                (m.get("Destination") or "").rstrip("/")
+                for m in (c_info or {}).get("Mounts") or []
+            }
+            if "/opt/design-agent-backend" in mnts and "/skills" in mnts:
+                return c_info
+        return None
 
     async def shutdown(self) -> None:
         """优雅关闭：停用活跃会话 → 移除全部容器。"""
@@ -221,19 +298,23 @@ class WarmPool:
         # 模型网关配置同步（来自 .env）：容器内裸 `oh` 直接可用，
         # 无需手动 --api-key/--base-url。CLI 参数（supervisor 注入的
         # --model/--api-key）优先级更高，平台链路不受影响。
-        if settings.model_api_key and "PLACEHOLDER" not in settings.model_api_key:
-            env_list.append(f"OPENAI_API_KEY={settings.model_api_key}")
-        if settings.model_base_url and "TODO" not in settings.model_base_url:
-            env_list.append(f"OPENHARNESS_BASE_URL={settings.model_base_url}")
-        if settings.model_api_format:
-            env_list.append(f"OPENHARNESS_API_FORMAT={settings.model_api_format}")
-        default_model = (settings.model_options or "").split(",")[0].strip()
-        if default_model:
-            env_list.append(f"OPENHARNESS_MODEL={default_model}")
+        # 多网关模式（MODELS）下以注册表首个条目为容器级后备网关；
+        # 各模型的精确路由仍由 supervisor 按 --model 逐模型注入。
+        default_entry = settings.default_model_entry
+        if default_entry is not None:
+            if default_entry.api_key and "PLACEHOLDER" not in default_entry.api_key:
+                env_list.append(f"OPENAI_API_KEY={default_entry.api_key}")
+            if default_entry.base_url and "TODO" not in default_entry.base_url:
+                env_list.append(f"OPENHARNESS_BASE_URL={default_entry.base_url}")
+            if default_entry.api_format:
+                env_list.append(f"OPENHARNESS_API_FORMAT={default_entry.api_format}")
+            if default_entry.name:
+                env_list.append(f"OPENHARNESS_MODEL={default_entry.name}")
         # 完整模型列表：pool_agent 启动时写入 settings.json 的 allowed_models，
         # 使容器内裸 `oh` 可多模型切换（见 app/pool/agent.py::_ensure_settings_json）
-        if settings.model_options:
-            env_list.append(f"MODEL_OPTIONS={settings.model_options}")
+        all_models = ",".join(e.name for e in settings.effective_models)
+        if all_models:
+            env_list.append(f"MODEL_OPTIONS={all_models}")
 
         container_config: dict[str, Any] = {
             "Cmd": ["-m", "app.pool.agent"],
@@ -250,8 +331,8 @@ class WarmPool:
                 # 代码 —— 只读挂载：容器内 oh 以 full_auto 运行，绝不可
                 # 写宿主网关源码（安全加固）。
                 "Binds": (
-                    [f"{settings.host_backend_dir}:/opt/design-agent-backend:ro"]
-                    if settings.host_backend_dir
+                    [f"{self._host_backend_dir}:/opt/design-agent-backend:ro"]
+                    if self._host_backend_dir
                     else []
                 ),
             },
@@ -265,14 +346,14 @@ class WarmPool:
         # 覆盖镜像内可能过期的源码：挂载宿主当前源码（与 backend 同源），
         # 否则池容器运行镜像内的旧代码（如 session.py 的 IndentationError）。
         # 只读：容器内不可写网关源码（安全加固）。
-        if settings.host_backend_dir:
-            source_bind = f"{settings.host_backend_dir}:/opt/design-agent-backend:ro"
+        if self._host_backend_dir:
+            source_bind = f"{self._host_backend_dir}:/opt/design-agent-backend:ro"
             if source_bind not in binds:
                 binds.append(source_bind)
         # 技能热更新：宿主机 skills/ 挂载到池容器 /skills（唯一技能根），
         # agent._sync_skills 启动时从此源分发到各技能目录（无需重建镜像）。
-        if settings.host_skills_dir:
-            skills_bind = f"{settings.host_skills_dir}:/skills:ro"
+        if self._host_skills_dir:
+            skills_bind = f"{self._host_skills_dir}:/skills:ro"
             if skills_bind not in binds:
                 binds.append(skills_bind)
         container_config["HostConfig"]["Binds"] = binds

@@ -530,30 +530,38 @@ class SessionSupervisor:
         await db.commit()
 
     def _apply_model_gateway(self, args: list[str]) -> list[str]:
-        """把 --model <name> 映射到自建 / OpenAI 兼容网关。
+        """把 --model <name> 映射到模型网关（每模型独立 base_url/api_key）。
 
-        网关按 --model 名称路由到具体模型；base_url / api_key / api_format 共用一套，
+        MODELS 注册表为唯一配置源：按 --model 名精确匹配注册表条目，注入该
+        模型专属的 base_url / api_key / api_format —— 不同模型可共用同一 URL，
+        也可各自独立指向不同提供商。未匹配（模型不在注册表）时不注入网关
+        参数，由 oh 回退容器级默认（settings.json 的 default_model）。
         由后端注入（不走前端白名单，避免泄露内部 URL / 密钥）。
 
-        幂等：仅当 args 中尚不存在 --base-url / --api-key 时才追加，避免重复注入。
-        当 model_gateway_base_url 仍是占位默认值（含 TODO 标记）时跳过，
-        以免把无效网关塞给 oh。
+        幂等：仅当 args 中尚不存在 --base-url / --api-key 时才追加，避免覆盖
+        显式参数。条目 URL 为占位（TODO）或空时不注入。
         """
-        base_url = settings.model_base_url
-        if "TODO" in base_url or not base_url:
+        if "--model" not in args:
+            return args
+        try:
+            model_name = args[args.index("--model") + 1]
+        except IndexError:
+            return args
+        entry = settings.get_model(model_name) if model_name else None
+        if entry is None:
+            return args
+        base_url, api_key, api_format = entry.base_url, entry.api_key, entry.api_format
+        if not base_url or "TODO" in base_url:
             return args  # 网关未配置：原样返回，由 oh 回退默认模型
-        has_model = "--model" in args
         has_base = "--base-url" in args or "--api-url" in args
         has_key = "--api-key" in args
-        if not has_model:
-            return args
         out = list(args)
         if not has_base:
             out += ["--base-url", base_url]
-        if not has_key and settings.model_api_key and "PLACEHOLDER" not in settings.model_api_key:
-            out += ["--api-key", settings.model_api_key]
-        if "--api-format" not in out:
-            out += ["--api-format", settings.model_api_format]
+        if not has_key and api_key and "PLACEHOLDER" not in api_key:
+            out += ["--api-key", api_key]
+        if "--api-format" not in out and api_format:
+            out += ["--api-format", api_format]
         return out
 
     async def _spawn(
@@ -738,18 +746,21 @@ class SessionSupervisor:
         cred = credentials.resolve_provider_credential()
         if cred is not None:
             env[cred[0]] = cred[1]
-        # LLM 模型网关（OpenAI 兼容：DeepSeek/GLM，docker-compose 的 MODEL_*）。
+        # LLM 模型网关（OpenAI 兼容：DeepSeek/GLM，docker-compose 的 MODEL_* 或 MODELS）。
         # 映射为 oh 识别的标准环境变量，作为 --api-key/--base-url CLI 参数之外
         # 的后备通道——确保无 --model 请求时 oh 也能获得凭据并进入 ready。
-        if settings.model_api_key and "PLACEHOLDER" not in settings.model_api_key:
-            env["OPENAI_API_KEY"] = settings.model_api_key
-        if settings.model_base_url and "TODO" not in settings.model_base_url:
-            env["OPENAI_BASE_URL"] = settings.model_base_url
-        if settings.model_api_format:
-            env["OPENHARNESS_API_FORMAT"] = settings.model_api_format
-        first_model = (settings.model_options or "").split(",")[0].strip()
-        if first_model:
-            env["OPENHARNESS_MODEL"] = first_model
+        # 多网关模式（MODELS）下取注册表首个条目（默认模型）作为容器级后备网关；
+        # 平台会话的逐模型精确路由仍由 _apply_model_gateway 按 --model 注入。
+        default = settings.default_model_entry
+        if default is not None:
+            if default.api_key and "PLACEHOLDER" not in default.api_key:
+                env["OPENAI_API_KEY"] = default.api_key
+            if default.base_url and "TODO" not in default.base_url:
+                env["OPENAI_BASE_URL"] = default.base_url
+            if default.api_format:
+                env["OPENHARNESS_API_FORMAT"] = default.api_format
+            if default.name:
+                env["OPENHARNESS_MODEL"] = default.name
         return env
 
     async def _evict_longest_idle(self) -> bool:

@@ -1,5 +1,5 @@
 // 模型切换下拉（通用工作台：OpenHarness 主 agent 切模，双通道）。
-// - 候选列表默认来自后端 GET /v1/sessions/model-types（读 .env MODEL_OPTIONS），
+// - 候选列表默认来自后端 GET /v1/sessions/model-types（后端读 MODELS 注册表），
 //   加载失败时回退前端硬编码常量，保证下拉始终可用。
 // - 无会话/新会话前：仅持久化选中值（da.model），建会话时注入 --model（通道①）
 // - 会话空闲态：经 WS submit 提交 `/model <name>`（通道②），回执在消息流中展示，

@@ -59,8 +59,9 @@ services:
         condition: service_healthy
       minio:
         condition: service_healthy
-    ports:
-      - "127.0.0.1:8001:8001"
+    # 不发布宿主机端口：后端只经容器内网访问（design-frontend nginx 同源反代
+    # SESSION_HOST=backend:SESSION_PORT=8001），外部统一走 gateway(:80)。
+    # 本地调试请 docker exec 进容器，或临时加 -p 映射，勿长驻暴露。
     security_opt:
       - no-new-privileges:true
     environment:
@@ -78,11 +79,12 @@ services:
       - HYPERFRAMES_AUTO_UPDATE=false
       - HYPERFRAMES_NO_AUTO_INSTALL=1
       - HYPERFRAMES_NO_UPDATE_CHECK=1
-      # 模型网关（OpenAI 兼容；外网测试用 DeepSeek 官方 API）— 通过 .env 配置
-      - MODEL_BASE_URL=${MODEL_BASE_URL:-https://api.deepseek.com}
-      - MODEL_API_KEY=${MODEL_API_KEY:-sk-REPLACE_WITH_YOUR_DEEPSEEK_KEY}
-      - MODEL_API_FORMAT=${MODEL_API_FORMAT:-openai}
-      - MODEL_OPTIONS=${MODEL_OPTIONS:-deepseek-v4-flash,deepseek-v4-pro}
+      # 模型网关（OpenAI 兼容；外网测试用 DeepSeek 官方 API）— 通过 .env 配置。
+      # MODELS 为唯一配置源（JSON 数组）：name 支持逗号分隔多个模型名（同一
+      # 网关多模型写一个条目，自动展开并自动进入 oh 的 allowed_models）；
+      # base_url/api_key 可省略，继承第一个带 base_url 的条目（默认网关）。
+      # 例：[{"name":"deepseek-v4-flash,deepseek-v4-pro","base_url":"https://api.deepseek.com","api_key":"sk-xxx"}]
+      - 'MODELS=${MODELS:-[]}'
       # 会话运行时 / 预暖池（warm_pool 模式启动时预热 WARM_POOL_SIZE 个容器）
       - SESSION_RUNTIME=${SESSION_RUNTIME:-warm_pool}
       - WARM_POOL_SIZE=${WARM_POOL_SIZE:-3}
@@ -91,11 +93,12 @@ services:
       # 默认 900s，会被误杀成 timed out（默认 2700s = 45 分钟）
       - TURN_TIMEOUT_SECONDS=${TURN_TIMEOUT_SECONDS:-2700}
       - PYTHONDONTWRITEBYTECODE=1
-      # 宿主机技能目录（绝对路径）：挂载到池容器 /skills（统一技能根，覆盖镜像内置，热更新）。
-      # 在 .env 配置 HOST_SKILLS_DIR=实际绝对路径；留空则不挂载，用镜像内置技能。
+      # 宿主机技能目录（可选，可留空）：挂载到池容器 /skills（统一技能根，覆盖镜像内置，热更新）。
+      # 留空（默认）时后端启动自动从自身容器挂载反查 compose 解析出的宿主绝对路径
+      # （下方 volumes 已挂载 ./skills 与 ./backend），无需在 .env 写绝对路径；
+      # 仅当 compose 布局与默认不同（如 .env 与 compose 不在同目录）时才需显式覆盖。
       - HOST_SKILLS_DIR=${HOST_SKILLS_DIR:-}
-      # 宿主机后端源码目录（绝对路径）：挂载到池容器 /opt/design-agent-backend（覆盖镜像内置，热更新）。
-      # 在 .env 配置 HOST_BACKEND_DIR=实际绝对路径；留空则不挂载，用镜像内置代码。
+      # 宿主机后端源码目录（可选，可留空）：挂载到池容器 /opt/design-agent-backend（覆盖镜像内置，热更新）。
       - HOST_BACKEND_DIR=${HOST_BACKEND_DIR:-}
       # CORS — 通过 .env 配置
       - CORS_ORIGINS=${CORS_ORIGINS:-}

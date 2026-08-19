@@ -6,9 +6,27 @@
 """
 
 from pathlib import Path
+from typing import Any
 
-from pydantic import SecretStr
+from pydantic import BaseModel, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class ModelEntry(BaseModel):
+    """模型注册表条目（MODELS 多网关模式，可选）。
+
+    name 即传给 oh 的 --model 取值，支持逗号分隔多个模型名（同一网关的
+    多模型写在一个条目里，effective_models 自动展开为独立条目，展开结果
+    直接进入 oh 的 allowed_models）。base_url / api_key / api_format 为该
+    条目网关参数；base_url / api_key 可省略：默认继承"默认网关"（注册表
+    中第一个带 base_url 的条目），同网关模型只需写 name，避免重复配置；
+    不同提供商（不同 URL / 不同 Key）则各自写全即可独立路由。
+    """
+
+    name: str
+    base_url: str = ""
+    api_key: str = ""
+    api_format: str = "openai"
 
 
 class Settings(BaseSettings):
@@ -156,12 +174,14 @@ class Settings(BaseSettings):
     container_binds: str = ""
     # Docker API 端点（未设置时使用 aiodocker 默认 Unix socket）
     docker_host: str | None = None
-    # 宿主机技能目录（绝对路径，compose 注入）。非空时挂载到池容器
-    # /skills:ro 覆盖镜像内置快照，更新宿主机 skills/ 即时生效
-    #（oh-wrapper.sh / pool_agent 每次启动从此源分发到各技能目录）。
+    # 宿主机技能目录（可选，可留空）。留空时后端启动自动从自身容器的
+    # bind 挂载反查 compose 解析出的宿主绝对路径（见 WarmPool._discover_host_dirs），
+    # 无需在 .env 写绝对路径。非空时挂载到池容器 /skills:ro 覆盖镜像内置快照，
+    # 更新宿主机 skills/ 即时生效（oh-wrapper.sh / pool_agent 每次启动从此源
+    # 分发到各技能目录）。
     host_skills_dir: str = ""
-    # 宿主机后端源码目录（绝对路径，compose 注入）。非空时以只读方式挂载到
-    # 池容器 /opt/design-agent-backend:ro，覆盖镜像内可能过期的代码。
+    # 宿主机后端源码目录（可选，可留空）。留空时同样自动发现；非空时以只读
+    # 方式挂载到池容器 /opt/design-agent-backend:ro，覆盖镜像内可能过期的代码。
     host_backend_dir: str = ""
 
     # ── 池调度 ──
@@ -170,19 +190,74 @@ class Settings(BaseSettings):
     # 排队最大等待秒数，超时 → 503 + Retry-After
     pool_queue_timeout: float = 15.0
 
-    # ── 模型网关（自建 / OpenAI 兼容代理）──
-    # 统一经一个 OpenAI 兼容网关出模型，网关按模型名路由到具体后端。
-    # 多个模型共用同一套 base_url + api_key，仅 --model 名称不同。
-    # 占位：请将实际值写入 .env（或其它注入方式），此处仅为默认值占位。
-    model_base_url: str = "https://MODEL-GATEWAY-ENDPOINT/v1"  # TODO: 填网关地址
-    model_api_key: str = "MODEL_API_KEY_PLACEHOLDER"           # TODO: 填共用 API Key
-    model_api_format: str = "openai"  # oh --api-format：openai（OpenAI 兼容网关）
-    # 前端模型下拉的可选项（模型名，对应 --model 取值）。
-    # 网关按此名字路由到具体模型；默认与 .env 的 MODEL_OPTIONS 保持一致。
-    model_options: str = "deepseek-v4-flash,deepseek-v4-pro"
+    # ── 模型网关（OpenAI 兼容 / 自建代理）──
+    # 模型注册表（MODELS，JSON 数组）为唯一配置源：每个模型可配置独立
+    # base_url / api_key / api_format。不同模型可共用同一 URL（同一网关多模型），
+    # 也可各自独立指向不同提供商（如 DeepSeek 与 GLM 官方 API）。
+    # name 支持逗号分隔多个模型名（同一网关模型写一个条目，自动展开，并自动
+    # 进入 oh 的 allowed_models）；省略 base_url / api_key 的条目自动继承
+    # "默认网关"（第一个带 base_url 的条目）。模型下拉与 --model 注入均按此表路由。
+    # 例：[{"name":"deepseek-v4-flash,deepseek-v4-pro","base_url":"https://api.deepseek.com","api_key":"sk-xxx"}]
+    models: list[ModelEntry] = Field(default_factory=list)
+
+    @field_validator("models", mode="before")
+    @classmethod
+    def _empty_models_env(cls, v: Any) -> Any:
+        """MODELS 环境变量为空字符串（如 .env 里 `MODELS=`）时兜底为 []。"""
+        if isinstance(v, str) and not v.strip():
+            return []
+        return v
 
     # --- CORS ---
     cors_origins: str = ""
+
+    # ── 模型网关辅助 ──
+
+    @property
+    def effective_models(self) -> list[ModelEntry]:
+        """解析后的模型注册表：
+
+        1. 省略 base_url/api_key/api_format 的条目自动继承"默认网关"（注册表
+           中第一个带 base_url 的条目）的对应值；
+        2. name 支持逗号分隔多个模型名（同一网关多模型写一个条目），自动
+           展开为独立条目。
+
+        这样同网关多模型只需写一组网关字段；容器兜底 env、model-types 列表、
+        按 --model 注入与 oh 的 allowed_models（MODEL_OPTIONS 推导）均拿到
+        展开后的完整条目。
+        """
+        entries = list(self.models)
+        if not entries:
+            return []
+        gateway = next((e for e in entries if e.base_url), entries[0])
+        expanded: list[ModelEntry] = []
+        for e in entries:
+            names = [n.strip() for n in e.name.split(",") if n.strip()]
+            for name in names:
+                expanded.append(
+                    e.model_copy(
+                        update={
+                            "name": name,
+                            "base_url": e.base_url or gateway.base_url,
+                            "api_key": e.api_key or gateway.api_key,
+                            "api_format": e.api_format or gateway.api_format,
+                        }
+                    )
+                )
+        return expanded
+
+    def get_model(self, name: str) -> ModelEntry | None:
+        """按模型名（--model 取值）查询注册表条目；不存在返回 None。"""
+        for entry in self.effective_models:
+            if entry.name == name:
+                return entry
+        return None
+
+    @property
+    def default_model_entry(self) -> ModelEntry | None:
+        """默认模型条目：注册表首个条目（容器级后备网关用）。"""
+        entries = self.effective_models
+        return entries[0] if entries else None
 
 
 settings = Settings()
