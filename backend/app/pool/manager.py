@@ -269,10 +269,10 @@ class WarmPool:
             source_bind = f"{settings.host_backend_dir}:/opt/design-agent-backend:ro"
             if source_bind not in binds:
                 binds.append(source_bind)
-        # 技能热更新：宿主机 skills/ 挂载覆盖镜像内置 /opt/oh-skills-builtin，
-        # oh-wrapper.sh 启动时从此源复制到各技能目录（无需重建镜像）。
+        # 技能热更新：宿主机 skills/ 挂载到池容器 /skills（唯一技能根），
+        # agent._sync_skills 启动时从此源分发到各技能目录（无需重建镜像）。
         if settings.host_skills_dir:
-            skills_bind = f"{settings.host_skills_dir}:/opt/oh-skills-builtin:ro"
+            skills_bind = f"{settings.host_skills_dir}:/skills:ro"
             if skills_bind not in binds:
                 binds.append(skills_bind)
         container_config["HostConfig"]["Binds"] = binds

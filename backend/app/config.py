@@ -157,8 +157,8 @@ class Settings(BaseSettings):
     # Docker API 端点（未设置时使用 aiodocker 默认 Unix socket）
     docker_host: str | None = None
     # 宿主机技能目录（绝对路径，compose 注入）。非空时挂载到池容器
-    # /opt/oh-skills-builtin:ro 覆盖镜像内置快照，更新宿主机 skills/ 即时生效
-    #（oh-wrapper.sh 每次启动从此源复制到各技能目录）。
+    # /skills:ro 覆盖镜像内置快照，更新宿主机 skills/ 即时生效
+    #（oh-wrapper.sh / pool_agent 每次启动从此源分发到各技能目录）。
     host_skills_dir: str = ""
     # 宿主机后端源码目录（绝对路径，compose 注入）。非空时以只读方式挂载到
     # 池容器 /opt/design-agent-backend:ro，覆盖镜像内可能过期的代码。

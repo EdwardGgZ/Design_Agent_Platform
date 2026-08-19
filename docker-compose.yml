@@ -91,7 +91,7 @@ services:
       # 默认 900s，会被误杀成 timed out（默认 2700s = 45 分钟）
       - TURN_TIMEOUT_SECONDS=${TURN_TIMEOUT_SECONDS:-2700}
       - PYTHONDONTWRITEBYTECODE=1
-      # 宿主机技能目录（绝对路径）：挂载到池容器 /opt/oh-skills-builtin（覆盖镜像内置，热更新）。
+      # 宿主机技能目录（绝对路径）：挂载到池容器 /skills（统一技能根，覆盖镜像内置，热更新）。
       # 在 .env 配置 HOST_SKILLS_DIR=实际绝对路径；留空则不挂载，用镜像内置技能。
       - HOST_SKILLS_DIR=${HOST_SKILLS_DIR:-}
       # 宿主机后端源码目录（绝对路径）：挂载到池容器 /opt/design-agent-backend（覆盖镜像内置，热更新）。
@@ -115,13 +115,12 @@ services:
     volumes:
       # 源码只读挂载
       - ./backend:/opt/design-agent-backend:ro
-      # 技能源（不 bake）：backend 与池容器共用
-      - ./skills:/opt/oh-skills-builtin:ro
       # 会话诊断日志（后端调试）
       - ./data/logs:/workspaces/logs
       # docker.sock：预暖池创建 oh 会话容器所需（内网部署）
       - /var/run/docker.sock:/var/run/docker.sock
-      # 技能目录（平台读取，热更新）
+      # 技能目录（唯一技能挂载点：平台 /skills 读取；oh-wrapper 与池容器
+      # 分发同源，热更新）
       - ./skills:/skills:ro
 
   # ---- 前端（反代 backend :8001）----

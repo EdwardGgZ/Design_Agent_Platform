@@ -43,6 +43,7 @@ if [[ -n "$SKILL" ]]; then
 fi
 
 # ── 3. 按需同步技能到目标目录 ───────────────────────────────────────────
+# 技能源 /skills 由宿主机 skills/ 只读挂载（唯一技能挂载点，热更新）。
 sync_skills_to() {
     local target="$1"
     rm -rf "$target" 2>/dev/null
@@ -50,13 +51,13 @@ sync_skills_to() {
 
     if [[ ${#SKILLS_TO_COPY[@]} -gt 0 ]]; then
         for dir in "${SKILLS_TO_COPY[@]}"; do
-            if [[ -d "/opt/oh-skills-builtin/$dir" ]]; then
-                cp -a "/opt/oh-skills-builtin/$dir" "$target/$dir" 2>/dev/null || true
+            if [[ -d "/skills/$dir" ]]; then
+                cp -a "/skills/$dir" "$target/$dir" 2>/dev/null || true
             fi
         done
     else
         # 无 --skill 时全量复制（兼容性降级）
-        cp -a /opt/oh-skills-builtin/. "$target/" 2>/dev/null || true
+        cp -a /skills/. "$target/" 2>/dev/null || true
     fi
 }
 

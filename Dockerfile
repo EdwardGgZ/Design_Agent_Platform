@@ -196,7 +196,7 @@ WORKDIR /app
 RUN mkdir -p /root/.openharness/skills /root/.openharness/plugins \
     /root/.local/bin /workspaces
 
-# ── 技能（不 bake，运行时挂载 /opt/oh-skills-builtin）──
+# ── 技能（不 bake，运行时挂载 /skills）──
 
 # ── 模型路径映射（从 /opt/models 链接到 oh/hyperframes 预期路径）──
 RUN mkdir -p /root/.cache/hyperframes/tts/models /root/.cache/hyperframes/tts/voices \

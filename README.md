@@ -139,7 +139,7 @@ docker compose -f docker-compose-gateway.yml up -d
 | MinIO | `MINIO_ACCESS_KEY` / `MINIO_SECRET_KEY` / `MINIO_BUCKET` | 会话存档与产物存储凭据（默认 `dap` / `dap123456`，密码至少 8 位） |
 | CORS | `CORS_ORIGINS` | 允许的跨域来源（逗号分隔）；compose 部署前端经 nginx 同源反代，通常无需配置 |
 | 会话超时 | `TURN_TIMEOUT_SECONDS` | 单轮超时（默认 2700s = 45 分钟；设计技能完整轮次常超 15 分钟，不宜调低） |
-| 热更新 | `HOST_SKILLS_DIR` / `HOST_BACKEND_DIR` | 宿主机绝对路径，挂载到池容器覆盖镜像内置代码/技能（`/opt/oh-skills-builtin`、`/opt/design-agent-backend`），改代码即时生效 |
+| 热更新 | `HOST_SKILLS_DIR` / `HOST_BACKEND_DIR` | 宿主机绝对路径，挂载到池容器覆盖镜像内置代码/技能（`/skills`、`/opt/design-agent-backend`），改代码即时生效 |
 | 预暖池 | `SESSION_RUNTIME`（`warm_pool` 默认）/ `WARM_POOL_SIZE`（默认 3）/ `WARM_POOL_NETWORK` | 预暖容器数量即最大并发活跃会话数 |
 
 ## 本地开发（不构建镜像）
@@ -161,7 +161,7 @@ cd frontend && npm install && npm run dev
 
 ## 说明
 
-- 技能目录不 bake 进主镜像：`docker-compose.yml` 将 `./skills` 只读挂载为 `/skills`（平台读取）与 `/opt/oh-skills-builtin`（池容器读取，`oh-wrapper.sh` 按 `--skill` 复制所需技能），更新 `skills/` 即时生效。
+- 技能目录不 bake 进主镜像：`docker-compose.yml` 将 `./skills` 只读挂载为 `/skills`（唯一技能挂载点：平台读取 + `oh-wrapper.sh`/池容器按需分发），更新 `skills/` 即时生效。
 - 池容器挂载 `/var/run/docker.sock`（仅 backend 容器）：预暖池创建 oh 会话容器所需。**docker.sock 等同于 root 权限**，请确保 backend 容器仅在内网可信网络可达，或经 docker-socket-proxy 收紧权限。
 - 会话产物登记强制走 S3 兼容存储（同一 MinIO，`STORAGE_KIND=s3`）：容器内工作区/视频目录均为可丢弃运行态，重启不丢数据。
 - 用户身份：后端信任 `X-User-Login-Name` / `X-User-Name` 头（GUIP SDK 或 URL `?User=xxx` 传递），数据按 `login_name` 隔离；头缺失返回 401。

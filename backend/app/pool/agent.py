@@ -115,7 +115,7 @@ def _session_state_dir(session_id: str) -> Path:
 def _sync_skills(session_type: str) -> None:
     """按 session_type 把所需技能复制到容器技能目录（按需分发）。
 
-    技能源 /opt/oh-skills-builtin 由宿主机 skills/ 只读挂载（热更新，
+    技能源 /skills 由宿主机 skills/ 只读挂载（唯一技能挂载点，热更新，
     无需重建镜像）；目标目录与 oh-wrapper.sh 保持一致。依赖映射：
     hyperframes → pptx-to-html（SkillConfig.depends_on）。
     """
@@ -130,7 +130,7 @@ def _sync_skills(session_type: str) -> None:
         logger.info("会话类型 %s 无技能可分发", session_type)
         return
 
-    source = Path("/opt/oh-skills-builtin")
+    source = Path("/skills")
     targets = [
         Path("/root/.openharness/skills"),
         Path("/app/skills"),
