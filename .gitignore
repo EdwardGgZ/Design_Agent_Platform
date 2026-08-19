@@ -50,3 +50,4 @@ Thumbs.db
 docker/chrome/chrome-headless-shell-linux64.zip
 data
 .env
+*.tar
