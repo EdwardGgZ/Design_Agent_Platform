@@ -139,7 +139,7 @@ Router 前缀：`/v1/sessions`，tag：`sessions`。**所有端点需要 `X-User
 | 字段 | 类型 | 是否必填 | 默认值 | 约束 | 说明 |
 | --- | --- | --- | --- | --- | --- |
 | `session_type` | string | 是 | — | 见 §1.5 `SessionType` | 会话使用的设计技能 |
-| `permission_policy` | string | 否 | `"full_auto"` | 正则 `^(full_auto\|interactive\|default)$` | `full_auto` 全自动；`default` 审批需客户端应答（`interactive` 为历史遗留值，仅读不写） |
+| `permission_policy` | string | 否 | `"full_auto"` | 正则 `^(full_auto\|default)$` | `full_auto` 全自动；`default` 审批需客户端应答 |
 | `extra_args` | string[] | 否 | `[]` | 最多 50 项，白名单校验（§1.6） | 转发给 oh 的额外参数 |
 | `extra_oh_args` | string[] | 否 | `[]` | 最多 50 项，白名单校验（§1.6） | 同 `extra_args`，后端与前者合并（模型切换通道：`["--model", "<name>"]`） |
 
@@ -195,6 +195,7 @@ Router 前缀：`/v1/sessions`，tag：`sessions`。**所有端点需要 `X-User
 | 参数 | 位置 | 类型 | 是否必填 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- | --- |
 | `status` | query | SessionStatus | 否 | — | 按状态过滤（如 `?status=cold`） |
+| `session_type` | query | SessionType | 否 | — | 按技能类型过滤（如 `?session_type=design-taste-frontend`），前端各能力域只展示本域会话 |
 | `limit` | query | integer | 否 | `20` | 每页条数，1~100 |
 | `offset` | query | integer | 否 | `0` | 偏移量（≥0） |
 

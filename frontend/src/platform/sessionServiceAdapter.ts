@@ -42,6 +42,19 @@ import type {
 /** 个人空间聚合默认并发（design D4）。 */
 export const AGGREGATE_DEFAULT_CONCURRENCY = 4;
 
+/** mediaType → 产物展示文件名（html / svg / mp4），与工作台下载名保持一致。 */
+function artifactFileName(sessionId: string, turnIndex: number, mediaType: string): string {
+  const ext =
+    mediaType === 'text/html'
+      ? 'html'
+      : mediaType.startsWith('image/')
+        ? mediaType.slice('image/'.length).replace('svg+xml', 'svg')
+        : mediaType.startsWith('video/')
+          ? mediaType.slice('video/'.length)
+          : 'bin';
+  return `${sessionId.slice(0, 8)}_turn${turnIndex}.${ext}`;
+}
+
 // ---- ServerFrame → TurnStreamEvent 映射 ----
 
 export function mapServerFrame(frame: ServerFrame): TurnStreamEvent | null {
@@ -212,8 +225,10 @@ class WsTurnStream implements TurnStream {
 }
 
 class RealSessionProvider implements SessionProvider {
+  constructor(private readonly sessionType: string) {}
+
   async list(params?: { limit?: number; offset?: number }): Promise<SessionPage> {
-    const res = await listSessions(params);
+    const res = await listSessions({ ...params, session_type: this.sessionType });
     return { sessions: res.items, total: res.total };
   }
 
@@ -255,15 +270,18 @@ class RealSessionProvider implements SessionProvider {
     const items = await listMinioSessions();
     // 归档会话统一呈现为 cold 态（打开时经 activate 复活）；
     // 仅暴露 SessionSummary 契约字段，MinIO 专属元数据不外泄到呈现层
-    return items.map((m: Record<string, unknown>): SessionSummary => ({
-      session_id: m.sid as string,
-      turn_count: (m.turn_count as number) ?? 0,
-      created_at: m.archived_at as string,
-      last_active_at: m.archived_at as string,
-      status: 'cold',
-      read_only: false,
-      resumable: true,
-    }));
+    return items
+      .filter((m) => (m.session_type as string | undefined) === this.sessionType)
+      .map((m: Record<string, unknown>): SessionSummary => ({
+        session_id: m.sid as string,
+        turn_count: (m.turn_count as number) ?? 0,
+        created_at: m.archived_at as string,
+        last_active_at: m.archived_at as string,
+        status: 'cold',
+        session_type: m.session_type as string | undefined,
+        read_only: false,
+        resumable: true,
+      }));
   }
 
   async listTurns(
@@ -297,7 +315,10 @@ interface AggregateCacheEntry {
 class RealArtifactProvider implements ArtifactProvider {
   private cache = new Map<string, AggregateCacheEntry>();
 
-  constructor(private readonly mediaType: string) {}
+  constructor(
+    private readonly mediaType: string,
+    private readonly sessionType: string,
+  ) {}
 
   async listBySession(sessionId: string): Promise<ArtifactRef[]> {
     const res = await listTurns(sessionId);
@@ -308,7 +329,8 @@ class RealArtifactProvider implements ArtifactProvider {
 
   async aggregate(opts?: AggregateOptions): Promise<ArtifactRef[]> {
     const concurrency = opts?.concurrency ?? AGGREGATE_DEFAULT_CONCURRENCY;
-    const { items } = await listSessions({ limit: 100 });
+    // 只聚合本能力域的会话（页面设计域不出现视频/绘图产物，反之亦然）
+    const { items } = await listSessions({ limit: 100, session_type: this.sessionType });
     const queue = [...items];
     const results: ArtifactRef[] = [];
 
@@ -359,7 +381,7 @@ class RealArtifactProvider implements ArtifactProvider {
     return {
       sessionId,
       turnIndex,
-      name: `${sessionId.slice(0, 8)}_turn${turnIndex}.mp4`,
+      name: artifactFileName(sessionId, turnIndex, this.mediaType),
       mediaType: this.mediaType,
       finishedAt,
     };
@@ -390,11 +412,11 @@ export interface SessionServiceAdapter {
 }
 
 export function createSessionServiceAdapter(
-  opts: { artifactMediaType?: string } = {},
+  opts: { artifactMediaType?: string; sessionType: string } = { sessionType: 'design-taste-frontend' },
 ): SessionServiceAdapter {
   return {
-    session: new RealSessionProvider(),
-    artifacts: new RealArtifactProvider(opts.artifactMediaType ?? 'video/mp4'),
+    session: new RealSessionProvider(opts.sessionType),
+    artifacts: new RealArtifactProvider(opts.artifactMediaType ?? 'video/mp4', opts.sessionType),
     workspace: new RealWorkspaceProvider(),
   };
 }

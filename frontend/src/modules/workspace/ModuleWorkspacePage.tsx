@@ -105,9 +105,6 @@ function UploadButton({ sid }: { sid: string }) {
 }
 
 export function ModuleWorkspacePage() {
-  // 列表刷新触发器（认证成功 + window focus 节流）
-  useSessionList();
-
   const currentId = useSessionStore((s) => s.currentId);
   const session = useSessionStore((s) => (s.currentId ? s.sessions[s.currentId] : undefined));
   const selectedModel = useUiStore((s) => s.selectedModel);
@@ -119,6 +116,8 @@ export function ModuleWorkspacePage() {
   const sessionType = (agent?.sessionType ?? 'design-taste-frontend') as SessionType;
   const mediaType = agent?.artifactMediaTypes[0] ?? 'video/mp4';
   const capabilities = agent?.capabilities;
+  // 列表刷新触发器（认证成功 + 能力域切换 + window focus 节流），仅拉取本域会话
+  useSessionList(agent?.sessionType);
 
   // URL 是选中会话的唯一真相：/ui → 新建页（StartView，不恢复历史选中）；/ui/:sid → 指定会话
   const sidFromUrl = useMemo(() => {
@@ -245,7 +244,7 @@ export function ModuleWorkspacePage() {
         summaryToSession(summary, { sessionType, permissionPolicy: executionPolicy }),
       );
       store.selectSession(summary.session_id);
-      requestSessionListRefresh();
+      requestSessionListRefresh(sessionType);
       // 基于 agent.route（不含 basename）拼接，Router 自动补 /design_agent 前缀
       navigate(`${agent.route}/${summary.session_id}`);
       return true;

@@ -21,8 +21,8 @@ MAX_TURN_TEXT_LEN = 32000
 
 class SessionCreateRequest(BaseModel):
     session_type: SessionType = Field(..., description="会话对应的设计技能类型")
-    # 前端 ExecutionPolicy 的两个值（interactive 为历史遗留值，仅读不写）。
-    permission_policy: str = Field(default="full_auto", pattern="^(full_auto|interactive|default)$")
+    # 前端 ExecutionPolicy 的两个值：full_auto（无值守）/ default（审批需客户端回复）。
+    permission_policy: str = Field(default="full_auto", pattern="^(full_auto|default)$")
     extra_args: list[str] = Field(default_factory=list, max_length=50)
     # 前端（OpenHarness 主 agent 模型切换通道①）实际发出的字段名：
     # 建会话时把 --model <name> 注入此列表。后端需接收并与 extra_args 合并。

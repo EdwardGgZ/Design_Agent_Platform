@@ -14,9 +14,9 @@ const ModuleWorkspacePage = lazy(() =>
   })),
 );
 
-const uiAdapter = createSessionServiceAdapter({ artifactMediaType: 'text/html' });
-const drawioAdapter = createSessionServiceAdapter({ artifactMediaType: 'image/svg+xml' });
-const videoAdapter = createSessionServiceAdapter({ artifactMediaType: 'video/mp4' });
+const uiAdapter = createSessionServiceAdapter({ artifactMediaType: 'text/html', sessionType: 'design-taste-frontend' });
+const drawioAdapter = createSessionServiceAdapter({ artifactMediaType: 'image/svg+xml', sessionType: 'drawio-skill' });
+const videoAdapter = createSessionServiceAdapter({ artifactMediaType: 'video/mp4', sessionType: 'hyperframes' });
 
 /** 注册顺序即主页卡片 / 个人空间 tab 顺序。 */
 const AGENTS: AgentDescriptor[] = [

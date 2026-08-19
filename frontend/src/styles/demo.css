@@ -1241,7 +1241,7 @@ body { font-family: var(--font-stack); background: var(--bg-page); color: var(--
 
 .space-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
   gap: 20px; min-height: 300px;
 }
 .space-card {
@@ -1349,12 +1349,12 @@ body { font-family: var(--font-stack); background: var(--bg-page); color: var(--
 
 @media (max-width: 900px) {
   .page-space { padding: 24px 16px; }
-  .space-grid { grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 16px; }
+  .space-grid { grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 16px; }
   .space-tab { padding: 0 14px; font-size: 13px; }
 }
 @media (max-width: 640px) {
   .page-space { padding: 20px 12px; }
-  .space-grid { grid-template-columns: 1fr; }
+  .space-grid { grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 12px; }
   .space-tabs { overflow-x: auto; gap: 2px; }
   .space-tab { padding: 0 12px; }
   .space-card-download .dl-text { display: none; }

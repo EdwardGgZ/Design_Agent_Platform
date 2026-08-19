@@ -32,14 +32,16 @@ export async function listModelTypes(): Promise<ModelTypeInfo[]> {
   return api.get(`${API_BASE_PATH}/v1/sessions/model-types`).json<ModelTypeInfo[]>();
 }
 
-/** 服务端权威会话列表（§2.6，limit/offset 分页，按 created_at 倒序）。 */
+/** 服务端权威会话列表（§2.6，limit/offset 分页，按 created_at 倒序；可按 session_type 过滤）。 */
 export async function listSessions(params?: {
   limit?: number;
   offset?: number;
+  session_type?: string;
 }): Promise<SessionListResponse> {
   const searchParams = new URLSearchParams();
   if (params?.limit !== undefined) searchParams.set('limit', String(params.limit));
   if (params?.offset !== undefined) searchParams.set('offset', String(params.offset));
+  if (params?.session_type) searchParams.set('session_type', params.session_type);
   return api.get(`${API_BASE_PATH}/v1/sessions`, { searchParams }).json<SessionListResponse>();
 }
 

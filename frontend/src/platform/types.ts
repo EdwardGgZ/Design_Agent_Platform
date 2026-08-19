@@ -14,6 +14,8 @@ export interface SessionSummary {
   turn_count: number;
   created_at: string;
   last_active_at: string;
+  /** 会话设计技能类型（模块域过滤依据，映射后端 SessionType 枚举）。 */
+  session_type?: string;
   title?: string | null;
   resumable?: boolean;
   read_only?: boolean;
@@ -51,7 +53,8 @@ export interface TurnPage {
 
 /** 会话域 provider：list/create/get/close/activate/deactivate/listTurns/openChannel。 */
 export interface SessionProvider {
-  list(params?: { limit?: number; offset?: number }): Promise<SessionPage>;
+  /** session_type 过滤：能力域只返回本域会话（如页面设计域只返回 design-taste-frontend）。 */
+  list(params?: { limit?: number; offset?: number; session_type?: string }): Promise<SessionPage>;
   create(opts?: CreateSessionOptions): Promise<SessionSummary>;
   get(sessionId: string): Promise<SessionSummary>;
   close(sessionId: string): Promise<void>;

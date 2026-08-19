@@ -149,7 +149,7 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
           if (session && session.status !== 'live') {
             useSessionStore.getState().patchSession(sid, { status: 'live' });
           }
-          requestSessionListRefresh();
+          requestSessionListRefresh(session?.session_type);
           // 无操作驱逐唤醒：就绪后补发暂存消息（后端 pump_ready 转发本帧
           // 即容器已就绪；期间直发 submit 会被排队到就绪后才处理）
           const pending = pendingTextRef.current;

@@ -6,8 +6,8 @@ export type SessionStatus =
   | 'cold'
   | 'closed';
 
-// interactive 为历史遗留值（旧前端曾映射为交互审批），仅读不写；新值 default。
-export type PermissionPolicy = 'full_auto' | 'default' | 'interactive';
+// 执行策略：full_auto（无值守）/ default（审批需客户端回复）。
+export type PermissionPolicy = 'full_auto' | 'default';
 
 /** 设计技能类型 — 与 session-service `SessionType` 枚举对齐 */
 export type SessionType = 'design-taste-frontend' | 'drawio-skill' | 'hyperframes';

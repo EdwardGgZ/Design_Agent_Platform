@@ -74,7 +74,7 @@ export function SessionHistory({ onNewSession, creating = false }: SessionHistor
           <button
             type="button"
             className="history-refresh"
-            onClick={() => void refreshSessionList()}
+            onClick={() => void refreshSessionList(agent?.sessionType)}
             disabled={loading}
             aria-label="刷新会话列表"
             title="刷新会话列表"
@@ -133,7 +133,7 @@ export function SessionHistory({ onNewSession, creating = false }: SessionHistor
         {hasMore && (
           <button
             type="button"
-            onClick={() => void loadMoreSessions()}
+            onClick={() => void loadMoreSessions(agent?.sessionType)}
             disabled={loadingMore}
             className="history-loadmore"
           >

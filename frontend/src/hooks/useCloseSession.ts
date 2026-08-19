@@ -22,6 +22,8 @@ export interface UseCloseSessionResult {
 export async function closeWithRollback(sid: string): Promise<void> {
   const prevStatus = useSessionStore.getState().sessions[sid]?.status;
   const wasCurrent = useSessionStore.getState().currentId === sid;
+  // 删除前记录所属能力域，刷新列表时只重拉该域会话
+  const sessionType = useSessionStore.getState().sessions[sid]?.session_type;
   useSessionStore.getState().patchSession(sid, { status: 'closed' });
   try {
     await closeSession(sid);
@@ -29,7 +31,7 @@ export async function closeWithRollback(sid: string): Promise<void> {
     useSessionStore.getState().removeSession(sid);
     if (wasCurrent) useSessionStore.getState().selectSession(null);
     // 刷新触发③：同步服务端权威状态（F1.3）
-    requestSessionListRefresh();
+    requestSessionListRefresh(sessionType);
   } catch {
     // 回滚原状态；全局横幅明确告知失败（client.ts 拦截器可能已按状态码提示，这里兜底覆盖）
     if (prevStatus !== undefined) {

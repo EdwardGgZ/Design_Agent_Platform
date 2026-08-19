@@ -38,6 +38,7 @@ from app.models import (
     Conversation,
     ConversationTurn,
     SessionStatus,
+    SessionType,
     TurnArtifact,
     TurnStatus,
 )
@@ -159,6 +160,7 @@ async def _business_fields(conv: Conversation) -> tuple[bool, bool]:
 async def list_sessions(
     request: Request,
     status: SessionStatus | None = Query(default=None),
+    session_type: SessionType | None = Query(default=None),
     limit: int = Query(default=20, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     user: GuipUserInfo = Depends(get_guip_user_info),
@@ -166,7 +168,8 @@ async def list_sessions(
 ) -> SessionListResponse:
     """会话列表：最新优先，分页，含业务字段（D9）。已软删除的会话不在此返回。
 
-    按当前用户（login_name）隔离，仅返回本人的会话。
+    按当前用户（login_name）隔离，仅返回本人的会话；
+    ``session_type`` 可选过滤（前端各能力域只展示本域会话）。
     """
     where: list[object] = [
         Conversation.deleted.is_(False),
@@ -174,6 +177,8 @@ async def list_sessions(
     ]
     if status is not None:
         where.append(Conversation.status == status)
+    if session_type is not None:
+        where.append(Conversation.session_type == session_type)
     total = (await db.execute(
         select(func.count()).select_from(Conversation).where(*where)
     )).scalar_one()

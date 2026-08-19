@@ -1,13 +1,21 @@
 // 个人空间（spec design-agent-space）：tab 派生自 AgentRegistry，
 // 数据一律经 ArtifactProvider.aggregate 聚合，按能力域展示产物卡片。
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from 'react';
+import { HtmlPreview } from '../../components/Artifact/HtmlPreview';
+import { ModalShell } from '../../components/Common/ModalShell';
 import { listAgents } from '../../platform/registry';
 import type { AgentDescriptor, ArtifactRef } from '../../platform/types';
 import { moduleIconFor } from '../../shared/moduleIcon';
-import { MediaPlayer } from '../workspace/MediaPlayer';
-import { ModalShell } from '../../components/Common/ModalShell';
 import { formatSessionTime } from '../../utils/format';
+import { MediaPlayer } from '../workspace/MediaPlayer';
 import { pageCount, pageSlice } from './paging';
 import { thumbTypeLabel } from './spaceLabels';
 import { useAgentAssets } from './useVideoAssets';
@@ -18,6 +26,53 @@ const THUMB_CLASS: Record<string, string> = {
   'drawio-diagram': 'thumb-drawio',
   'video-generation': 'thumb-video',
 };
+
+/** 个人空间记住用户上次访问的 tab（localStorage 持久化）。 */
+const SPACE_TAB_KEY = 'design-agent.space.active-tab';
+
+/**
+ * 自适应网格列数：callback ref 在网格元素挂载时（无论数据何时加载完）即测量一次，
+ * 再用 ResizeObserver 跟随容器宽度变化重排，结果写 inline style 覆盖 CSS auto-fill。
+ * 相比 useLayoutEffect + 固定 ref：网格元素晚于 effect 挂载时（loading 先行），
+ * 后者会因 deps 不变而永不重跑、列数永远停在初始 1，导致全部单列。
+ */
+function useGridColumns<T extends HTMLElement>(minCardWidth: number, gap: number) {
+  const [cols, setCols] = useState(1);
+  const roRef = useRef<ResizeObserver | null>(null);
+
+  const gridRef = useCallback(
+    (el: T | null) => {
+      // 元素卸载或 ref 重绑时，先断开旧的观察器
+      roRef.current?.disconnect();
+      roRef.current = null;
+      if (!el) return;
+      const update = () => {
+        const width = el.clientWidth;
+        const n = Math.max(1, Math.floor((width + gap) / (minCardWidth + gap)));
+        setCols((prev) => (prev === n ? prev : n));
+      };
+      update();
+      const ro = new ResizeObserver(update);
+      ro.observe(el);
+      roRef.current = ro;
+    },
+    [minCardWidth, gap],
+  );
+
+  // 组件卸载时断开观察，避免泄漏
+  useEffect(
+    () => () => {
+      roRef.current?.disconnect();
+      roRef.current = null;
+    },
+    [],
+  );
+
+  return {
+    ref: gridRef,
+    gridStyle: { gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` } as CSSProperties,
+  };
+}
 
 const DownloadGlyph = (
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -94,6 +149,41 @@ function AssetCard({
   );
 }
 
+/** 产物预览内容：video → 播放器 / image → 图片 / html → 三端预览。 */
+function AssetPreviewBody({
+  src,
+  mediaType,
+  sid,
+  turnIndex,
+  onDownload,
+}: {
+  src: string;
+  mediaType: string;
+  sid: string;
+  turnIndex: number;
+  onDownload: () => void;
+}) {
+  if (mediaType.startsWith('video/')) {
+    return <MediaPlayer src={src} onDownload={onDownload} />;
+  }
+  if (mediaType.startsWith('image/')) {
+    return (
+      <div className="flex h-full w-full items-center justify-center overflow-auto bg-black/10 p-4">
+        <img src={src} alt="产物预览" className="max-h-full max-w-full object-contain" />
+      </div>
+    );
+  }
+  if (mediaType.startsWith('text/html')) {
+    return <HtmlPreview key={turnIndex} sid={sid} turnIndex={turnIndex} compact />;
+  }
+  return (
+    <div className="video-placeholder">
+      <div className="video-placeholder-title">该产物类型暂不支持内嵌预览</div>
+      <div className="video-placeholder-text">请使用「下载」按钮获取文件</div>
+    </div>
+  );
+}
+
 function AgentAssetsTab({
   agent,
   onCount,
@@ -104,6 +194,7 @@ function AgentAssetsTab({
   const { refs, loading, error } = useAgentAssets(agent);
   const [page, setPage] = useState(1);
   const [previewRef, setPreviewRef] = useState<ArtifactRef | null>(null);
+  const { ref: gridRef, gridStyle } = useGridColumns<HTMLDivElement>(160, 12);
 
   // 聚合完成后回填 tab 计数徽章
   useEffect(() => {
@@ -153,7 +244,7 @@ function AgentAssetsTab({
 
   return (
     <>
-      <div className="space-grid">
+      <div className="space-grid" ref={gridRef} style={gridStyle}>
         {pageRefs.map((ref, i) => (
           <AssetCard
             key={`${ref.sessionId}-${ref.turnIndex}`}
@@ -209,28 +300,45 @@ function AgentAssetsTab({
         <ModalShell
           open
           onClose={() => setPreviewRef(null)}
-          ariaLabel="视频预览"
+          ariaLabel={`${thumbTypeLabel(previewRef.mediaType)} 预览`}
           overlayDimClass="bg-black/60"
           overlayPaddingClass="p-8"
           containerClassName=""
           containerStyle={{ width: 'min(960px, 100%)' }}
           closeOnOverlayClick
         >
-          <MediaPlayer
+          <AssetPreviewBody
             src={previewSrc}
+            mediaType={previewRef.mediaType}
+            sid={previewRef.sessionId}
+            turnIndex={previewRef.turnIndex}
             onDownload={() => {
               const url = agent.providers.artifacts.downloadUrl(previewRef);
               if (url) window.open(url, '_blank', 'noopener');
             }}
           />
-          <button
-            type="button"
-            aria-label="关闭预览"
-            onClick={() => setPreviewRef(null)}
-            className="preview-modal-close mt-3 rounded-lg border border-white/40 px-4 py-1.5 text-sm text-white hover:bg-white/10"
-          >
-            关闭
-          </button>
+          <div className="mt-3 flex items-center justify-center gap-3">
+            {!previewRef.mediaType.startsWith('video/') && (
+              <button
+                type="button"
+                onClick={() => {
+                  const url = agent.providers.artifacts.downloadUrl(previewRef);
+                  if (url) window.open(url, '_blank', 'noopener');
+                }}
+                className="preview-modal-close rounded-lg border border-white/40 px-4 py-1.5 text-sm text-white hover:bg-white/10"
+              >
+                下载
+              </button>
+            )}
+            <button
+              type="button"
+              aria-label="关闭预览"
+              onClick={() => setPreviewRef(null)}
+              className="preview-modal-close rounded-lg border border-white/40 px-4 py-1.5 text-sm text-white hover:bg-white/10"
+            >
+              关闭
+            </button>
+          </div>
         </ModalShell>
       )}
     </>
@@ -239,8 +347,11 @@ function AgentAssetsTab({
 
 export function SpacePage() {
   const agents = listAgents();
-  // 默认激活视频 tab（GA 能力域优先展示真实数据）
-  const [activeId, setActiveId] = useState('video-generation');
+  // 默认激活第一个能力域 tab（原型页面设计），并记住用户上次访问的 tab
+  const [activeId, setActiveId] = useState<string>(() => {
+    const saved = localStorage.getItem(SPACE_TAB_KEY);
+    return saved && agents.some((a) => a.id === saved) ? saved : agents[0].id;
+  });
   const activeAgent = agents.find((a) => a.id === activeId) ?? agents[0];
   // 已访问 tab 的计数徽章（聚合完成后回填）
   const [counts, setCounts] = useState<Record<string, number>>({});
@@ -268,7 +379,10 @@ export function SpacePage() {
               role="tab"
               aria-selected={agent.id === activeAgent.id}
               className={`space-tab${agent.id === activeAgent.id ? ' active' : ''}`}
-              onClick={() => setActiveId(agent.id)}
+              onClick={() => {
+                localStorage.setItem(SPACE_TAB_KEY, agent.id);
+                setActiveId(agent.id);
+              }}
             >
               <TabIcon />
               {agent.spaceTabLabel}
