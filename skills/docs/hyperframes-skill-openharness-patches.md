@@ -339,27 +339,6 @@ RUN /root/.openharness-venv/bin/pip install --no-cache-dir httpx
 
 参考音频不烧进镜像（部署环境自带）：通过 `docker-compose.yml` volume 挂载进容器，`QWENTTS_REF_AUDIO` 指向容器内路径（见 §5.3）。
 
-### 3.8 TTS 生成入口全覆盖审计（2026-08-20）
-
-> **状态**：审计发现两条**旁路**（下表 B / C）此前未接 QwenTTS，补丁 §3.3 只覆盖了共享引擎链（A / A′）。修复由 OpenSpec 变更 `qwentts-cover-all-tts-entries` 驱动（用户拍板后实施），本节先行记录终态契约；上游同步重放时除 §3.3 的 6 处注入外，还须重放本节的 B / C 补丁。
-
-skill 树内**所有会产生语音合成的入口**（上游同步后照此核对，缺一即丢补丁）：
-
-| #    | 入口                                                                                     | 调用链                                                                                                                       | QwenTTS 覆盖                |
-| ---- | ---------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- | --------------------------- |
-| A    | 共享音频引擎 `media-use/audio/scripts/audio.mjs`                                        | `synthesizeOne` → `pickProvider()` 链首 qwentts → `synthesizeQwenTTS` → spawn `qwen3_tts_clone.py`                          | ✅（§3.3 注入点③⑤⑥）       |
-| A′   | per-skill 薄适配器（`faceless-explainer` / `pr-to-video` / `product-launch-video` 的 `scripts/audio.mjs`） | spawn 共享引擎 A（`DEFAULT_ENGINE` 指回 `media-use/audio/scripts/audio.mjs`）                                              | ✅（经 A 间接覆盖）         |
-| B    | 单句独立 CLI `media-use/audio/scripts/heygen-tts.mjs`                                   | 原上游：硬编码 `provider:"heygen"`（`resolveVoiceId({provider:"heygen"})` + `synthesizeOne({provider:"heygen"})`），启动即要求 HeyGen 凭据 | ❌ 旁路 → 补丁见下          |
-| C    | media-use 资产 resolve 的 `voice` 链（`media-use/scripts/lib/registry.mjs`）             | 原上游：`heygen.tts`（HeyGen CLI `voice speech create`）→ `kokoro.local`（`hyperframes tts` CLI）；agent 经 `resolve.mjs` 生成 voiceover 资产 | ❌ 旁路 → 补丁见下          |
-
-**B 补丁（heygen-tts.mjs 改 provider 感知）**：设 `QWENTTS_URL` 时改走 `pickProvider()` 自动链（链首即 qwentts）——`voiceId` 解析与 `synthesizeOne` 均用选中 provider 而非硬编码 `"heygen"`；HeyGen 凭据守卫（`heygenAuthHeaders()`）仅在选中 provider 为 heygen 时强制，选中 qwentts 时跳过；`--list` 仍为 HeyGen 专用。未设 `QWENTTS_URL` 时行为与上游完全一致（脚本名不改，agent 使用习惯零破坏）。缺 `QWENTTS_REF_AUDIO`/`QWENTTS_REF_TEXT` 沿用 §3.3 fail-fast 语义。
-
-**C 补丁（registry voice 链首插 qwentts）**：`REGISTRY.voice` 链首加 `A("qwentts.local", { generate })`——新增 `media-use/scripts/lib/tts-qwentts-provider.mjs`（与 `tts-local-provider.mjs` 同型：spawn `qwen3_tts_clone.py`，产物形状对齐 `{localPath, ext:".wav", source:"generated", metadata:{provider:"qwentts.local", duration}}`）。语义：`QWENTTS_URL` 未设 → generate 直接返回 `null`（链与上游一致，日志无痕）；配置缺失（无 REF_AUDIO/REF_TEXT）→ 抛错 fail-fast；运行期失败 → 返回 `null` 落回 `heygen.tts` → `kokoro.local`（保持 registry「首非空者胜」契约）。
-
-**文档补丁三处**：`media-use/audio/references/tts.md` Preflight 段与「Self-contained HeyGen」节、`media-use/audio/references/tts-to-captions.md` 两条路径——各补一句「`$QWENTTS_URL` 已设时 QwenTTS 直接胜出（引擎链/单句 CLI/voice 资产 resolve 均然），无需 HeyGen/Kokoro 选择」。
-
-**验证增量**：`grep -c -i qwentts` 于 `tts.mjs` 之外新增命中（heygen-tts.mjs、registry.mjs、tts-qwentts-provider.mjs、两处文档）；镜像 tag 第三段 `v1.5 → v1.6`（skill 代码变更，产出内容实质变化，非等价搬迁）。
-
 ---
 
 ## 4. 补丁二（保留 build 兜底）：build 时预装 bundled chrome
@@ -655,7 +634,6 @@ python3 -m py_compile scripts/pptx_path.py scripts/chart_extractor.py \
 | 2026-07-27 | —                 | **QwenTTS 调用方式改为克隆脚本（v1.4）**：部署固定 `Qwen3-TTS-12Hz-1.7B-Base`（无预置音色），`synthesizeQwenTTS` 改为 spawn `qwen3_tts_clone.py` 做声音克隆（upload 模式）；环境变量换血（新增 `QWENTTS_REF_AUDIO`/`QWENTTS_REF_TEXT`/`QWENTTS_CLONE_SCRIPT`，废弃 `QWENTTS_MODE`/`QWENTTS_MODEL`/`QWENTTS_INSTRUCTIONS`）；文档同步 §3.1–§3.7 / §5.3 / §6，并已落地实际文件、静态验证全过。详见 §14                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | 2026-07-28 | —                 | **升级 HyperFrames skill 至 v0.7.77；按§2工作流重新同步 + 重打补丁（OpenSpec `resync-hyperframes-latest-patches`）**：拉取上游最新后先删后拷精确镜像覆盖（185 文件差异 + 大量新增：media-use luts/grading/recipes、hyperframes-animation 新 blueprints/rules 等）；**上游移除 `website-to-video` skill**（无定制标记、无构建引用，随覆盖移除）；重放 QwenTTS v1.4 全部补丁——tts.mjs 6 处逐字重放（锚点完好）、audio.mjs 2 处；**关键适配**：上游 SKILL.md 重构，audio engine 详情移至新增的 `references/audio.md`、provider 表移至 `references/setup-providers.md`，§3.5 的 3 处文档点按意图重映射为 4 处（SKILL.md description + voice 行、audio.md TTS exception、setup-providers.md voice 行）；tts.md §3.6 三处照常插入；静态验证全过（`node --check` ×2、qwentts 计数 31、文档点 grep 全中）；构建配置 §5 仅核对未动。后续已完成：镜像重建并将 hyperframes 升至 0.7.77（产出 tag `v0.1.9_v0.7.77_v1.4_v2.1`，§5 全部默认 tag 同步更正）；§6.2 容器侧验证通过（qwentts=31、克隆脚本+httpx、chrome 预装）；wrapper 与 Dockerfile.fix 改为先删后拷消除 skill 残留 |
 | 2026-07-31 | —                 | **补丁三：QwenASR 首选转写引擎（v1.5，OpenSpec `add-qwen3-asr-preferred-support`）**：新增共享客户端 `media-use/scripts/lib/qwenasr.mjs`；三入口接入（transcribe.mjs 引擎链 qwenasr→parakeet→whisper、tts.mjs#transcribeWav() 开头分支、embedded-captions/transcribe.cjs 内联 CJS 孪生客户端）；7 处文档补丁；服务端参考脚本 `Qwen3-ASR-Script/`（不进镜像）；compose/.env.example 透传 4 个 `QWENASR_*` 变量；镜像 tag 第三段 v1.4→v1.5（语义更新为“Qwen 语音补丁集：TTS 克隆 + ASR 首选”）并补丁层重建；容器内验收 18/18 通过（schema + 四种 fallback，含 whisper 真实回退）。详见 §15 |
-| 2026-08-20 | —                 | **TTS 入口全覆盖审计（§3.8，OpenSpec `qwentts-cover-all-tts-entries`，文档先行）**：确认 A/A′（共享引擎 + 薄适配器）已覆盖；发现两条旁路——B `heygen-tts.mjs` 硬编码 heygen provider、C registry `voice` 链（heygen.tts→kokoro.local）无 qwentts——设 `QWENTTS_URL` 时仍走 HeyGen/Kokoro。修复契约（B provider 感知 / C 链首插 `qwentts.local` / 文档三处 / tag 升 v1.6）已记入 §3.8，实施随 OpenSpec 变更落地。同日：Qwen3 脚本目录收编变更 `move-qwen3-scripts-into-skills-dir` 提案建立（§16） |
 | 2026-08-20 | —                 | **Qwen3 脚本目录收编进 skill 目录（§16，OpenSpec `move-qwen3-scripts-into-skills-dir`，文档先行更新）**：`Qwen3-TTS-Script/` / `Qwen3-ASR-Script/` 从仓库根 `git mv` 到 `hyperframes_github_skills/` 下与 skill 同级；三条不变式——上游同步镜像步骤排除两目录、`.dockerignore` 排除其进 builtin skills COPY（TTS 克隆脚本经负模式放行并单独显式 COPY，容器内路径不变）、镜像产出内容等价故 tag 不升；`Dockerfile.fix` COPY 源路径同步改写。实施（目录搬迁 + 构建链适配 + 引用改写 + 验证）随 OpenSpec 变更落地。详见 §16 |
 
 ---
