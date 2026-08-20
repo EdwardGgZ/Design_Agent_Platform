@@ -6,7 +6,7 @@
 >
 > - 服务名称：**Design Agent Backend**
 > - 版本：`0.1.0`（`app/main.py`；`/healthz` 返回的 `version` 以 `pyproject.toml` 为唯一数据源）
-> - 框架：FastAPI，默认端口 `8001`（`config.api_port`，实际绑定由 uvicorn 启动器决定）
+> - 框架：FastAPI，默认端口 `8001`（实际绑定由 uvicorn 启动器决定，compose entrypoint：单 worker）
 > - 交互式文档：`/docs`（Swagger UI）、`/redoc`、`/openapi.json`（FastAPI 自带；WS 接口不出现在 OpenAPI 中）
 > - 代码来源：`app/routers/sessions.py`、`app/routers/ws.py`、`app/routers/health.py`、`app/routers/saved_artifacts.py`、`app/schemas.py`、`app/config.py`、`app/models.py`、`app/security.py`、`app/deps.py`、`app/observability/metrics.py`、`app/plugins/*/router.py`
 
@@ -30,7 +30,7 @@
 
 ### 1.3 配额与准入（无独立限流中间件）
 
-> ⚠️ 与旧版不同：**IP 令牌桶限流已移除**（`rate_limit_capacity`/`rate_limit_refill` 仅为配置残留，代码不再消费；`trusted_proxy` 同样不再使用）。当前只有三类配额/容量约束：
+> ⚠️ 与旧版不同：**IP 令牌桶限流已移除**（相关配置字段 `rate_limit_capacity`/`rate_limit_refill`/`trusted_proxy` 已从 `config.py` 删除）。当前只有三类配额/容量约束：
 
 | 机制 | 规则 | 超限响应 |
 | --- | --- | --- |

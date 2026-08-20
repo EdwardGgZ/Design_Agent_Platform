@@ -38,8 +38,6 @@ class Settings(BaseSettings):
 
     # ── 数据库 ──
     db_url: str = "postgresql+asyncpg://localhost:5432/oh"
-    db_sync_url: str = "postgresql+psycopg://localhost:5432/oh"
-    db_migration_url: str = "postgresql+asyncpg://localhost:5432/oh"
 
     # ── 存储 ──
     video_dir: Path = Path("/var/openharness/videos")
@@ -58,7 +56,6 @@ class Settings(BaseSettings):
     # ── oh CLI ──
     openharness_bin: str = "/root/.local/bin/oh"
     skills_root: str = "/skills"
-    headless_shell_path: str = "/opt/chrome-headless-shell-linux64/chrome-headless-shell"
     # 注入 oh 子进程的 API Key（服务端固定注入，非用户控制）
     agent_api_key: SecretStr | None = None
     # 全局 OpenHarness settings.json，每次 spawn 重新读取（不缓存），确保密钥轮换即时生效
@@ -103,20 +100,10 @@ class Settings(BaseSettings):
     # 单个后端事件有效载荷最大字节数（超大的拒绝解析）
     backend_event_max_bytes: int = 1048576
 
-    # ── API ──
-    api_host: str = "0.0.0.0"
-    api_port: int = 8001
-    api_workers: int = 1
-
-    # ── 认证已移除 ──
+    # ── API / 认证已移除 ──
+    # 服务端口由 uvicorn 启动器控制（compose entrypoint：8001，单 worker）。
     # 不再需要 API Key 认证。用户身份由前端通过
     # X-User-Login-Name 头传递（GUIP SDK 或 URL ?User=xxx）。
-
-    # ── 限流 ──
-    rate_limit_capacity: int = 10
-    rate_limit_refill: float = 1.0
-    # 允许设置 X-Forwarded-For 的可信代理 IP 列表（逗号分隔）。空值 = 永不信任 XFF
-    trusted_proxy: str = ""
 
     # ── 租户配额 ──
     # 每租户最大并发活跃会话数，默认 1（一个用户同时只有一个活跃会话）
@@ -124,20 +111,15 @@ class Settings(BaseSettings):
     # 每租户每天最大创建会话数
     tenant_max_daily: int = 200
 
-    # ── 租户数据（MinIO 权威数据源 + 本地暂存）──
-    # S3 兼容端点 host:port（无协议前缀），未设置禁用租户暂存
+    # ── 会话存档 MinIO ──
+    # MinIO 是会话持久化的唯一权威源：容器释放时工作区快照上传，
+    # 下次激活时下载恢复（见 app/pool/agent.py / app/store/session.py）。
+    # S3 兼容端点 host:port（无协议前缀），未设置禁用会话存档
     minio_endpoint: str | None = None
     minio_access_key: SecretStr | None = None
     minio_secret_key: SecretStr | None = None
-    # 租户数据 Bucket（统一存储：会话 + 用户配置）
-    minio_bucket: str = "design-agent"
     # MinIO 客户端 TLS 开关（compose 内部为 HTTP）
     minio_secure: bool = False
-    # 节点本地可丢弃暂存根目录
-    tenants_root: Path = Path("/tenants")
-
-    # MinIO 公网端点（用于预签名下载），未设置时后端流式回传
-    s3_public_endpoint: str | None = None
 
     # ── 后端运行时 ──
     # 会话运行时模式：process（默认）/ container / warm_pool
@@ -156,7 +138,7 @@ class Settings(BaseSettings):
     warm_pool_control_port_base: int = 9000
     # Pool Agent WebSocket 起始端口（槽位 N → 9200 + N）
     warm_pool_ws_port_base: int = 9200
-    # 会话存档 MinIO Bucket（与 minio_bucket 统一为 design-agent）
+    # 会话存档 MinIO Bucket（会话持久化唯一权威源）
     session_minio_bucket: str = "design-agent"
     # 会话存档 MinIO 前缀（空 = 直接为 {login_name}/{session_id}/）
     session_minio_prefix: str = ""

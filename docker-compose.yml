@@ -68,8 +68,6 @@ services:
       - PYTHONUNBUFFERED=1
       # Database（账号密码统一在 .env 管理，默认 dap/123456）
       - DB_URL=postgresql+asyncpg://${POSTGRES_USER:-dap}:${POSTGRES_PASSWORD:-123456}@postgres:5432/${POSTGRES_DB:-dap}
-      - DB_SYNC_URL=postgresql+psycopg://${POSTGRES_USER:-dap}:${POSTGRES_PASSWORD:-123456}@postgres:5432/${POSTGRES_DB:-dap}
-      - DB_MIGRATION_URL=postgresql+asyncpg://${POSTGRES_USER:-dap}:${POSTGRES_PASSWORD:-123456}@postgres:5432/${POSTGRES_DB:-dap}
       # Paths
       - WORKSPACE_ROOT=/workspaces
       - SKILLS_ROOT=/skills
@@ -106,7 +104,6 @@ services:
       - MINIO_ENDPOINT=minio:9000
       - MINIO_ACCESS_KEY=${MINIO_ACCESS_KEY:-dap}
       - MINIO_SECRET_KEY=${MINIO_SECRET_KEY:-123456}
-      - MINIO_BUCKET=${MINIO_BUCKET:-design-agent}
       # 产物存储：容器内工作区/视频目录均为可丢弃运行态（会话持久化只走 MinIO），
       # 产物登记必须落到 S3 兼容存储（同一 MinIO），避免重启丢失。
       - STORAGE_KIND=s3

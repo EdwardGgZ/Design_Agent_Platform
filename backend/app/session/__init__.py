@@ -38,7 +38,6 @@ from app.pool.admission import (  # noqa: F401
     ContainerPool, CapacityFullError, PoolAdmissionError,
     LoginQuotaExceeded, QueueFullError, QueueTimeoutError,
 )
-from app.pool.agent import _save_to_minio as _pool_save_to_minio  # noqa: F401
 
 # ── 持久化（重导出自 app.store）───────────────────────────────────
 from app.store.session import SessionStore, SessionArchiveMeta  # noqa: F401

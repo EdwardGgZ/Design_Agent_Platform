@@ -34,18 +34,6 @@ TURN_DURATION = Histogram(
     buckets=(1, 5, 15, 30, 60, 120, 300, 600, 900),
 )
 
-TENANT_SYNC_FAILURES = Counter(
-    "oh_tenant_sync_failures_total",
-    "耗尽了重试次数的租户 stage-in/stage-out 镜像操作次数。",
-    labelnames=("direction",),  # "in" | "out"
-)
-
-WORKSPACE_SYNC_FAILURES = Counter(
-    "oh_workspace_sync_failures_total",
-    "耗尽了重试次数的工作空间归档 stage-in/stage-out 轮次。",
-    labelnames=("direction",),  # "in" | "out"
-)
-
 # ── 池调度指标（WS-D，spec session-pool-scheduling）───────────────────────
 
 POOL_BACKENDS_LIVE = Gauge(

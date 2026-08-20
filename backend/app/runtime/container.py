@@ -131,7 +131,6 @@ class OhBackendContainer:
             "Labels": {
                 "oh.sid": self._sid,
                 "oh.login_name": self._login_name,
-                "oh.node": settings.node_id or "local",
             },
             "HostConfig": host_config,
         }
@@ -278,19 +277,19 @@ class OhBackendContainer:
 async def reclaim_orphan_containers(
     active_sids: set[str],
 ) -> int:
-    """清理本节点无活跃会话的孤立容器（D6）。
+    """清理无活跃会话的孤立容器（D6）。
 
-    通过 oh.node 标签过滤，不影响其他节点的容器。
+    通过 oh.sid 标签过滤，仅匹配本平台创建的会话容器，
+    不会误伤 postgres/minio/backend 等其他容器。
     返回回收数量。
     """
     import aiodocker
 
-    node = settings.node_id or "local"
     docker = aiodocker.Docker(url=settings.docker_host or None)
     reclaimed = 0
     try:
         containers = await docker.containers.list(
-            all=True, filters={"label": [f"oh.node={node}"]},
+            all=True, filters={"label": ["oh.sid"]},
         )
         victims: list[tuple[object, str]] = []
         for container in containers:
