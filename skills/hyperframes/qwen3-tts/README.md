@@ -1,6 +1,6 @@
 <!-- 最后更新：2026-07-30 -->
 
-# Qwen3-TTS-Script
+# qwen3-tts — QwenTTS 声音克隆批量合成脚本
 
 基于 vllm-omni 部署的 Qwen3-TTS（Base 模型）**声音克隆批量合成**脚本集。
 核心能力：多次生成复用同一本地参考音频的提示特征，避免每次请求重复上传/重复计算。
@@ -28,8 +28,11 @@
 
 ## 快速开始（agent 推荐调用方式）
 
+本目录随 `/skills` 挂载进所有会话容器，容器内脚本路径为
+`/skills/hyperframes/qwen3-tts/qwen3_tts_clone.py`：
+
 ```bash
-cd /root/projects/OpenHarness_HyperFrames/Qwen3-TTS-Script
+cd /skills/hyperframes/qwen3-tts
 
 # 多句合成，参考音色只上传一次，后续自动复用
 python qwen3_tts_clone.py \

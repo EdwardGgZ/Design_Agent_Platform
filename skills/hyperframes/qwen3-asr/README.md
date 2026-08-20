@@ -1,12 +1,12 @@
-# Qwen3-ASR-Script — 远端 GPU 部署参考
+# qwen3-asr — QwenASR 远端 GPU 部署参考
 
 <!-- Updated: 2026-07-31 -->
 
 本目录是 **QwenASR 封装服务的部署参考**（deployment reference），供拥有 GPU 服务器的部署方使用。
 
-- **不进主镜像、不是本项目运行时组件**：OpenHarness_HyperFrames 容器侧只依赖 HTTP 契约（`QWENASR_URL` 等 4 个环境变量，见根目录 `.env.example`），不依赖本目录任何文件。
+- **不进镜像、不是本项目运行时组件**：本平台容器侧只依赖 HTTP 契约（`QWENASR_URL` 等 4 个环境变量，见仓库根 `.env.example`），不依赖本目录任何文件。
 - 部署方也可以用**任何满足下述 API contract 的自研实现**替代本脚本。
-- 与 `Qwen3-TTS-Script/`（TTS 参考音频克隆）为姊妹目录，共同支撑 QwenTTS 合成 → QwenASR 词级时间戳 → caption 的自托管闭环。
+- 与 `qwen3-tts/`（TTS 参考音频克隆）为姊妹目录，共同支撑 QwenTTS 合成 → QwenASR 词级时间戳 → caption 的自托管闭环。
 
 ## 架构
 

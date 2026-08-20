@@ -1,8 +1,8 @@
 // qwenasr.mjs — shared HTTP client for the remote QwenASR wrapper service
 // (FastAPI wrapper + Qwen3ASRModel.LLM vLLM offline backend + ForcedAligner —
 // NOT an OpenAI-compatible `vllm serve`). One POST returns text + word-level
-// timestamps on a global timeline. See Qwen3-ASR-Script/README.md for the
-// server-side deployment reference and docs/hyperframes-skill-openharness-patches.md
+// timestamps on a global timeline. See qwen3-asr/README.md for the
+// server-side deployment reference and skills/docs/hyperframes-skill-openharness-patches.md
 // ("补丁三：QwenASR") for the patch record.
 //
 // Configuration is env-only (no hardcoded endpoints/models):

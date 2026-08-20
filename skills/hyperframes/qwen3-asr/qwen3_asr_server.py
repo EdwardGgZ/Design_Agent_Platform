@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 qwen3_asr_server.py — 远端 GPU 部署参考脚本（deployment reference, NOT a runtime
-component of OpenHarness_HyperFrames）。
+component of Design_Agent_Platform）。
 
 架构：FastAPI wrapper + Qwen3ASRModel.LLM（vLLM 作进程内 offline 推理引擎）
       + Qwen3-ForcedAligner（NAR 强制对齐，产出词级时间戳）。

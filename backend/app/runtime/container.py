@@ -21,7 +21,7 @@ log = logging.getLogger(__name__)
 
 # 从网关传递给会话容器的环境变量前缀（provider keys + Chrome/hyperframes 配置）
 _ENV_PASSTHROUGH_PREFIXES = (
-    "ANTHROPIC_", "OPENAI_", "QWENTTS_",
+    "ANTHROPIC_", "OPENAI_", "QWENTTS_", "QWENASR_",
     "HYPERFRAMES_", "PRODUCER_", "CHROME_",
     "OPENHARNESS_PERMISSION_MODE",
 )

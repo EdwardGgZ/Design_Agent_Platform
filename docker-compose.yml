@@ -86,6 +86,7 @@ services:
       - 'MODELS=${MODELS:-[]}'
       # 会话运行时 / 预暖池（warm_pool 模式启动时预热 WARM_POOL_SIZE 个容器）
       - SESSION_RUNTIME=${SESSION_RUNTIME:-warm_pool}
+      - SESSION_IMAGE=${SESSION_IMAGE:-design-agent-backend:latest}
       - WARM_POOL_SIZE=${WARM_POOL_SIZE:-3}
       - WARM_POOL_NETWORK=${WARM_POOL_NETWORK:-design-agent-platform_default}
       # 单轮对话超时：设计技能完整轮次（模板探索+生成+截图验证）常超
