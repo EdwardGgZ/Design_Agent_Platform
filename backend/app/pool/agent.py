@@ -59,6 +59,7 @@ WS_PORT = int(os.getenv("WS_PORT", "9200"))
 # ── 全局状态 ────────────────────────────────────────────────────────────
 
 _pod_state: dict = {
+    # 池控制面协议字段（admission 透传的 login_name；注入 oh 时映射为 OH_TENANT_ID）
     "tenant_id": "",
     "session_id": "",
     "session_type": "",
@@ -92,22 +93,39 @@ def _get_minio() -> Minio:
     )
 
 
-def _session_key(tenant_id: str, session_id: str, filename: str) -> str:
-    """构建 MinIO 对象 Key。"""
-    base = f"{tenant_id}/{session_id}/{filename}"
+def _workspace_module(session_type: str) -> str:
+    """按会话类型解析技能模块目录名（SkillConfig.workspace_base_name）。
+
+    模块隔离：工作区目录与 MinIO 存档 key 均按模块分层，
+    不同技能模块（页面设计/流程图/视频）互不混放。
+    """
+    try:
+        from app.plugins.registry import get_skill_config
+
+        return get_skill_config(session_type).workspace_base_name
+    except Exception:
+        return "workspace"
+
+
+def _session_key(
+    tenant_id: str, session_id: str, filename: str, module: str = "workspace",
+) -> str:
+    """构建 MinIO 对象 Key（按技能模块分层）。"""
+    base = f"{tenant_id}/{module}/{session_id}/{filename}"
     return f"{MINIO_PREFIX}/{base}" if MINIO_PREFIX else base
 
 
-def _session_state_dir(session_id: str) -> Path:
+def _session_state_dir(session_id: str, module: str = "workspace") -> Path:
     """容器内 oh 会话快照目录（与 openharness 的 get_project_session_dir 一致）。
 
     快照文件 session-{sid}.json / latest.json 按 cwd 路径哈希组织，目录名
     为 {cwd.name}-{sha1(cwd)[:12]}。必须复用 oh 自身的函数计算，保证
     --resume 恢复时能命中同一目录（后端 derive_session_id 同源）。
+    模块隔离：cwd 为 WORKSPACE_ROOT/{module}/{session_id}。
     """
     from openharness.services.session_storage import get_project_session_dir
 
-    return get_project_session_dir(WORKSPACE_ROOT / session_id)
+    return get_project_session_dir(WORKSPACE_ROOT / module / session_id)
 
 
 # ── 技能按需分发 ───────────────────────────────────────────────────────
@@ -210,7 +228,7 @@ async def _start_oh(
     global _oh_proc, _stdout_task, _stopping
     # 新生命周期开始：复位主动停用标志，使意外退出时能广播诊断/EOF
     _stopping = False
-    cwd = str(WORKSPACE_ROOT / session_id)
+    cwd = str(WORKSPACE_ROOT / _workspace_module(session_type) / session_id)
     env = os.environ.copy()
     env["OH_SESSION_ID"] = session_id
     env["OH_TENANT_ID"] = tenant_id
@@ -313,9 +331,10 @@ async def _stop_oh() -> None:
     _buffered_stdout = []
 
 
-async def _reset_oh_cwd(session_id: str) -> None:
+async def _reset_oh_cwd(session_id: str, session_type: str = "") -> None:
     """清理工作空间目录，恢复容器到干净状态。"""
-    cwd = WORKSPACE_ROOT / session_id
+    module = _workspace_module(session_type) if session_type else "workspace"
+    cwd = WORKSPACE_ROOT / module / session_id
     if cwd.exists():
         await asyncio.to_thread(shutil.rmtree, cwd, ignore_errors=True)
     cwd.mkdir(parents=True, exist_ok=True)
@@ -456,9 +475,10 @@ async def _save_to_minio(session_id: str, tenant_id: str, session_type: str) -> 
     from app.plugins.registry import get_skill_archiver
 
     client = _get_minio()
-    base = f"{tenant_id}/{session_id}"
+    module = _workspace_module(session_type)
+    base = f"{tenant_id}/{module}/{session_id}"
     prefix = f"{MINIO_PREFIX}/{base}" if MINIO_PREFIX else base
-    workspace_dir = WORKSPACE_ROOT / session_id
+    workspace_dir = WORKSPACE_ROOT / module / session_id
 
     try:
         archiver_cls = get_skill_archiver(session_type)
@@ -496,7 +516,7 @@ async def _save_to_minio(session_id: str, tenant_id: str, session_type: str) -> 
     # 依赖。上传成功后删除容器内快照，保持容器干净（容器重建即干净的
     # 既有原则）。
     try:
-        sdir = _session_state_dir(session_id)
+        sdir = _session_state_dir(session_id, module)
         if not sdir.exists() or not any(sdir.iterdir()):
             logger.info("会话 %s 无 oh 快照可存档", session_id)
         else:
@@ -524,9 +544,12 @@ async def _restore_from_minio(
     client = _get_minio()
     archiver_cls = get_skill_archiver(session_type)
     archive_name = archiver_cls.ARCHIVE_NAME
+    module = _workspace_module(session_type)
 
     try:
-        resp = client.get_object(MINIO_BUCKET, _session_key(tenant_id, session_id, archive_name))
+        resp = client.get_object(
+            MINIO_BUCKET, _session_key(tenant_id, session_id, archive_name, module),
+        )
         data: bytes = resp.read()
         resp.close()
         resp.release_conn()
@@ -537,11 +560,11 @@ async def _restore_from_minio(
     except S3Error:
         pass
 
-    # 未知类型：回退旧格式 workspace.tar.gz
+    # 未知类型：回退旧格式 workspace.tar.gz（带模块层，兼容旧 key）
     if session_type not in ("design-taste-frontend", "drawio-skill", "hyperframes"):
         try:
             resp = client.get_object(
-                MINIO_BUCKET, _session_key(tenant_id, session_id, "workspace.tar.gz"),
+                MINIO_BUCKET, _session_key(tenant_id, session_id, "workspace.tar.gz", module),
             )
             data = resp.read()
             resp.close()
@@ -557,7 +580,9 @@ async def _restore_from_minio(
     return False
 
 
-async def _restore_session_snapshot(session_id: str, tenant_id: str) -> bool:
+async def _restore_session_snapshot(
+    session_id: str, tenant_id: str, module: str = "workspace",
+) -> bool:
     """从 MinIO 恢复 oh 会话快照（--resume 依赖，方案 A）。
 
     必须独立于产物恢复：_restore_from_minio 在产物存档存在时提前
@@ -568,7 +593,7 @@ async def _restore_session_snapshot(session_id: str, tenant_id: str) -> bool:
         client = _get_minio()
         resp = client.get_object(
             MINIO_BUCKET,
-            _session_key(tenant_id, session_id, "session-state.tar.gz"),
+            _session_key(tenant_id, session_id, "session-state.tar.gz", module),
         )
         data = resp.read()
         resp.close()
@@ -576,7 +601,7 @@ async def _restore_session_snapshot(session_id: str, tenant_id: str) -> bool:
         if not data:
             logger.info("会话 %s 无快照存档可恢复", session_id)
             return False
-        sdir = _session_state_dir(session_id)
+        sdir = _session_state_dir(session_id, module)
         sdir.mkdir(parents=True, exist_ok=True)
         with tarfile.open(fileobj=BytesIO(data), mode="r:gz") as tar:
             tar.extractall(path=str(sdir.parent))  # nosec B202
@@ -649,7 +674,8 @@ def _build_control_app() -> FastAPI:
             # 技能按需分发（F1）：启动前确保容器技能目录含目标技能及其依赖
             # （hyperframes → pptx-to-html），否则 oh 无法加载技能执行任务。
             _sync_skills(session_type)
-            workspace_dir = WORKSPACE_ROOT / session_id
+            module = _workspace_module(session_type)
+            workspace_dir = WORKSPACE_ROOT / module / session_id
             workspace_dir.mkdir(parents=True, exist_ok=True)
             restored = False
             try:
@@ -665,7 +691,7 @@ def _build_control_app() -> FastAPI:
             # 会话快照独立恢复（与产物恢复并列，避免被其提前 return 短路）：
             # --resume 需要容器内有对话快照，否则 oh 报 "Session not found"
             # 直接退出（无 ready 事件 → 恢复失败）。
-            snapshot_restored = await _restore_session_snapshot(session_id, tenant_id)
+            snapshot_restored = await _restore_session_snapshot(session_id, tenant_id, module)
 
             # 第二步：启动 oh 子进程（resume 以快照恢复为准：--resume
             # 需要容器内有对话快照，仅有产物存档不足以恢复上下文）
@@ -709,7 +735,7 @@ def _build_control_app() -> FastAPI:
                 logger.error("存档保存失败：%s", exc)
 
             await _stop_oh()
-            await _reset_oh_cwd(session_id)
+            await _reset_oh_cwd(session_id, session_type)
 
             # 关闭所有 WS 连接
             for ws in list(_ws_clients):
@@ -737,7 +763,7 @@ def _build_control_app() -> FastAPI:
                     logger.error("强制重置：存档保存失败：%s", exc)
 
             await _stop_oh()
-            await _reset_oh_cwd(session_id)
+            await _reset_oh_cwd(session_id, _pod_state.get("session_type", ""))
 
             for ws in list(_ws_clients):
                 try:
@@ -767,7 +793,9 @@ def _build_control_app() -> FastAPI:
         if body.get("session_id") != _pod_state["session_id"]:
             return JSONResponse({"detail": "session mismatch"}, status_code=400)
 
-        workspace_dir = WORKSPACE_ROOT / _pod_state["session_id"]
+        workspace_dir = WORKSPACE_ROOT / _workspace_module(
+            _pod_state.get("session_type")
+        ) / _pod_state["session_id"]
         from app.core.artifacts import artifact_exts, locate_output_file, probe_mp4
 
         try:

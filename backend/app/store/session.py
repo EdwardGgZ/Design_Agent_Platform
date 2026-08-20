@@ -6,15 +6,17 @@
   - 列出/删除用户（login_name）下的会话存档
   - 所有 MinIO SDK 调用通过 asyncio.to_thread 在线程池执行
 
-存档布局
+存档布局（模块隔离：module = SkillConfig.workspace_base_name）
 
-  {login_name}/{sid}/
+  {login_name}/{module}/{sid}/
     metadata.json         ← 元数据（login_name, sid, session_type, archived_at）
     turns.json            ← 对话轮次 JSON 数组
     project.tar.gz        ← design-taste-frontend（全工程）
     diagrams.tar.gz       ← drawio-skill（流程图 + 导出图）
     videos.zip            ← hyperframes（videos 目录）
     workspace.tar.gz      ← 旧格式兼容（未知类型回退读取）
+
+读取时兼容旧格式 ``{login_name}/{sid}/``（无模块层）。
 """
 
 from __future__ import annotations
@@ -36,6 +38,19 @@ from app.plugins.registry import get_skill_archiver
 logger = logging.getLogger(__name__)
 
 SessionArchiveMeta = dict  # 可 JSON 序列化的字典
+
+
+def _module_for(session_type: str) -> str:
+    """按会话类型解析技能模块目录名（SkillConfig.workspace_base_name）。
+
+    未知类型回退 "workspace"，保证旧存档/未知技能仍可定位。
+    """
+    try:
+        from app.plugins.registry import get_skill_config
+
+        return get_skill_config(session_type).workspace_base_name
+    except Exception:
+        return "workspace"
 
 
 class SessionStore:
@@ -75,8 +90,8 @@ class SessionStore:
 
     # ── Key 构建 ──────────────────────────────────────────────────────
 
-    def _key(self, login_name: str, sid: str, *parts: str) -> str:
-        base = f"{login_name}/{sid}"
+    def _key(self, login_name: str, module: str, sid: str, *parts: str) -> str:
+        base = f"{login_name}/{module}/{sid}"
         if self._prefix:
             base = f"{self._prefix}/{base}"
         if parts:
@@ -97,7 +112,8 @@ class SessionStore:
     def _save_session_sync(
         self, *, login_name: str, sid: str, session_type: str, turns: list[dict],
     ) -> str:
-        base = f"{login_name}/{sid}"
+        module = _module_for(session_type)
+        base = f"{login_name}/{module}/{sid}"
         if self._prefix:
             base = f"{self._prefix}/{base}"
         prefix = base
@@ -145,6 +161,7 @@ class SessionStore:
         *,
         login_name: str,
         sid: str,
+        session_type: Optional[str] = None,
         restore_workspace: bool = False,
         restore_dir: Optional[Path] = None,
     ) -> tuple[Optional[SessionArchiveMeta], Optional[list[dict]], bool]:
@@ -155,13 +172,16 @@ class SessionStore:
 
         默认仅读取元数据与轮次（预览语义，无写盘副作用）；
         ``restore_workspace=True`` 时才把产物归档解压到
-        ``restore_dir``（缺省为 workspace_root/{sid}，注意应传会话
-        的真实工作区目录 —— 路由 uuid 对应 workspace_root/{uuid}，
+        ``restore_dir``（缺省为 workspace_root/{module}/{sid}，注意应传
+        会话的真实工作区目录 —— 路由 uuid 对应 workspace_root/{module}/{uuid}，
         而存档 key 用 derive session_id，两者不同）。
+
+        ``session_type`` 用于按模块分层定位存档 key；给定后优先尝试
+        ``{login}/{module}/{sid}/``，未命中回退旧格式 ``{login}/{sid}/``。
         """
         return await asyncio.to_thread(
             self._load_session_sync,
-            login_name=login_name, sid=sid,
+            login_name=login_name, sid=sid, session_type=session_type,
             restore_workspace=restore_workspace, restore_dir=restore_dir,
         )
 
@@ -170,29 +190,36 @@ class SessionStore:
         *,
         login_name: str,
         sid: str,
+        session_type: Optional[str] = None,
         restore_workspace: bool = False,
         restore_dir: Optional[Path] = None,
     ) -> tuple[Optional[SessionArchiveMeta], Optional[list[dict]], bool]:
-        base = f"{login_name}/{sid}"
-        if self._prefix:
-            base = f"{self._prefix}/{base}"
-        prefix = base
+        def _prefixed(base: str) -> str:
+            return f"{self._prefix}/{base}" if self._prefix else base
 
-        # 1. 元数据（不存在则直接返回无存档）
+        # 1. 元数据：优先带模块层的 key，回退旧格式（无模块层）
+        candidates = [f"{login_name}/{_module_for(session_type)}/{sid}"] if session_type else []
+        candidates.append(f"{login_name}/{sid}")
+        prefix: Optional[str] = None
         meta: Optional[SessionArchiveMeta] = None
-        try:
-            resp = self._client.get_object(self._bucket, f"{prefix}/metadata.json")
-            meta = json.loads(resp.read().decode("utf-8"))
-            resp.close()
-            resp.release_conn()
-        except S3Error:
+        for cand in candidates:
+            try:
+                resp = self._client.get_object(self._bucket, f"{_prefixed(cand)}/metadata.json")
+                meta = json.loads(resp.read().decode("utf-8"))
+                resp.close()
+                resp.release_conn()
+                prefix = cand
+                break
+            except S3Error:
+                continue
+        if prefix is None:
             logger.debug("会话 %s 无 metadata.json", sid)
             return None, None, False
 
         # 2. 对话轮次
         turns: Optional[list[dict]] = None
         try:
-            resp = self._client.get_object(self._bucket, f"{prefix}/turns.json")
+            resp = self._client.get_object(self._bucket, f"{_prefixed(prefix)}/turns.json")
             turns = json.loads(resp.read().decode("utf-8"))
             resp.close()
             resp.release_conn()
@@ -203,10 +230,11 @@ class SessionStore:
         # 3. 按类型恢复工作产物（显式开启才写盘）
         workspace_restored = False
         if restore_workspace:
-            session_type = meta.get("session_type", "unknown") if meta else "unknown"
+            st = meta.get("session_type", "unknown") if meta else "unknown"
+            module = _module_for(st)
             workspace_restored = self._restore_artifacts(
-                login_name=login_name, sid=sid, session_type=session_type,
-                workspace_dir=restore_dir or (self._workspace_root / sid),
+                login_name=login_name, sid=sid, session_type=st, module=module,
+                workspace_dir=restore_dir or (self._workspace_root / module / sid),
             )
 
         return meta, turns, workspace_restored
@@ -217,7 +245,37 @@ class SessionStore:
         """列出租户下所有已存档会话。"""
         return await asyncio.to_thread(self._list_sessions_sync, login_name)
 
+    def _metadata_exists(self, prefix: str) -> bool:
+        """探测 {prefix}metadata.json 是否存在。"""
+        try:
+            resp = self._client.get_object(self._bucket, f"{prefix}metadata.json")
+            resp.close()
+            resp.release_conn()
+            return True
+        except S3Error:
+            return False
+
+    def _append_meta(self, prefix: str, results: list[SessionArchiveMeta], seen: set[str]) -> None:
+        """读取 {prefix}metadata.json 并追加（按 meta.sid 去重）。"""
+        try:
+            resp = self._client.get_object(self._bucket, f"{prefix}metadata.json")
+            meta = json.loads(resp.read().decode("utf-8"))
+            resp.close()
+            resp.release_conn()
+        except S3Error:
+            return
+        sid = meta.get("sid") or prefix.rstrip("/").rsplit("/", 1)[-1]
+        if sid in seen:
+            return
+        seen.add(sid)
+        results.append(meta)
+
     def _list_sessions_sync(self, login_name: str) -> list[SessionArchiveMeta]:
+        """列出租户下所有已存档会话（兼容新旧两种布局）。
+
+        新格式：{login}/{module}/{sid}/metadata.json（两层）
+        旧格式：{login}/{sid}/metadata.json（一层）
+        """
         prefix_str = f"{login_name}/"
         if self._prefix:
             prefix_str = f"{self._prefix}/{prefix_str}"
@@ -227,32 +285,46 @@ class SessionStore:
         try:
             for obj in self._client.list_objects(self._bucket, prefix=prefix, recursive=False):
                 parts = obj.object_name.removeprefix(prefix).split("/")
-                if len(parts) >= 2:
-                    sid = parts[0]
-                    if sid and sid not in seen:
-                        seen.add(sid)
-                        try:
-                            resp = self._client.get_object(self._bucket, f"{prefix}{sid}/metadata.json")
-                            meta = json.loads(resp.read().decode("utf-8"))
-                            resp.close()
-                            resp.release_conn()
-                            results.append(meta)
-                        except S3Error:
-                            continue
+                if not parts or not parts[0]:
+                    continue
+                first = parts[0]
+                sub = f"{prefix}{first}/"
+                # 旧格式：first 即 sid（该层直接有 metadata.json）
+                if self._metadata_exists(sub):
+                    self._append_meta(sub, results, seen)
+                    continue
+                # 新格式：first 为 module，再下一层才是 sid
+                try:
+                    for obj2 in self._client.list_objects(self._bucket, prefix=sub, recursive=False):
+                        parts2 = obj2.object_name.removeprefix(sub).split("/")
+                        if parts2 and parts2[0]:
+                            self._append_meta(f"{sub}{parts2[0]}/", results, seen)
+                except S3Error:
+                    continue
         except S3Error as exc:
             logger.warning("列出会话失败（%s）: %s", login_name, exc)
         results.sort(key=lambda m: m.get("archived_at", ""), reverse=True)
         return results
 
-    async def delete_session(self, login_name: str, sid: str) -> None:
-        """删除会话的所有 MinIO 对象。"""
-        await asyncio.to_thread(self._delete_session_sync, login_name, sid)
+    async def delete_session(
+        self, login_name: str, sid: str, session_type: Optional[str] = None,
+    ) -> None:
+        """删除会话的所有 MinIO 对象（同时清理新格式与旧格式前缀）。"""
+        await asyncio.to_thread(self._delete_session_sync, login_name, sid, session_type)
 
-    def _delete_session_sync(self, login_name: str, sid: str) -> None:
-        prefix_str = f"{login_name}/{sid}/"
-        if self._prefix:
-            prefix_str = f"{self._prefix}/{prefix_str}"
-        prefix = prefix_str
+    def _delete_session_sync(
+        self, login_name: str, sid: str, session_type: Optional[str] = None,
+    ) -> None:
+        prefixes: list[str] = []
+        if session_type:
+            prefixes.append(f"{login_name}/{_module_for(session_type)}/{sid}/")
+        prefixes.append(f"{login_name}/{sid}/")  # 旧格式
+        for prefix_str in prefixes:
+            if self._prefix:
+                prefix_str = f"{self._prefix}/{prefix_str}"
+            self._delete_objects(prefix_str, sid)
+
+    def _delete_objects(self, prefix: str, sid: str) -> None:
         try:
             objects = list(self._client.list_objects(self._bucket, prefix=prefix, recursive=True))
             if objects:
@@ -281,7 +353,7 @@ class SessionStore:
         self, *, login_name: str, sid: str, session_type: str, prefix: str,
     ) -> None:
         """委托技能归档器保存工作产物。"""
-        workspace_dir = self._workspace_root / sid
+        workspace_dir = self._workspace_root / _module_for(session_type) / sid
         if not workspace_dir.exists() or not any(workspace_dir.iterdir()):
             logger.info("会话 %s 工作空间为空，跳过产物存档", sid)
             return
@@ -304,55 +376,69 @@ class SessionStore:
 
     def _restore_artifacts(
         self, *, login_name: str, sid: str, session_type: str,
-        workspace_dir: Optional[Path] = None,
+        module: Optional[str] = None, workspace_dir: Optional[Path] = None,
     ) -> bool:
         """委托技能归档器恢复工作产物。返回 True 表示已恢复。"""
-        workspace_dir = workspace_dir or (self._workspace_root / sid)
+        module = module or _module_for(session_type)
+        workspace_dir = workspace_dir or (self._workspace_root / module / sid)
         archiver_cls = get_skill_archiver(session_type)
         archive_name = archiver_cls.ARCHIVE_NAME
 
-        if self._try_restore(login_name, sid, archive_name, workspace_dir, archiver_cls):
+        if self._try_restore(login_name, sid, archive_name, workspace_dir, archiver_cls, module):
             return True
 
         # 未知类型：回退旧格式兼容
         if session_type not in ("design-taste-frontend", "drawio-skill", "hyperframes"):
-            return self._try_restore_legacy(login_name, sid, workspace_dir)
+            return self._try_restore_legacy(login_name, sid, workspace_dir, module)
         return False
 
     def _try_restore(
         self, login_name: str, sid: str, archive_name: str,
-        workspace_dir: Path, archiver_cls: type,
+        workspace_dir: Path, archiver_cls: type, module: str = "workspace",
     ) -> bool:
-        """尝试从 MinIO 下载并解压指定归档。"""
-        try:
-            key = f"{self._prefix}/{login_name}/{sid}/{archive_name}" if self._prefix else f"{login_name}/{sid}/{archive_name}"
-            resp = self._client.get_object(self._bucket, key)
-            data = resp.read()
-            resp.close()
-            resp.release_conn()
-            if data:
-                archiver_cls.extract_archive(data, workspace_dir)
-                logger.info("已恢复 %s 存档: %s", archive_name, sid)
-                return True
-        except S3Error:
-            pass
+        """尝试从 MinIO 下载并解压指定归档（带模块层，回退旧格式）。"""
+        candidates = [
+            f"{login_name}/{module}/{sid}/{archive_name}",
+            f"{login_name}/{sid}/{archive_name}",  # 旧格式
+        ]
+        for cand in candidates:
+            key = f"{self._prefix}/{cand}" if self._prefix else cand
+            try:
+                resp = self._client.get_object(self._bucket, key)
+                data = resp.read()
+                resp.close()
+                resp.release_conn()
+                if data:
+                    archiver_cls.extract_archive(data, workspace_dir)
+                    logger.info("已恢复 %s 存档: %s", archive_name, sid)
+                    return True
+            except S3Error:
+                continue
         return False
 
-    def _try_restore_legacy(self, login_name: str, sid: str, workspace_dir: Path) -> bool:
-        """兼容旧格式: 尝试恢复 workspace.tar.gz。"""
-        try:
-            key = f"{self._prefix}/{login_name}/{sid}/workspace.tar.gz" if self._prefix else f"{login_name}/{sid}/workspace.tar.gz"
-            resp = self._client.get_object(self._bucket, key)
-            data = resp.read()
-            resp.close()
-            resp.release_conn()
-            if data:
-                from app.plugins.frontend import FrontendArchiver
-                FrontendArchiver.extract_archive(data, workspace_dir)
-                logger.info("已恢复旧格式存档: %s", sid)
-                return True
-        except S3Error:
-            pass
-        except Exception as exc:
-            logger.warning("恢复旧格式存档失败（%s）: %s", sid, exc)
+    def _try_restore_legacy(
+        self, login_name: str, sid: str, workspace_dir: Path, module: str = "workspace",
+    ) -> bool:
+        """兼容旧格式: 尝试恢复 workspace.tar.gz（带模块层，回退旧格式）。"""
+        candidates = [
+            f"{login_name}/{module}/{sid}/workspace.tar.gz",
+            f"{login_name}/{sid}/workspace.tar.gz",  # 旧格式
+        ]
+        for cand in candidates:
+            key = f"{self._prefix}/{cand}" if self._prefix else cand
+            try:
+                resp = self._client.get_object(self._bucket, key)
+                data = resp.read()
+                resp.close()
+                resp.release_conn()
+                if data:
+                    from app.plugins.frontend import FrontendArchiver
+
+                    FrontendArchiver.extract_archive(data, workspace_dir)
+                    logger.info("已恢复旧格式存档: %s", sid)
+                    return True
+            except S3Error:
+                continue
+            except Exception as exc:
+                logger.warning("恢复旧格式存档失败（%s）: %s", sid, exc)
         return False

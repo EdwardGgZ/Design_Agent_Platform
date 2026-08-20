@@ -102,6 +102,8 @@ def _register_builtins() -> None:
                 DESIGN_TASTE_SYSTEM_PROMPT,
             ],
             workspace_base_name="design-workspace",
+            # 页面设计保留最近 10 轮产物
+            retain_artifact_turns=10,
         ),
         info=SkillInfo(
             type_name="design-taste-frontend",
@@ -126,6 +128,8 @@ def _register_builtins() -> None:
                 DRAWIO_SYSTEM_PROMPT,
             ],
             workspace_base_name="drawio-workspace",
+            # 流程图设计保留最近 10 轮产物
+            retain_artifact_turns=10,
         ),
         info=SkillInfo(
             type_name="drawio-skill",
@@ -152,6 +156,8 @@ def _register_builtins() -> None:
                 HYPERFRAMES_SYSTEM_PROMPT,
             ],
             workspace_base_name="video-workspace",
+            # 视频渲染产物体积大，仅保留当前轮 + 上一轮
+            retain_artifact_turns=2,
             depends_on=["pptx-to-html"],
         ),
         info=SkillInfo(

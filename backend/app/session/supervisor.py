@@ -326,7 +326,8 @@ class SessionSupervisor:
             else:
                 merged_extra_args += ["--append-system-prompt", _TOOL_CALL_GUARD]
         sid = uuid.uuid4()
-        cwd = Path(settings.workspace_root) / str(sid)
+        # 工作区按技能模块分层（模块隔离）：{workspace_root}/{module}/{uuid}
+        cwd = Path(settings.workspace_root) / skill_cfg.workspace_base_name / str(sid)
         # 在获取槽位之前（规范 D8）推导原生快照 id，使其在 spawn 时
         # 对后端环境变量（OH_SESSION_ID）可用 ——
         # 桩代码模拟 OpenHarness 的对话后快照写入，需要此值。
@@ -452,7 +453,15 @@ class SessionSupervisor:
     ) -> None:
         from pathlib import Path
 
-        cwd = Path(conv.workspace_path) if conv.workspace_path else Path(settings.workspace_root) / str(conv.id)
+        if conv.workspace_path:
+            cwd = Path(conv.workspace_path)
+        else:
+            # 历史会话无 workspace_path 时按模块分层重建
+            try:
+                module = get_skill_config(conv.session_type).workspace_base_name
+            except Exception:
+                module = "workspace"
+            cwd = Path(settings.workspace_root) / module / str(conv.id)
         cwd.mkdir(parents=True, exist_ok=True)
         session_id = conv.session_id or derive_session_id(cwd)
         # 与 create_session 相同的「后端启动前 stage-in」保证（WS-B）。
@@ -1530,6 +1539,8 @@ class SessionSupervisor:
                 # FAILED 也登记产物：崩溃可能发生在文件已写入之后（H6），
                 # 此时产物仍应保存并推送预览。
                 has_artifact = await self._register_artifacts(live, turn, db)
+                # 按技能保留策略裁剪超额的旧轮次产物（页面设计 10 轮、视频 2 轮等）
+                await self._prune_artifact_turns(live, db)
             await db.commit()
         except Exception as exc:
             log.warning("turn finalize failed (sid=%s): %s", live.sid, exc)
@@ -1576,7 +1587,13 @@ class SessionSupervisor:
                 except Exception:
                     meta = None
             storage = storage_for_kind(settings.storage_kind)
-            key = f"{live.sid}/{turn.turn_index}/{art_name}"
+            # 产物 key 按技能模块分层（模块隔离）：
+            # {module}/{sid}/{turn_index}/{art_name}
+            try:
+                module = get_skill_config(live.session_type).workspace_base_name
+            except Exception:
+                module = "workspace"
+            key = f"{module}/{live.sid}/{turn.turn_index}/{art_name}"
             try:
                 storage.save(key, src)
             except Exception as exc:
@@ -1602,6 +1619,47 @@ class SessionSupervisor:
         )
         db.add(art)
         return True
+
+    async def _prune_artifact_turns(self, live: LiveSession, db: AsyncSession) -> None:
+        """按技能保留策略裁剪超额的旧轮次产物（TurnArtifact 行 + 存储对象）。
+
+        ``SkillConfig.retain_artifact_turns`` 定义保留最近 N 轮产物；更早轮次的
+        产物会被删除，使 MinIO 中的产物与前端轮次切换条保持一致。
+        页面设计/流程图保留 10 轮，视频渲染仅保留当前轮 + 上一轮（体积大）。
+        与 ``_register_artifacts`` 同事务（commit 前调用，autoflush 可见本轮行）。
+        """
+        try:
+            retain = get_skill_config(live.session_type).retain_artifact_turns
+        except Exception:
+            retain = 10
+        if retain <= 0:
+            return
+        try:
+            rows = (
+                await db.execute(
+                    select(TurnArtifact).where(TurnArtifact.conversation_id == live.sid)
+                )
+            ).scalars().all()
+        except Exception:
+            return
+        if not rows:
+            return
+        latest = max(r.turn_index for r in rows)
+        cutoff = latest - retain + 1
+        stale = [r for r in rows if r.turn_index < cutoff]
+        if not stale:
+            return
+        storage = storage_for_kind(settings.storage_kind)
+        for art in stale:
+            try:
+                storage.delete(art.storage_key)
+            except Exception:
+                pass
+            await db.delete(art)
+        log.info(
+            "会话 %s 按保留策略裁剪 %d 个旧轮次产物（retain=%d）",
+            live.sid, len(stale), retain,
+        )
 
     async def _pull_artifact_from_pod(
         self, slot: Any, live: LiveSession, stdout_blob: str

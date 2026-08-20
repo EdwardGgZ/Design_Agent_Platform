@@ -36,7 +36,9 @@
 ```
 
 - **会话隔离**：每个会话运行在一个独立的预暖容器（`warm_pool` 默认）或子进程（`process`）中，崩溃/超时只影响该会话自身。
-- **持久化**：会话工作区/记忆以 `{login_name}/{session_id}/` 前缀增量归档到 MinIO（turn 完成/驱逐/关闭时机），容器与本地磁盘均可随时重建。
+- **持久化**：会话工作区/记忆以 `{login_name}/{module}/{session_id}/` 前缀增量归档到 MinIO（`module` 为技能模块，模块隔离；归档时机为 turn 完成/驱逐/关闭），容器与本地磁盘均可随时重建。
+- **模块隔离**：三大能力域按 `SkillConfig.workspace_base_name` 划分独立模块（`design-workspace` / `drawio-workspace` / `video-workspace`），工作区目录（`{WORKSPACE_ROOT}/{module}/{sid}`）与 MinIO 存档 key（`{login_name}/{module}/{sid}/`）均按模块分层，互不串扰。
+- **产物轮次保留**：每技能按 `retain_artifact_turns` 保留最近 N 轮产物（页面设计 / 流程图保留 10 轮，视频渲染产物体积大仅保留当前轮 + 上一轮，即 2 轮）；超出部分在轮次完成时自动裁剪（TurnArtifact 元数据行 + 对应存储对象），前端轮次切换条同步收敛。
 - **恢复**：会话状态机 `creating → live ⇄ idle → cold → resume → live`；`cold` 会话经 WS 重连自动 `--resume` 复活，多轮上下文不丢。
 - **模型网关**：统一经 OpenAI 兼容网关出模型（默认 DeepSeek 官方 API）。模型由 `MODELS` 注册表配置（JSON 数组）：`name` 支持逗号分隔多个模型名（同网关多模型写一个条目，自动展开并进入 oh 的 `allowed_models`），也可逐条配置独立 URL/Key 指向不同提供商，前端可随时切换。
 
@@ -124,7 +126,7 @@ docker compose -f docker-compose-gateway.yml up -d
 | 服务 | 端口 | 说明 |
 | --- | --- | --- |
 | postgres | （内部）5432 | 会话 / 轮次 / 产物 / 收藏元数据（启动时自动建表） |
-| minio | （内部）9000 / 9001 | 会话存档权威源，bucket `design-agent`，按 `{login_name}/{session_id}/` 组织 |
+| minio | （内部）9000 / 9001 | 会话存档权威源，bucket `design-agent`，按 `{login_name}/{module}/{session_id}/` 组织（`module` 为技能模块，模块隔离） |
 | backend | （内部）8001 | FastAPI 会话网关（单 worker；不发布宿主机端口，仅容器内网 `backend:8001`） |
 | design-frontend | 5175:80 | 前端（nginx 静态资源 + 同源反代 REST/WS 到 backend:8001） |
 | gateway | 80 | 可选网关（`docker-compose-gateway.yml`），`/design_agent/` 前缀路由 |

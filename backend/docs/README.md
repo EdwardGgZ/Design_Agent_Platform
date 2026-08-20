@@ -20,9 +20,14 @@
 - **多轮上下文**：会话状态机 `creating → live ⇄ idle → cold → resume → live`；
   `cold` 会话经 WS 重连自动 `--resume` 复活（并发重连仅触发一次 resume），
   空闲驱逐 / 后端重启后上下文不丢。
-- **MinIO 权威存档**：会话工作区 / 记忆以 `{login_name}/{session_id}/` 前缀在
-  turn 完成、驱逐、关闭时机增量归档（stage-out），创建/恢复前 stage-in
-  镜像到节点本地暂存。
+- **MinIO 权威存档**：会话工作区 / 记忆以 `{login_name}/{module}/{session_id}/`
+  前缀在 turn 完成、驱逐、关闭时机增量归档（stage-out），创建/恢复前
+  stage-in 镜像到节点本地暂存；`module` 为技能模块（模块隔离）。
+- **模块隔离与轮次保留**：三大技能按 `SkillConfig.workspace_base_name` 划分独立
+  模块（`design-workspace` / `drawio-workspace` / `video-workspace`），工作区目录
+  （`{WORKSPACE_ROOT}/{module}/{sid}`）与 MinIO 存档 key 均按模块分层；每技能按
+  `retain_artifact_turns` 保留最近 N 轮产物（页面/流程图 10 轮，视频 2 轮），
+  超额轮次的 TurnArtifact 与存储对象自动裁剪。
 - **预暖容器池（WarmPool）**：服务启动即预热 `WARM_POOL_SIZE` 个容器（默认 3），
   一会话一容器，启动亚秒级、崩溃完全隔离；池内 `pool_agent` 管理 oh 子进程
   生命周期并通过 WS 桥接 stdin/stdout。

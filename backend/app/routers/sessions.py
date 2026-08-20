@@ -392,7 +392,8 @@ async def delete_session(
 
         store = SessionStore()
         await store.delete_session(
-            conv.login_name, conv.session_id or str(conv.id)
+            conv.login_name, conv.session_id or str(conv.id),
+            session_type=conv.session_type.value if conv.session_type else None,
         )
     except RuntimeError:
         pass  # MinIO 未配置（process 模式）：无归档可清理
@@ -769,6 +770,7 @@ async def get_session_minio_history(
         archive_sid = conv.session_id or str(conv.id)
         meta, turns, ws_restored = await store.load_session(
             login_name=conv.login_name, sid=archive_sid,
+            session_type=conv.session_type.value if conv.session_type else None,
         )
         return {
             "session_id": str(sid),

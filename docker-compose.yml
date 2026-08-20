@@ -31,7 +31,8 @@ services:
       retries: 5
 
   # ---- MinIO（对象存储）----
-  # bucket `design-agent` 内按 {login_name}/{session_id}/ 组织租户会话数据
+  # bucket `design-agent` 内按 {login_name}/{module}/{session_id}/ 组织会话数据
+  # （module = 技能模块：design-workspace / drawio-workspace / video-workspace，模块隔离）
   minio:
     image: minio/minio:latest
     container_name: openharness-minio
