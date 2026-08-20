@@ -16,7 +16,7 @@
 
 ### 1.1 用户身份与数据隔离（鉴权）
 
-本服务**已移除 API Key / 租户体系**，改为 GUIP 平台用户身份维度（参考 ppt_agent）：
+本服务采用 **GUIP 平台用户身份维度**（参考 ppt_agent），无 API Key / 租户体系：
 
 - **REST 鉴权方式**：请求头 `X-User-Login-Name: <login_name>`（必填）标识用户，`X-User-Name`（可选）携带中文姓名。由中间件（`app/main.py`）提取到 `request.state`，经 `get_guip_user_info()` 依赖暴露。**头缺失或为空 → `401`**，响应体 `{"detail": "身份缺失：请通过 X-User-Login-Name 头传递登录名"}`；另有 `?user_login=` 查询参数回退（产物 URL 由 `<iframe>`/`<video>`/`<a download>` 浏览器导航加载时无法携带自定义头）。
 - **WebSocket 鉴权方式**：浏览器 WS 握手无法自定义请求头，身份走查询参数 `?user_login=<login_name>`（必填，`min_length=1`）。归属不匹配时发送 `error` 帧后以关闭码 `3003` 关闭连接。
@@ -30,7 +30,7 @@
 
 ### 1.3 配额与准入（无独立限流中间件）
 
-> ⚠️ 与旧版不同：**IP 令牌桶限流已移除**（相关配置字段 `rate_limit_capacity`/`rate_limit_refill`/`trusted_proxy` 已从 `config.py` 删除）。当前只有三类配额/容量约束：
+> ⚠️ 无独立限流中间件：配置中不存在 `rate_limit_capacity`/`rate_limit_refill`/`trusted_proxy` 等限流字段。当前只有三类配额/容量约束：
 
 | 机制 | 规则 | 超限响应 |
 | --- | --- | --- |
@@ -742,7 +742,7 @@ Tag：`health`。**均豁免身份校验**（中间件直接放行）。
 ## 9. 附录：人工复核提示
 
 - 本文档基于源码静态分析，运行时以 `/openapi.json` 为准（WS 接口不出现在 OpenAPI 中）。
-- 与旧版（`session-service`）的差异：**API Key / 租户体系已移除**，改为 `X-User-Login-Name` 用户身份；**Redis/IP 限流已移除**（仅保留每日/并发/容量三类配额）；workspace 文件列表/下载接口已下线（工作空间归档走 activate/deactivate + minio-history 链路）；`SessionStatus` 收敛为 creating/live/cold/closed 四态，删除由 `deleted` 标记承载。
+- 身份体系：`X-User-Login-Name` 用户身份（无 API Key / 租户体系）；限流仅有每日/并发/容量三类配额；workspace 文件列表/下载接口不存在（工作空间归档走 activate/deactivate + minio-history 链路）；`SessionStatus` 四态 creating/live/cold/closed，删除由 `deleted` 标记承载。
 - 会话生命周期参数（见 §1.7）可影响前端交互设计；「无操作驱逐」语义：页面开着但无真实交互（仅 WS 心跳不算）超 `NO_ACTIVITY_EVICT_SECONDS` 后收到 `session_evicted` + close `4001`，前端应冻结自动重连，下次提交时按需 resume 唤醒。
 - 产物下载 `Content-Disposition`：默认 `attachment`（直链下载），`mode=stream` 为 `inline`（iframe/video/img 内嵌预览），`mode=source` 为文本源码（二进制 415）；前端预览必须带对应 mode。
 - 关闭码契约以前端 `src/utils/constants.ts` 与本文档 §3.1 为准（3001/3003/4001/1001/1011，无 44xx 系列）。
