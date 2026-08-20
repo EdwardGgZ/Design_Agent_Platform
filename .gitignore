@@ -35,6 +35,10 @@ hyperframes_github_skills_latest/
 hyperframes_github_skills.bak.*/
 hyperframes_container_skills/
 
+# QwenTTS 参考音频（按需自备，不入库；见 skills/hyperframes/assets/README.md）
+skills/hyperframes/assets/tts-ref/*
+!skills/hyperframes/assets/tts-ref/.gitkeep
+
 # Editor / OS
 .idea/
 .vscode/
