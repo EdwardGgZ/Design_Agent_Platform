@@ -136,7 +136,7 @@ RUN sed -i 's|http://deb.debian.org|https://mirrors.tuna.tsinghua.edu.cn|g' /etc
         fonts-noto-cjk ripgrep \
         ffmpeg unzip \
         espeak-ng libsndfile1 \
-        supervisor nodejs npm \
+        nodejs npm \
     && rm -rf /var/lib/apt/lists/* \
     && apt-get clean
 
@@ -213,16 +213,12 @@ COPY docker/oh-wrapper.sh /usr/local/bin/oh-wrapper.sh
 RUN printf '#!/bin/bash\nREAL_BIN=/opt/venv/bin/oh exec /usr/local/bin/oh-wrapper.sh "$@"\n' > /root/.local/bin/oh \
     && printf '#!/bin/bash\nREAL_BIN=/opt/venv/bin/ohmo exec /usr/local/bin/oh-wrapper.sh "$@"\n' > /root/.local/bin/ohmo \
     && printf '#!/bin/bash\nREAL_BIN=/opt/venv/bin/openharness exec /usr/local/bin/oh-wrapper.sh "$@"\n' > /root/.local/bin/openharness \
-    && printf '#!/bin/bash\nexec /usr/bin/supervisord -c /etc/supervisor/conf.d/oh-service.conf\n' > /usr/local/bin/oh-serve \
-    && chmod +x /usr/local/bin/oh-wrapper.sh /root/.local/bin/oh /root/.local/bin/ohmo /root/.local/bin/openharness /usr/local/bin/oh-serve
+    && chmod +x /usr/local/bin/oh-wrapper.sh /root/.local/bin/oh /root/.local/bin/ohmo /root/.local/bin/openharness
 
 # ── 后端服务代码 ──
 COPY backend /opt/design-agent-backend
 
-# ── 容器进程编排 ──
-COPY docker/supervisord.conf /etc/supervisor/conf.d/oh-service.conf
-
-EXPOSE 8000
+EXPOSE 8001
 
 ENTRYPOINT ["oh"]
 CMD ["--help"]

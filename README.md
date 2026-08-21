@@ -70,7 +70,7 @@ Design_Agent_Platform/
 │   ├── design-taste-frontend/  # UI 原型设计技能（含 Vite 前端模板）
 │   ├── drawio-skill/           # DrawIO 图表设计技能
 │   └── hyperframes/            # 视频生成技能（含 21 个子技能：slideshow / faceless-explainer / qwen3-tts 等）
-├── docker/                     # oh-wrapper.sh（技能隔离包装）、supervisord.conf、chrome
+├── docker/                     # oh-wrapper.sh（技能隔离包装）、chrome
 ├── nginx/gateway.conf          # 平台网关（/design_agent/ 前缀 → 前端 :5175）
 ├── Dockerfile                  # 主镜像（多阶段：whisper.cpp / Kokoro TTS / drawio CLI / Chrome）
 ├── docker-compose.yml          # postgres + minio + backend + design-frontend

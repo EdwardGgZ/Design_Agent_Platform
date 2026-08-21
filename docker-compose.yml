@@ -8,7 +8,7 @@
 name: design-agent-platform
 # 基础服务模板（顶层 x- 扩展字段：Compose 规范保证忽略、不实例化容器；
 x-openharness-base: &oh_base
-  image: design-agent-backend:latest
+  image: design-agent-platform:latest
   stdin_open: true
   tty: true
   shm_size: 256g
