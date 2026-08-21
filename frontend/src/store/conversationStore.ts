@@ -3,7 +3,7 @@
 // flush 时调用这里的 appendAssistantText。
 
 import { create } from 'zustand';
-import type { TurnResponse } from '../types/api';
+import type { TurnResponse, UploadDocResponse } from '../types/api';
 import type { ApprovalRequestFrame } from '../types/ws';
 import type { Message, ToolCall } from '../types/conversation';
 
@@ -24,6 +24,8 @@ export interface ConversationState {
   lastFailed: { msgId: string; prompt: string } | null;
   /** 输入栏预填请求（nonce 单调递增，InputBar 按 nonce 变化填入并聚焦）。 */
   editRetry: { text: string; nonce: number } | null;
+  /** 已上传的需求说明文档（read-document 解析后的元数据），随每次提交注入 agent。 */
+  uploadedDocs: UploadDocResponse[];
 }
 
 const emptyConversation = (): ConversationState => ({
@@ -35,6 +37,7 @@ const emptyConversation = (): ConversationState => ({
   hydratedAt: null,
   lastFailed: null,
   editRetry: null,
+  uploadedDocs: [],
 });
 
 let messageSeq = 0;
@@ -69,6 +72,10 @@ interface ConversationStoreState {
   hydrateHistory: (sid: string, turns: TurnResponse[]) => void;
   setTurnActive: (sid: string, active: boolean) => void;
   pushInputHistory: (sid: string, text: string) => void;
+  /** 记录上传成功的需求文档（同名覆盖）。 */
+  addUploadedDoc: (sid: string, doc: UploadDocResponse) => void;
+  /** 删除已上传需求文档（前端状态；实际文件删除走后端 REST）。 */
+  removeUploadedDoc: (sid: string, path: string) => void;
   /** 最近一轮失败：取最后一条用户消息文本为待重试 prompt。 */
   markLastTurnFailed: (sid: string) => void;
   /** 新一轮开始/完成：清除失败标记。 */
@@ -500,6 +507,22 @@ export const useConversationStore = create<ConversationStoreState>((set) => ({
   clearMessages: (sid) =>
     set((state) =>
       withConversation(state, sid, (conv) => ({ ...conv, messages: [], todoMarkdown: '' })),
+    ),
+
+  addUploadedDoc: (sid, doc) =>
+    set((state) =>
+      withConversation(state, sid, (conv) => {
+        const rest = conv.uploadedDocs.filter((d) => d.path !== doc.path);
+        return { ...conv, uploadedDocs: [...rest, doc] };
+      }),
+    ),
+
+  removeUploadedDoc: (sid, path) =>
+    set((state) =>
+      withConversation(state, sid, (conv) => ({
+        ...conv,
+        uploadedDocs: conv.uploadedDocs.filter((d) => d.path !== path),
+      })),
     ),
 
   removeConversation: (sid) =>

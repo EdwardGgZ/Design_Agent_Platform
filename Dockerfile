@@ -38,6 +38,7 @@ RUN sed -i 's|http://deb.debian.org|https://mirrors.tuna.tsinghua.edu.cn|g' /etc
     && rm -rf /var/lib/apt/lists/*
 
 # ── Python 包安装（venv 隔离，COPY 到 runtime，命名冲突由 wrapper 脚本处理）──
+# 技能解析依赖也在此：read-document（PPT→MD 解析）、drawio-skill（图表导入/导出）
 RUN python -m venv /opt/venv \
     && /opt/venv/bin/pip install --upgrade pip \
     && uv pip install --python /opt/venv/bin/python \
@@ -56,10 +57,9 @@ RUN python -m venv /opt/venv \
         "opentelemetry-instrumentation-sqlalchemy==0.48b0" \
         "httpx>=0.27.0,<0.28" \
         librosa numpy \
+        "pymupdf>=1.24.0,<2" "mammoth>=1.8.0,<2" "markdownify>=0.13.0,<1" "beautifulsoup4>=4.12.0,<5" \
+        "python-pptx>=1.0.0,<2" "Pillow>=10.0.0,<12" "PyYAML>=6.0,<7" \
     && uv cache clean
-
-# ── pptx-to-html Python 依赖 ──
-RUN /opt/venv/bin/pip install --no-cache-dir python-pptx Pillow PyYAML
 
 # ── Node.js 全局包（npm@10 兼容 Debian trixie 的 Node 20；npm@latest 需 Node≥22）──
 RUN npm install -g npm@10 hyperframes@0.6.102 \

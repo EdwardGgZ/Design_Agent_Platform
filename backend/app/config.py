@@ -142,6 +142,10 @@ class Settings(BaseSettings):
     session_minio_bucket: str = "design-agent"
     # 会话存档 MinIO 前缀（空 = 直接为 {login_name}/{session_id}/）
     session_minio_prefix: str = ""
+    # 会话存档保留天数：通过 MinIO 生命周期规则（ILM）自动清理，超期对象
+    # （项目产物 / 需求文档 / 会话快照 / 元数据）过期删除，实现一月一清。
+    # 0 = 不设置生命周期规则（永久保留，需自行清理）。
+    session_archive_retention_days: int = 30
     # 每容器资源限额
     container_mem_limit: str = "2g"
     container_cpus: float = 2.0

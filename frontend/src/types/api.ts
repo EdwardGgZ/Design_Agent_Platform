@@ -94,6 +94,17 @@ export interface DeleteResponse {
   message: string;
 }
 
+/** 需求文档上传结果（源文件由 Agent 在对话中调用 read-document 技能解析）。 */
+export interface UploadDocResponse {
+  filename: string;
+  /** 相对会话工作区的源文件路径，如「requirement-docs/需求说明.pdf」 */
+  path: string;
+  size: number;
+  /** Agent 解析产物的预期路径（与源文件同目录、同名 .md），如「requirement-docs/需求说明.md」 */
+  markdown_path: string;
+  message: string;
+}
+
 export interface HealthResponse {
   status: string;
   db: string;

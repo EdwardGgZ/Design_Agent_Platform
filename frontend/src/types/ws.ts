@@ -10,6 +10,9 @@ export interface SubmitFrame {
   text: string;
   /** 静默切换执行策略：随本轮提交下发（与当前策略不同时后端内部切换）。 */
   permission_mode?: string;
+  /** 已上传的需求说明文档路径列表（相对会话工作区，如「requirement-docs/需求说明.pdf」）。
+   *  后端会把 read-document 解析出的 markdown 内容（或解析提示）注入到 text 前。 */
+  files?: string[];
 }
 
 export interface InterruptFrame {

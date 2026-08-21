@@ -57,6 +57,24 @@ class TurnSubmitRequest(BaseModel):
     # 静默切换执行策略：随轮次提交携带，与本会话当前策略不同时后端
     # 内部下发 /permissions set（不回显前端）。
     permission_mode: str | None = Field(default=None, pattern="^(full_auto|default)$")
+    # 上传的需求说明文档文件名列表（按 basename 匹配工作区之外的
+    # requirement-docs/{sid}/ 目录）。提交时平台会把解析出的 markdown 内容
+    #（或解析提示）注入到 text 之前作为「需求说明文档」。
+    files: list[str] | None = Field(default=None, max_length=20)
+
+
+class UploadDocResponse(BaseModel):
+    """需求文档上传（read-document 解析）结果。"""
+
+    filename: str
+    # requirement-docs/ 目录下的展示路径（该目录位于会话工作区之外，
+    # module 级 requirement-docs/{sid}/），如「requirement-docs/需求说明.pdf」
+    path: str
+    size: int
+    # Agent 解析产物的预期路径（与源文件同目录、同名 .md），
+    # 如「requirement-docs/需求说明.md」
+    markdown_path: str
+    message: str = ""
 
 
 class ApprovalRequest(BaseModel):

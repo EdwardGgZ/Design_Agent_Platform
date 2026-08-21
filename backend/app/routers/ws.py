@@ -17,6 +17,7 @@ import json
 import logging
 import time
 import uuid
+from pathlib import Path
 from typing import Optional
 
 import websockets
@@ -25,6 +26,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSock
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
+from app.core.document_parser import build_requirement_context
 from app.deps import get_db
 from app.models import Conversation, SessionStatus
 from app.observability import metrics as obs_metrics
@@ -40,6 +42,7 @@ from app.pool.admission import (
     QueueTimeoutError,
     LoginQuotaExceeded,
 )
+from app.pool.requirement_docs import reconcile_requirement_docs
 from app.session.supervisor import CapacityFullError, SessionNotFound, get_supervisor
 from app.session.lifecycle import SessionState
 from app.runtime.process import BackendProcessError, BACKEND_START_FAILED_CODE
@@ -385,6 +388,16 @@ async def session_ws(
                         live = sup.get(sid)
                     except SessionNotFound:
                         live = None
+                    # 注入上传的需求说明文档：源文件路径 + read-document 解析提示。
+                    files = msg.get("files")
+                    if files and live is not None:
+                        # 预暖池会话：先把需求文档与对应会话容器双向同步——
+                        # pull Agent 解析产物（.md）回 backend，push 源文件到
+                        # 容器（仅该会话容器持有副本，其他池容器不可见）。
+                        await reconcile_requirement_docs(live)
+                        ctx = build_requirement_context(Path(live.cwd), files)
+                        if ctx:
+                            text = ctx + "\n\n" + text
                     async for frame in sup.stream_turn(
                         sid, text, db=db, permission_mode=permission_mode
                     ):

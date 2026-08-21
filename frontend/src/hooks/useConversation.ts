@@ -71,13 +71,17 @@ export function useConversation(sessionId: string | null): UseConversationResult
           permission_policy: permissionMode,
         });
       }
-      if (ws.submit(text, permissionMode)) return true;
+      // 已上传需求文档（read-document 解析后注入 agent）
+      const files = useConversationStore
+        .getState()
+        .conversations[sessionId]?.uploadedDocs.map((d) => d.path) ?? [];
+      if (ws.submit(text, permissionMode, files)) return true;
 
       // REST 兜底：WS 未就绪时阻塞式提交（design：REST 是兜底通道）
       const conv = useConversationStore.getState();
       conv.addUserMessage(sessionId, text);
       conv.pushInputHistory(sessionId, text);
-      void submitTurnRest(sessionId, text, permissionMode)
+      void submitTurnRest(sessionId, text, permissionMode, files)
         .then((turn) => {
           const store = useConversationStore.getState();
           // 双通道去重：WS 兜底期间恢复并流式推送了同一轮次时，

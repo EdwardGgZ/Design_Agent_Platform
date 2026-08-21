@@ -76,6 +76,8 @@ _buffered_stdout_max = 500
 # "Separator is not found, and chunk exceed the limit" → 读取器崩溃 → 误判
 # 进程退出 → 后端 turn_error。调大上限并防御性恢复（见 _buffer_stdout）。
 _OH_STDOUT_LIMIT = 64 * 1024 * 1024  # 64MB
+# 需求文档同步包大小上限（源文件可能多份 20MB 文档，放宽到 256MB）
+_MAX_REQ_SYNC_BYTES = 256 * 1024 * 1024
 # 主动停用标志：_stop_oh 置位后，stdout EOF 不再广播退出码/关闭 WS
 #（正常停用场景退出码无诊断价值，避免噪音）
 _stopping = False
@@ -130,12 +132,18 @@ def _session_state_dir(session_id: str, module: str = "workspace") -> Path:
 
 # ── 技能按需分发 ───────────────────────────────────────────────────────
 
-def _sync_skills(session_type: str) -> None:
-    """按 session_type 把所需技能复制到容器技能目录（按需分发）。
+# 所有池容器恒携带的通用技能（跨会话类型能力，如需求文档解析）
+COMMON_SKILLS = ("read-document",)
 
-    技能源 /skills 由宿主机 skills/ 只读挂载（唯一技能挂载点，热更新，
-    无需重建镜像）；目标目录与 oh-wrapper.sh 保持一致。依赖映射：
-    hyperframes → pptx-to-html（SkillConfig.depends_on）。
+
+def _sync_skills(session_type: str) -> None:
+    """把所需技能复制到容器技能目录（按需分发）。
+
+    通用技能（COMMON_SKILLS，如 read-document）恒分发给每个池容器，
+    用于解析用户上传的需求文档；其余按 session_type 从 SkillConfig 解析
+    （含 depends_on 依赖）。技能源 /skills 由宿主机 skills/ 只读挂载
+    （唯一技能挂载点，热更新，无需重建镜像）；目标目录与 oh-wrapper.sh
+    保持一致（技能间无依赖，目前仅分发自身目录）。
     """
     try:
         from app.plugins.registry import get_skill_config
@@ -144,6 +152,10 @@ def _sync_skills(session_type: str) -> None:
         skill_dirs = [cfg.skill_dir] + list(cfg.depends_on or [])
     except Exception:
         skill_dirs = []
+    # 通用技能恒在最前，会话类型技能去重后追加
+    skill_dirs = list(COMMON_SKILLS) + [
+        d for d in skill_dirs if d and d not in COMMON_SKILLS
+    ]
     if not skill_dirs:
         logger.info("会话类型 %s 无技能可分发", session_type)
         return
@@ -340,6 +352,19 @@ async def _reset_oh_cwd(session_id: str, session_type: str = "") -> None:
     cwd.mkdir(parents=True, exist_ok=True)
 
 
+async def _reset_requirement_docs(session_id: str, session_type: str = "") -> None:
+    """清理容器私有需求文档副本（工作区外，仅本容器可见）。
+
+    会话停用/重置、新会话激活前均清理，确保容器不残留上一会话的需求文档；
+    需求文档持久化以 MinIO 会话存档（requirement-docs.tar.gz）为准，
+    此处仅容器内运行时副本，可随时从存档恢复。
+    """
+    module = _workspace_module(session_type) if session_type else "workspace"
+    req_dir = WORKSPACE_ROOT / module / "requirement-docs" / session_id
+    if req_dir.exists():
+        await asyncio.to_thread(shutil.rmtree, req_dir, ignore_errors=True)
+
+
 def _flatten_llm_env(llm_config: dict) -> dict:
     """将 LLM 配置展平为 ``LLM_API_KEY``, ``LLM_MODEL`` 等环境变量。"""
     env = {}
@@ -511,6 +536,26 @@ async def _save_to_minio(session_id: str, tenant_id: str, session_type: str) -> 
     )
     logger.info("已保存会话元数据：%s", session_id)
 
+    # 需求文档（源文件 + Agent 解析 .md）随存档一并保存：容器私有副本
+    # 持有最新解析产物（提交时 backend → 容器 push 源文件、容器 → backend
+    # pull .md），停用时打包上传覆盖 backend 侧（最后写入者为准）。
+    try:
+        from app.core.document_parser import REQ_DIR_NAME, collect_all_tar
+
+        req_dir = WORKSPACE_ROOT / module / REQ_DIR_NAME / session_id
+        data = collect_all_tar(req_dir)
+        if data:
+            client.put_object(
+                MINIO_BUCKET, f"{prefix}/requirement-docs.tar.gz",
+                BytesIO(data), length=len(data),
+                content_type="application/gzip",
+            )
+            logger.info("已保存需求文档存档（%d bytes）: %s", len(data), session_id)
+        else:
+            logger.info("会话 %s 无需求文档可存档", session_id)
+    except Exception as exc:
+        logger.error("需求文档存档失败（%s）: %s", session_id, exc)
+
     # 会话快照（oh 对话上下文）随存档一并保存（方案 A）：容器重建 / 换
     # 容器后 --resume 仍可恢复对话记忆，消除“必须分回原容器”的亲和性
     # 依赖。上传成功后删除容器内快照，保持容器干净（容器重建即干净的
@@ -612,6 +657,42 @@ async def _restore_session_snapshot(
         return False
 
 
+async def _restore_requirement_docs_from_minio(
+    session_id: str, tenant_id: str, session_type: str,
+) -> bool:
+    """从 MinIO 恢复需求文档到容器私有副本（与项目一起 stage-in）。
+
+    激活时调用，容器随即拥有本会话的需求文档（源文件 + 解析 .md），
+    其他池容器不可见。独立于产物恢复，避免被 _restore_from_minio 的
+    提前 return 短路。
+    """
+    from app.core.document_parser import REQ_DIR_NAME, extract_all_tar
+
+    module = _workspace_module(session_type)
+    try:
+        client = _get_minio()
+        resp = client.get_object(
+            MINIO_BUCKET,
+            _session_key(tenant_id, session_id, "requirement-docs.tar.gz", module),
+        )
+        data: bytes = resp.read()
+        resp.close()
+        resp.release_conn()
+        if not data:
+            logger.info("会话 %s 无需求文档存档可恢复", session_id)
+            return False
+        req_dir = WORKSPACE_ROOT / module / REQ_DIR_NAME / session_id
+        await asyncio.to_thread(extract_all_tar, req_dir, data)
+        logger.info("已从 MinIO 恢复需求文档 → %s（%d bytes）", req_dir, len(data))
+        return True
+    except S3Error:
+        logger.info("会话 %s 无需求文档存档（S3 未命中）", session_id)
+        return False
+    except Exception as exc:
+        logger.warning("恢复需求文档失败（%s）: %s", session_id, exc)
+        return False
+
+
 def _get_skip_patterns() -> set[str]:
     """获取忽略模式集合。"""
     ignore = os.getenv("WORKSPACE_SYNC_IGNORE", "node_modules,.venv,.git,__pycache__,.DS_Store")
@@ -671,10 +752,14 @@ def _build_control_app() -> FastAPI:
             extra_args = body.get("extra_args") or []
 
             # 第一步：按会话类型恢复存档
-            # 技能按需分发（F1）：启动前确保容器技能目录含目标技能及其依赖
-            # （hyperframes → pptx-to-html），否则 oh 无法加载技能执行任务。
+            # 技能按需分发（F1）：启动前确保容器技能目录含目标技能及其依赖，
+            # 否则 oh 无法加载技能执行任务。
             _sync_skills(session_type)
             module = _workspace_module(session_type)
+            # 防御性清理：新会话激活前清空容器内可能残留的上一会话需求文档
+            #（异常中断未走 deactivate 的场景）；需求文档权威副本在 backend，
+            # 持久化随 MinIO 存档，激活后从存档 stage-in（见下方恢复调用）。
+            await _reset_requirement_docs(session_id, session_type)
             workspace_dir = WORKSPACE_ROOT / module / session_id
             workspace_dir.mkdir(parents=True, exist_ok=True)
             restored = False
@@ -692,6 +777,9 @@ def _build_control_app() -> FastAPI:
             # --resume 需要容器内有对话快照，否则 oh 报 "Session not found"
             # 直接退出（无 ready 事件 → 恢复失败）。
             snapshot_restored = await _restore_session_snapshot(session_id, tenant_id, module)
+            # 需求文档与项目一起 stage-in 到容器私有副本（仅本容器可见）；
+            # 注意 _reset_requirement_docs 已在激活前清空该目录，此处覆盖为空。
+            await _restore_requirement_docs_from_minio(session_id, tenant_id, session_type)
 
             # 第二步：启动 oh 子进程（resume 以快照恢复为准：--resume
             # 需要容器内有对话快照，仅有产物存档不足以恢复上下文）
@@ -736,6 +824,8 @@ def _build_control_app() -> FastAPI:
 
             await _stop_oh()
             await _reset_oh_cwd(session_id, session_type)
+            # 会话停用：清空容器私有需求文档副本，避免容器复用时残留
+            await _reset_requirement_docs(session_id, session_type)
 
             # 关闭所有 WS 连接
             for ws in list(_ws_clients):
@@ -764,6 +854,7 @@ def _build_control_app() -> FastAPI:
 
             await _stop_oh()
             await _reset_oh_cwd(session_id, _pod_state.get("session_type", ""))
+            await _reset_requirement_docs(session_id, _pod_state.get("session_type", ""))
 
             for ws in list(_ws_clients):
                 try:
@@ -775,6 +866,43 @@ def _build_control_app() -> FastAPI:
             _pod_state.update(tenant_id="", session_id="", session_type="", active=False)
             logger.info("Pod 已强制重置")
             return {"status": "reset"}
+
+    @app.post("/requirement-docs/sync")
+    async def sync_requirement_docs(req: Request):
+        """接收本会话需求文档源文件快照（tar.gz，仅非 .md）→ 容器私有副本。
+
+        backend 权威目录 → 容器：每次对话轮次提交前全量推送源文件；容器内
+        Agent 解析产生的 .md 不在此覆盖（保留）。仅活跃会话可同步。
+        """
+        if not _pod_state["active"]:
+            return JSONResponse({"detail": "pod not active"}, status_code=409)
+        data = await req.body()
+        if len(data) > _MAX_REQ_SYNC_BYTES:
+            return JSONResponse({"detail": "payload too large"}, status_code=413)
+        session_id = _pod_state["session_id"]
+        session_type = _pod_state["session_type"]
+        module = _workspace_module(session_type)
+        from app.core.document_parser import REQ_DIR_NAME, replace_sources_from_tar
+
+        req_dir = WORKSPACE_ROOT / module / REQ_DIR_NAME / session_id
+        await asyncio.to_thread(replace_sources_from_tar, req_dir, data)
+        logger.info("需求文档源文件已同步到容器：%s（tar=%d bytes）", req_dir, len(data))
+        return {"status": "ok", "session_id": session_id}
+
+    @app.get("/requirement-docs")
+    async def dump_requirement_docs():
+        """返回本会话需求文档目录中的 .md 解析产物（tar.gz 流），供 backend 拉回。"""
+        if not _pod_state["active"]:
+            return JSONResponse({"detail": "pod not active"}, status_code=409)
+        session_id = _pod_state["session_id"]
+        session_type = _pod_state["session_type"]
+        module = _workspace_module(session_type)
+        from app.core.document_parser import REQ_DIR_NAME, collect_md_tar
+
+        req_dir = WORKSPACE_ROOT / module / REQ_DIR_NAME / session_id
+        data = await asyncio.to_thread(collect_md_tar, req_dir)
+        logger.info("需求文档解析产物已提供：%s（tar=%d bytes）", req_dir, len(data))
+        return Response(content=data, media_type="application/gzip")
 
     @app.post("/artifacts/upload")
     async def upload_artifact(req: Request):

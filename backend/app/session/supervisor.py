@@ -81,6 +81,44 @@ _TOOL_CALL_GUARD = (
     "不要生成无效的工具调用。\n"
 )
 
+# 需求文档解析提示：注入系统提示词，告知模型如用户消息中标注了需求文档
+#（pdf / docx / pptx / html）的路径，应调用 read-document 技能解析（产物
+# 输出到与源文件同目录、同名 .md），并以解析内容为需求依据。需求文档真实
+# 保存在工作区之外的 module 级独立用户资料目录中，具体绝对路径由用户消息
+# 标注；清空工作区重新设计时不得删除该目录中的文件。
+_REQUIREMENT_DOC_HINT = (
+    "# 需求文档解析（requirement-doc-hint）\n"
+    "如果用户消息中标注了需求说明文档的路径（pdf / docx / pptx / html），处理方式：\n"
+    "- pdf / docx / pptx：调用 read-document 技能解析为 markdown——"
+    "以标注的源文件路径作为技能输入，解析产物输出到与源文件同目录、同名 .md；\n"
+    "- html / htm：纯文本，无需转换，直接用 read_file 读取源文件内容；\n"
+    "- 读取解析出的内容后，以其作为设计需求依据。\n"
+    "需求文档保存在会话工作区之外的独立用户资料目录（module 级 requirement-docs/ 下），"
+    "清空工作区重新设计不会影响它们；任何时候都不得删除该目录及其中的任何文件。\n"
+)
+
+
+def _merge_system_prompt(args: list[str], marker: str, section: str) -> list[str]:
+    """幂等地把一段系统提示词合并进 --append-system-prompt 的值。
+
+    click/typer 对重复的 --append-system-prompt 是后者覆盖前者，因此必须
+    合并进已有参数值（技能提示词）之后，而不是新增第二个参数对——否则
+    本地进程模式透传时技能提示词会被整段覆盖。含 marker 标记则跳过。
+    """
+    for i, a in enumerate(args):
+        if (
+            a == "--append-system-prompt"
+            and i + 1 < len(args)
+            and marker in args[i + 1]
+        ):
+            return args
+    idx = next((i for i, a in enumerate(args) if a == "--append-system-prompt"), -1)
+    if idx >= 0 and idx + 1 < len(args):
+        args[idx + 1] = f"{args[idx + 1]}\n\n{section}"
+    else:
+        args += ["--append-system-prompt", section]
+    return args
+
 
 class SessionNotFound(KeyError):
     pass
@@ -299,32 +337,18 @@ class SessionSupervisor:
         # 则自动注入网关的 --base-url / --api-format / --api-key（模型名由网关按
         # --model 路由，三者共用同一网关与密钥）。幂等：仅当尚未显式指定时追加。
         merged_extra_args = self._apply_model_gateway(merged_extra_args)
-        # 工具调用护栏：注入 --append-system-prompt，约束模型不要发出空参数
-        # 的工具调用（openharness 0.1.9 对空 arguments 静默降级为 {}，
-        # 会触发 FileWriteTool 校验失败并拖长 turn）。注意：click/typer 对
-        # 重复的 --append-system-prompt 是后者覆盖前者，因此必须合并进已有
-        # 参数值（技能提示词）之后，而不是新增第二个参数对——否则本地进程
-        # 模式透传时技能提示词会被护栏整段覆盖。幂等：含标记则跳过。
-        _guard_applied = any(
-            i + 1 < len(merged_extra_args)
-            and merged_extra_args[i] == "--append-system-prompt"
-            and "tool-call-guard" in merged_extra_args[i + 1]
-            for i in range(len(merged_extra_args))
+        # 系统提示词增强：注入 --append-system-prompt，幂等合并（含标记跳过）。
+        # ① 工具调用护栏：约束模型不要发出空参数的工具调用
+        #（openharness 0.1.9 对空 arguments 静默降级为 {}，会触发
+        # FileWriteTool 校验失败并拖长 turn）。
+        # ② 需求文档解析提示：用户消息中标注需求文档路径时调用
+        # read-document 技能解析上传文档（池容器恒携带该技能）。
+        merged_extra_args = _merge_system_prompt(
+            merged_extra_args, "tool-call-guard", _TOOL_CALL_GUARD
         )
-        if not _guard_applied:
-            _idx = next(
-                (
-                    i for i, a in enumerate(merged_extra_args)
-                    if a == "--append-system-prompt"
-                ),
-                -1,
-            )
-            if _idx >= 0 and _idx + 1 < len(merged_extra_args):
-                merged_extra_args[_idx + 1] = (
-                    f"{merged_extra_args[_idx + 1]}\n\n{_TOOL_CALL_GUARD}"
-                )
-            else:
-                merged_extra_args += ["--append-system-prompt", _TOOL_CALL_GUARD]
+        merged_extra_args = _merge_system_prompt(
+            merged_extra_args, "requirement-doc-hint", _REQUIREMENT_DOC_HINT
+        )
         sid = uuid.uuid4()
         # 工作区按技能模块分层（模块隔离）：{workspace_root}/{module}/{uuid}
         cwd = Path(settings.workspace_root) / skill_cfg.workspace_base_name / str(sid)

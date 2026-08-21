@@ -190,7 +190,7 @@ class WarmPool:
         await asyncio.sleep(1.0)
 
     async def _discover_host_dirs(self) -> None:
-        """自动发现宿主机源码 / 技能目录，替代 .env 里的绝对路径。
+        """自动发现宿主机源码 / 技能 / 工作区根目录，替代 .env 里的绝对路径。
 
         为什么需要宿主绝对路径：Docker Engine API 创建容器时要求宿主侧路径
         必须为绝对路径（相对路径会相对 daemon 工作目录解析，不可用）。而
@@ -356,6 +356,9 @@ class WarmPool:
             skills_bind = f"{self._host_skills_dir}:/skills:ro"
             if skills_bind not in binds:
                 binds.append(skills_bind)
+        # 注意：池容器**不**挂载工作区共享卷 —— 需求文档与工作区产物均位于
+        # 容器私有层，仅对应会话容器可见（隔离）；backend 侧权威副本通过
+        # 控制端口同步（见 app.pool.requirement_docs）。
         container_config["HostConfig"]["Binds"] = binds
 
         container_config.setdefault("ExposedPorts", {})
@@ -559,6 +562,12 @@ class WarmPool:
                 logger.info("槽位 %d 回到 IDLE", slot_index)
 
     # ── 查询 ────────────────────────────────────────────────────────────
+
+    def get_slot(self, slot_index: int) -> Optional[PoolSlot]:
+        """按索引取槽位（越界 / 未初始化返回 None）。"""
+        if 0 <= slot_index < len(self._slots):
+            return self._slots[slot_index]
+        return None
 
     async def get_status(self) -> dict[str, Any]:
         """返回池健康概要。"""

@@ -69,8 +69,7 @@ Design_Agent_Platform/
 ├── skills/                     # 设计技能（不 bake，运行时挂载 /skills，热更新）
 │   ├── design-taste-frontend/  # UI 原型设计技能（含 Vite 前端模板）
 │   ├── drawio-skill/           # DrawIO 图表设计技能
-│   ├── hyperframes/            # 视频生成技能（含 21 个子技能：slideshow / faceless-explainer / qwen3-tts 等）
-│   └── pptx-to-html/           # PPT → HTML 技能（hyperframes 依赖）
+│   └── hyperframes/            # 视频生成技能（含 21 个子技能：slideshow / faceless-explainer / qwen3-tts 等）
 ├── docker/                     # oh-wrapper.sh（技能隔离包装）、supervisord.conf、chrome
 ├── nginx/gateway.conf          # 平台网关（/design_agent/ 前缀 → 前端 :5175）
 ├── Dockerfile                  # 主镜像（多阶段：whisper.cpp / Kokoro TTS / drawio CLI / Chrome）

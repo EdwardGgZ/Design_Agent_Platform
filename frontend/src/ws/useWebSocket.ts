@@ -91,7 +91,7 @@ export interface UseWebSocketResult {
   reconnectAttempt: number;
   /** 自动重连进行中（BFCache 唤醒或网络抖动），UI 应隐藏「手动重试」按钮（Change3）。 */
   reconnecting: boolean;
-  submit: (text: string, permissionMode?: string) => boolean;
+  submit: (text: string, permissionMode?: string, files?: string[]) => boolean;
   interrupt: () => boolean;
   approve: (requestId: string, allowed: boolean, reply?: ApprovalReply, answer?: string) => boolean;
   /** 达到最大重连次数后手动重试。 */
@@ -117,7 +117,7 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
   const clientRef = useRef<WebSocketClient | null>(null);
   const listenersRef = useRef(new Set<(frame: ServerFrame) => void>());
   /** 无操作驱逐后提交唤醒：暂存消息，session_ready 帧到达后补发（rehydrate 完成前连接静默）。 */
-  const pendingTextRef = useRef<{ text: string; permissionMode?: string } | null>(null);
+  const pendingTextRef = useRef<{ text: string; permissionMode?: string; files?: string[] } | null>(null);
   // Change3：标记是否处于「重连中」，用于 recovered toast 的判定（仅真正恢复时提示）。
   const wasReconnectingRef = useRef(false);
 
@@ -155,7 +155,7 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
           const pending = pendingTextRef.current;
           if (pending) {
             pendingTextRef.current = null;
-            clientRef.current?.submit(pending.text, pending.permissionMode);
+            clientRef.current?.submit(pending.text, pending.permissionMode, pending.files);
           }
           break;
         }
@@ -411,19 +411,19 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
   }, [sessionId, guipReady, canConnect]);
 
   const submit = useCallback(
-    (text: string, permissionMode?: string): boolean => {
+    (text: string, permissionMode?: string, files?: string[]): boolean => {
       if (!sessionId) return false;
       const conv = useConversationStore.getState();
       // 无操作驱逐冻结态：提交即唤醒——暂存消息，wake() 重连（会话已 COLD，
       // resume=true 直达 rehydrate），session_ready 帧到达后补发。
       if (useWsStore.getState().status[sessionId] === 'evicted') {
-        pendingTextRef.current = { text, permissionMode };
+        pendingTextRef.current = { text, permissionMode, files };
         clientRef.current?.wake();
         conv.addUserMessage(sessionId, text);
         conv.pushInputHistory(sessionId, text);
         return true;
       }
-      const ok = clientRef.current?.submit(text, permissionMode) ?? false;
+      const ok = clientRef.current?.submit(text, permissionMode, files) ?? false;
       if (ok) {
         conv.addUserMessage(sessionId, text);
         conv.pushInputHistory(sessionId, text);

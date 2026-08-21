@@ -14,6 +14,7 @@ import type {
   SiteStats,
   TurnListResponse,
   TurnResponse,
+  UploadDocResponse,
   UserStats,
   WorkspaceFileListResponse,
 } from '../types/api';
@@ -112,15 +113,35 @@ export function workspaceFileUrl(sid: string, path: string): string {
   return `${API_BASE_PATH}/v1/sessions/${sid}/workspace/files/${encodedPath}`;
 }
 
-/** REST 兜底提交轮次（WS 不可用时，阻塞直到轮次完成）。 */
+/** 上传需求说明文档（pdf/docx/pptx/html）：后端保存源文件，Agent 在对话中调用 read-document 技能解析。 */
+export async function uploadSessionFile(sid: string, file: File): Promise<UploadDocResponse> {
+  const form = new FormData();
+  form.append('file', file);
+  return api
+    .post(`${API_BASE_PATH}/v1/sessions/${sid}/files`, { body: form })
+    .json<UploadDocResponse>();
+}
+
+/** 删除已上传的需求说明文档（源文件与解析出的 markdown 一并清理）。 */
+export async function deleteSessionFile(sid: string, filename: string): Promise<void> {
+  const searchParams = new URLSearchParams({ filename });
+  await api.delete(`${API_BASE_PATH}/v1/sessions/${sid}/files`, { searchParams });
+}
+
+/** REST 兜底提交轮次（WS 不可用时，阻塞直到轮次完成）。files 为已上传需求文档路径列表。 */
 export async function submitTurnRest(
   sid: string,
   text: string,
   permissionMode?: string,
+  files?: string[],
 ): Promise<TurnResponse> {
   return api
     .post(`${API_BASE_PATH}/v1/sessions/${sid}/turns`, {
-      json: { text, ...(permissionMode ? { permission_mode: permissionMode } : {}) },
+      json: {
+        text,
+        ...(permissionMode ? { permission_mode: permissionMode } : {}),
+        ...(files && files.length > 0 ? { files } : {}),
+      },
       timeout: false,
     })
     .json<TurnResponse>();

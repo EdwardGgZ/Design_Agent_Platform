@@ -7,11 +7,6 @@
 #   2. 若未指定 --skill，降级为全量复制（兼容调试场景）
 #   3. 可选 node_modules 兜底（Dockerfile.fix 使用）
 #   4. 透传所有参数给真正的 oh 二进制
-#
-# 技能依赖映射（仅 hyperframes 依赖 pptx-to-html）:
-#   - design-taste-frontend → 仅自身
-#   - drawio-skill           → 仅自身
-#   - hyperframes            → 自身 + pptx-to-html
 # ============================================================================
 
 # ── 1. 解析 --skill 参数 ──────────────────────────────────────────────────
@@ -25,21 +20,10 @@ for arg in "$@"; do
     prev="$arg"
 done
 
-# ── 2. 依赖解析 ───────────────────────────────────────────────────────────
-# 格式: "skill_dir1 skill_dir2 ..."（空格分隔）
-declare -A SKILL_DEPS=(
-    ["hyperframes"]="pptx-to-html"
-)
-
+# ── 2. 技能目录（技能间无依赖，仅复制 --skill 指定的目录）────────────────
 SKILLS_TO_COPY=()
 if [[ -n "$SKILL" ]]; then
     SKILLS_TO_COPY+=("$SKILL")
-    IFS=' ' read -ra DEPS <<< "${SKILL_DEPS[$SKILL]:-}"
-    for dep in "${DEPS[@]}"; do
-        if [[ -n "$dep" ]]; then
-            SKILLS_TO_COPY+=("$dep")
-        fi
-    done
 fi
 
 # ── 3. 按需同步技能到目标目录 ───────────────────────────────────────────

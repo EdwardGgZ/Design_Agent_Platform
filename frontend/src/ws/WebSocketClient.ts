@@ -108,10 +108,11 @@ export class WebSocketClient {
     };
   }
 
-  /** 提交用户消息（连接未就绪返回 false）。 */
-  submit(text: string, permissionMode?: string): boolean {
+  /** 提交用户消息（连接未就绪返回 false）。files 为已上传需求文档的路径列表。 */
+  submit(text: string, permissionMode?: string, files?: string[]): boolean {
     const frame: SubmitFrame = { type: 'submit', text };
     if (permissionMode) frame.permission_mode = permissionMode;
+    if (files && files.length > 0) frame.files = files;
     return this.send(frame);
   }
 

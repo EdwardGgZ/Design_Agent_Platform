@@ -15,8 +15,15 @@
     diagrams.tar.gz       ← drawio-skill（流程图 + 导出图）
     videos.zip            ← hyperframes（videos 目录）
     workspace.tar.gz      ← 旧格式兼容（未知类型回退读取）
+    requirement-docs.tar.gz ← 需求文档（源文件 + Agent 解析 .md 全量）
 
 读取时兼容旧格式 ``{login_name}/{sid}/``（无模块层）。
+
+需求文档随会话一起持久化到 MinIO（backend 权威目录
+``{workspace_root}/{module}/requirement-docs/{sid}/`` 打包上传）；恢复会话
+时与工作产物一起 stage-in。宿主机不再挂载工作区卷，容器重建不丢数据。
+桶级生命周期规则（ILM）按 settings.session_archive_retention_days 过期
+清理全部会话对象（项目产物 + 需求文档 + 快照 + 元数据），实现一月一清。
 """
 
 from __future__ import annotations
@@ -31,8 +38,19 @@ from typing import Optional
 
 from minio import Minio  # type: ignore[import-untyped]
 from minio.error import S3Error  # type: ignore[import-untyped]
+from minio.lifecycleconfig import (  # type: ignore[import-untyped]
+    Expiration,
+    LifecycleConfig,
+    Rule,
+)
 
 from app.config import settings
+from app.core.document_parser import (
+    REQ_DIR_NAME,
+    collect_all_tar,
+    extract_all_tar,
+    requirement_dir,
+)
 from app.plugins.registry import get_skill_archiver
 
 logger = logging.getLogger(__name__)
@@ -80,13 +98,44 @@ class SessionStore:
     # ── Bucket 初始化 ─────────────────────────────────────────────────
 
     def _ensure_bucket(self) -> None:
-        """创建 MinIO Bucket（如不存在）。"""
+        """创建 MinIO Bucket（如不存在）并设置生命周期规则。"""
         try:
             if not self._client.bucket_exists(self._bucket):
                 self._client.make_bucket(self._bucket)
                 logger.info("已创建 MinIO Bucket: %s", self._bucket)
         except S3Error as exc:
             logger.warning("MinIO Bucket 检查失败（%s），继续运行", exc)
+        self._ensure_lifecycle()
+
+    def _ensure_lifecycle(self) -> None:
+        """设置桶生命周期规则：会话存档超期自动清理（一月一清）。
+
+        规则作用于整个 bucket（会话存档前缀为空时即为全桶）：对象自
+        Last-Modified 起 N 天后过期删除 —— 覆盖项目产物 / 需求文档 /
+        会话快照 / 元数据，实现「会话产物和上传文件一月一清」，无需
+        常驻定时任务。retention=0 时不设置（永久保留，需自行清理）。
+        """
+        days = settings.session_archive_retention_days
+        if not days or days <= 0:
+            return
+        try:
+            config = LifecycleConfig(
+                rules=[
+                    Rule(
+                        rule_id="session-archive-expire",
+                        prefix="",
+                        status="Enabled",
+                        expiration=Expiration(days=days),
+                    )
+                ]
+            )
+            self._client.set_bucket_lifecycle(self._bucket, config)
+            logger.info(
+                "已设置 MinIO 生命周期规则：对象 %d 天后过期清理（bucket=%s）",
+                days, self._bucket,
+            )
+        except Exception as exc:
+            logger.warning("设置 MinIO 生命周期规则失败（继续运行）: %s", exc)
 
     # ── Key 构建 ──────────────────────────────────────────────────────
 
@@ -120,6 +169,11 @@ class SessionStore:
 
         # 1. 按技能类型保存工作产物
         self._save_artifacts(login_name=login_name, sid=sid, session_type=session_type, prefix=prefix)
+
+        # 1.5 需求文档（源文件 + 解析 .md）一并持久化
+        self._save_requirement_docs(
+            login_name=login_name, sid=sid, session_type=session_type, prefix=prefix,
+        )
 
         # 2. 对话轮次
         try:
@@ -232,9 +286,14 @@ class SessionStore:
         if restore_workspace:
             st = meta.get("session_type", "unknown") if meta else "unknown"
             module = _module_for(st)
+            workspace_dir = restore_dir or (self._workspace_root / module / sid)
             workspace_restored = self._restore_artifacts(
                 login_name=login_name, sid=sid, session_type=st, module=module,
-                workspace_dir=restore_dir or (self._workspace_root / module / sid),
+                workspace_dir=workspace_dir,
+            )
+            # 3.5 需求文档与项目一起 stage-in（backend 权威目录）
+            self._restore_requirement_docs(
+                login_name=login_name, sid=sid, module=module, workspace_dir=workspace_dir,
             )
 
         return meta, turns, workspace_restored
@@ -390,6 +449,56 @@ class SessionStore:
         # 未知类型：回退旧格式兼容
         if session_type not in ("design-taste-frontend", "drawio-skill", "hyperframes"):
             return self._try_restore_legacy(login_name, sid, workspace_dir, module)
+        return False
+
+    # ── 需求文档存档（requirement-docs.tar.gz，与项目一起 stage-in/out）──
+
+    def _save_requirement_docs(
+        self, *, login_name: str, sid: str, session_type: str, prefix: str,
+    ) -> None:
+        """打包 backend 权威目录的需求文档（源文件 + Agent 解析 .md）上传。"""
+        module = _module_for(session_type)
+        req_dir = requirement_dir(self._workspace_root / module / sid)
+        if not req_dir.is_dir() or not any(req_dir.iterdir()):
+            return
+        try:
+            data = collect_all_tar(req_dir)
+            if not data:
+                return
+            key = f"{prefix}/requirement-docs.tar.gz"
+            self._client.put_object(
+                self._bucket, key,
+                BytesIO(data), length=len(data),
+                content_type="application/gzip",
+            )
+            logger.info("已保存需求文档存档 (%d bytes): %s", len(data), key)
+        except Exception as exc:
+            logger.warning("保存需求文档存档失败（%s/%s）: %s", sid, session_type, exc)
+
+    def _restore_requirement_docs(
+        self, *, login_name: str, sid: str, module: str, workspace_dir: Path,
+    ) -> bool:
+        """把 requirement-docs.tar.gz 恢复到 backend 权威目录（与项目一起恢复）。"""
+        req_dir = requirement_dir(workspace_dir)
+        candidates = [
+            f"{login_name}/{module}/{sid}/requirement-docs.tar.gz",
+            f"{login_name}/{sid}/requirement-docs.tar.gz",  # 旧格式
+        ]
+        for cand in candidates:
+            key = f"{self._prefix}/{cand}" if self._prefix else cand
+            try:
+                resp = self._client.get_object(self._bucket, key)
+                data = resp.read()
+                resp.close()
+                resp.release_conn()
+                if data:
+                    extract_all_tar(req_dir, data)
+                    logger.info("已恢复需求文档: %s -> %s", cand, req_dir)
+                    return True
+            except S3Error:
+                continue
+            except Exception as exc:
+                logger.warning("恢复需求文档失败（%s）: %s", cand, exc)
         return False
 
     def _try_restore(

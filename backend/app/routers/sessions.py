@@ -25,14 +25,22 @@ from typing import AsyncGenerator
 
 log = logging.getLogger(__name__)
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
+from app.core.document_parser import (
+    MAX_UPLOAD_SIZE,
+    REQ_DIR_NAME,
+    build_requirement_context,
+    is_supported,
+    requirement_dir,
+)
 from app.deps import get_db, get_guip_user_info
+from app.pool.requirement_docs import reconcile_requirement_docs
 from app.deps import GuipUserInfo
 from app.models import (
     Conversation,
@@ -55,6 +63,7 @@ from app.schemas import (
     TurnListResponse,
     TurnResponse,
     TurnSubmitRequest,
+    UploadDocResponse,
 )
 from app.pool.admission import PoolAdmissionError, LoginQuotaExceeded
 from app.session.supervisor import CapacityFullError, SessionNotFound, get_supervisor
@@ -484,11 +493,22 @@ async def submit_turn_rest(
         raise HTTPException(status_code=409, detail="会话未活跃；请通过 WebSocket 重连")
     if live.busy:
         raise HTTPException(status_code=409, detail="当前正在处理对话轮次")
+    # 注入上传的需求说明文档：源文件路径 + read-document 解析提示
+    #（同名 .md 已存在时直接附解析内容，避免模型重复解析）。
+    text = body.text
+    if body.files:
+        # 预暖池会话：先把需求文档与对应会话容器双向同步——pull Agent
+        # 解析产物（.md）回 backend，push 源文件到容器（仅该会话容器
+        # 持有副本，其他池容器不可见）。
+        await reconcile_requirement_docs(live)
+        ctx = build_requirement_context(Path(live.cwd), body.files)
+        if ctx:
+            text = ctx + "\n\n" + text
     # 运行对话轮次直至完成（收集最终帧集合）。
     final_turn = None
     has_artifact = False
     async for frame in sup.stream_turn(
-        sid, body.text, db=db, permission_mode=body.permission_mode
+        sid, text, db=db, permission_mode=body.permission_mode
     ):
         if frame.get("type") == "turn_complete":
             has_artifact = bool(frame.get("has_artifact", False))
@@ -515,6 +535,100 @@ async def submit_turn_rest(
         started_at=final_turn.started_at,
         finished_at=final_turn.finished_at,
     )
+
+
+def _safe_upload_name(name: str) -> str:
+    """清洗需求文档上传文件名：仅保留 basename、过滤危险字符、保留中文。"""
+    base = Path(name).name.strip()
+    base = re.sub(r"[\\/:*?\"<>|\x00-\x1f]", "_", base)
+    return base[:200] or "document"
+
+
+@router.post("/{sid}/files", response_model=UploadDocResponse)
+async def upload_doc(
+    sid: uuid.UUID,
+    file: UploadFile = File(...),
+    user: GuipUserInfo = Depends(get_guip_user_info),
+    db: AsyncSession = Depends(get_db),
+) -> UploadDocResponse:
+    """上传需求说明文档（pdf / docx / pptx / html），仅保存源文件。
+
+    源文件保存在会话工作区**之外**的 module 级用户资料目录
+    ``{workspace_root}/{module}/requirement-docs/{sid}/``（与 Agent 项目产物
+    目录完全隔离，Agent 清空工作区不会误删）；解析由会话内 Agent 调用
+    read-document 技能完成（池容器恒携带该技能），解析产物输出到与源文件
+    同目录、同名 .md。后续 turn 提交时携带 ``files`` 字段，平台把源文件
+    **绝对路径** + 解析提示注入对话，引导 Agent 先解析再设计。
+    """
+    await _load_owned(sid, db, user.login_name)
+    sup = get_supervisor()
+    try:
+        live = sup.get(sid)
+    except SessionNotFound:
+        raise HTTPException(status_code=409, detail="会话未活跃；请刷新页面后重试")
+    if live.busy:
+        raise HTTPException(status_code=409, detail="当前正在处理对话轮次，请稍后重试")
+
+    filename = _safe_upload_name(file.filename or "document")
+    ext = Path(filename).suffix.lower()
+    if not is_supported(filename):
+        raise HTTPException(
+            status_code=400,
+            detail=f"不支持的文件类型：{ext or '(无扩展名)'}；支持 pdf / docx / pptx / html",
+        )
+    data = await file.read(MAX_UPLOAD_SIZE + 1)
+    if len(data) > MAX_UPLOAD_SIZE:
+        raise HTTPException(status_code=413, detail="文件过大（上限 20MB）")
+
+    req_dir = requirement_dir(Path(live.cwd))
+    await run_in_threadpool(req_dir.mkdir, parents=True, exist_ok=True)
+    src = req_dir / filename
+    # 同名覆盖：先清理旧的解析产物，避免 Agent 读到过期内容
+    (req_dir / (Path(filename).stem + ".md")).unlink(missing_ok=True)
+    await run_in_threadpool(src.write_bytes, data)
+
+    return UploadDocResponse(
+        filename=filename,
+        path=f"{REQ_DIR_NAME}/{filename}",
+        size=len(data),
+        # Agent 解析后的预期产物路径（与源文件同目录、同名 .md）
+        markdown_path=f"{REQ_DIR_NAME}/{Path(filename).stem}.md",
+        message="上传成功，Agent 将在对话中解析该文档",
+    )
+
+
+@router.delete("/{sid}/files")
+async def delete_doc(
+    sid: uuid.UUID,
+    filename: str = Query(..., min_length=1, max_length=255),
+    user: GuipUserInfo = Depends(get_guip_user_info),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, object]:
+    """删除已上传的需求说明文档（源文件与解析出的 markdown 一并清理）。"""
+    await _load_owned(sid, db, user.login_name)
+    sup = get_supervisor()
+    try:
+        live = sup.get(sid)
+    except SessionNotFound:
+        raise HTTPException(status_code=409, detail="会话未活跃；请刷新页面后重试")
+
+    safe = _safe_upload_name(filename)
+    req_dir = requirement_dir(Path(live.cwd)).resolve()
+    candidates = [
+        req_dir / safe,
+        req_dir / (Path(safe).stem + ".md"),
+    ]
+    removed = False
+    for p in candidates:
+        try:
+            if p.exists() and p.resolve().is_relative_to(req_dir):
+                p.unlink()
+                removed = True
+        except OSError:
+            pass
+    if not removed:
+        raise HTTPException(status_code=404, detail="文件未找到")
+    return {"deleted": True, "filename": safe}
 
 
 async def _iterfile(fileobj, start: int = 0, length: int | None = None, chunk: int = 1024 * 1024) -> AsyncGenerator[bytes, None]:

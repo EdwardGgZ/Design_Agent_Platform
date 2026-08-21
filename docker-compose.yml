@@ -116,7 +116,11 @@ services:
     volumes:
       # 源码只读挂载
       - ./backend:/opt/design-agent-backend:ro
-      # 会话诊断日志（后端调试）
+      # 会话诊断日志（后端调试）。注意：/workspaces 不再宿主机挂载——它是
+      # backend 容器私有可写层，需求文档/工作区运行态随容器重建清空，但已
+      # 随会话存档持久化到 MinIO（requirement-docs.tar.gz / 项目产物），
+      # 恢复会话时与项目一起 stage-in，容器重建不丢数据。池容器同样不挂载
+      # 共享卷，需求文档仅对应会话容器可见（物理隔离）。
       - ./data/logs:/workspaces/logs
       # docker.sock：预暖池创建 oh 会话容器所需（内网部署）
       - /var/run/docker.sock:/var/run/docker.sock

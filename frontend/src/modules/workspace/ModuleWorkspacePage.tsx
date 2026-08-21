@@ -6,11 +6,12 @@
 // - 右栏 ArtifactPreview（按 artifactMediaTypes 渲染 video/html/svg）
 // 无会话时展示 StartView（hero + 示例提示词 + 首条消息即建会话）。
 
-import { Loader2, Snowflake } from 'lucide-react';
+import { FileText, Loader2, Snowflake } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { ChangeEvent } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { mapCreateError } from '../../api/client';
-import { getSession } from '../../api/sessions';
+import { extractErrorDetail, mapCreateError } from '../../api/client';
+import { deleteSessionFile, getSession, uploadSessionFile } from '../../api/sessions';
 import { ApprovalModal } from '../../components/Approval/ApprovalModal';
 import { ChatView } from '../../components/Chat/ChatView';
 import { PolicySelector } from '../../components/Chat/PolicySelector';
@@ -21,6 +22,7 @@ import { useTurnHistory } from '../../hooks/useTurnHistory';
 import { getAgentByRoute, stripBasePath } from '../../platform/registry';
 import type { AgentDescriptor, SessionSummary } from '../../platform/types';
 import { useConversationStore } from '../../store/conversationStore';
+import type { UploadDocResponse } from '../../types/api';
 import { useSessionStore } from '../../store/sessionStore';
 import { useUiStore } from '../../store/uiStore';
 import type { PermissionPolicy, Session, SessionStatus, SessionType } from '../../types/session';
@@ -81,26 +83,93 @@ function WakeupNotice({ status }: { status: SessionStatus }) {
   );
 }
 
-/** 上传按钮（按 capabilities.upload 展示；暂不支持时明示，不做假上传）。 */
+/** 上传需求文档（pdf/docx/pptx/html）：后端保存源文件，Agent 在对话中
+ * 调用 read-document 技能解析为 markdown；上传成功后文件进入会话状态
+ * （uploadedDocs），随每次消息提交注入 Agent 作为需求说明。 */
+const UPLOAD_ACCEPT = '.pdf,.docx,.pptx,.html,.htm';
+/** 稳定空引用（避免 selector 每次返回新数组导致重渲染循环）。 */
+const EMPTY_DOCS: UploadDocResponse[] = [];
+
 function UploadButton({ sid }: { sid: string }) {
-  const notify = () =>
-    useConversationStore
-      .getState()
-      .addSystemMessage(sid, 'info', '文件上传暂不支持，敬请期待后续版本');
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [uploading, setUploading] = useState(false);
+  const uploadedDocs = useConversationStore((s) =>
+    sid ? (s.conversations[sid]?.uploadedDocs ?? EMPTY_DOCS) : EMPTY_DOCS,
+  );
+
+  const handlePick = useCallback(
+    async (e: ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      e.target.value = ''; // 清空以允许重复选择同一文件
+      if (!file || !sid) return;
+      setUploading(true);
+      try {
+        const doc = await uploadSessionFile(sid, file);
+        useConversationStore.getState().addUploadedDoc(sid, doc);
+        useConversationStore
+          .getState()
+          .addSystemMessage(sid, 'info', `需求文档「${doc.filename}」上传成功，Agent 将在对话中解析`);
+      } catch (err) {
+        const detail = (await extractErrorDetail(err)) ?? '上传失败';
+        useConversationStore.getState().addSystemMessage(sid, 'error', detail);
+      } finally {
+        setUploading(false);
+      }
+    },
+    [sid],
+  );
+
+  const handleDelete = useCallback(
+    async (doc: UploadDocResponse) => {
+      try {
+        await deleteSessionFile(sid, doc.filename);
+      } catch {
+        // 后端删除失败（文件已不存在等）也清理本地 chip，避免残留
+      }
+      useConversationStore.getState().removeUploadedDoc(sid, doc.path);
+    },
+    [sid],
+  );
+
   return (
-    <button
-      type="button"
-      className="btn-toolbar btn-upload"
-      onClick={notify}
-      title="上传文档（暂不支持）"
-    >
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-        <polyline points="17 8 12 3 7 8" />
-        <line x1="12" y1="3" x2="12" y2="15" />
-      </svg>
-      上传文档
-    </button>
+    <div className="upload-wrap">
+      <input
+        ref={inputRef}
+        type="file"
+        accept={UPLOAD_ACCEPT}
+        className="upload-input-hidden"
+        onChange={(e) => void handlePick(e)}
+        disabled={uploading}
+      />
+      <button
+        type="button"
+        className="btn-toolbar btn-upload"
+        onClick={() => inputRef.current?.click()}
+        disabled={uploading}
+        title="上传需求说明文档（pdf/docx/pptx/html），Agent 将在对话中调用 read-document 技能解析"
+      >
+        {uploading ? <Loader2 size={14} className="animate-spin" /> : <FileText size={14} />}
+        {uploading ? '上传中…' : '上传文档'}
+      </button>
+      {uploadedDocs.length > 0 && (
+        <div className="upload-chips" role="list" aria-label="已上传需求文档">
+          {uploadedDocs.map((doc) => (
+            <span key={doc.path} className="upload-chip" role="listitem" title={doc.path}>
+              <FileText size={12} />
+              <span className="upload-chip-name">{doc.filename}</span>
+              <button
+                type="button"
+                className="upload-chip-x"
+                onClick={() => void handleDelete(doc)}
+                title="移除该文档（不再随消息注入 Agent）"
+              >
+                ×
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }
 
