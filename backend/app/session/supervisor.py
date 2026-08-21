@@ -1539,7 +1539,7 @@ class SessionSupervisor:
                 # FAILED 也登记产物：崩溃可能发生在文件已写入之后（H6），
                 # 此时产物仍应保存并推送预览。
                 has_artifact = await self._register_artifacts(live, turn, db)
-                # 按技能保留策略裁剪超额的旧轮次产物（页面设计 10 轮、视频 2 轮等）
+                # 按技能保留策略裁剪超额的旧轮次产物（页面设计 10 轮、视频 1 轮等）
                 await self._prune_artifact_turns(live, db)
             await db.commit()
         except Exception as exc:
@@ -1625,7 +1625,7 @@ class SessionSupervisor:
 
         ``SkillConfig.retain_artifact_turns`` 定义保留最近 N 轮产物；更早轮次的
         产物会被删除，使 MinIO 中的产物与前端轮次切换条保持一致。
-        页面设计/流程图保留 10 轮，视频渲染仅保留当前轮 + 上一轮（体积大）。
+        页面设计/流程图保留 10 轮，视频渲染仅保留当前轮（体积大）。
         与 ``_register_artifacts`` 同事务（commit 前调用，autoflush 可见本轮行）。
         """
         try:

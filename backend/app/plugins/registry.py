@@ -156,9 +156,8 @@ def _register_builtins() -> None:
                 HYPERFRAMES_SYSTEM_PROMPT,
             ],
             workspace_base_name="video-workspace",
-            # 视频渲染产物体积大，仅保留当前轮 + 上一轮
-            retain_artifact_turns=2,
-            depends_on=["pptx-to-html"],
+            # 视频渲染产物体积大，仅保留当前轮
+            retain_artifact_turns=1,
         ),
         info=SkillInfo(
             type_name="hyperframes",

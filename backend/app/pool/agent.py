@@ -14,7 +14,7 @@
 存档策略（按会话类型，委托 skills 模块实现）:
   design-taste-frontend → project.tar.gz  （全工程，排除 node_modules/）
   drawio-skill          → diagrams.tar.gz （仅 .drawio / .png / .svg）
-  hyperframes           → videos.zip       （videos/ 目录）
+  hyperframes           → project.tar.gz  （全工程，排除 node_modules/）
 """
 
 from __future__ import annotations
@@ -134,8 +134,8 @@ def _sync_skills(session_type: str) -> None:
     """按 session_type 把所需技能复制到容器技能目录（按需分发）。
 
     技能源 /skills 由宿主机 skills/ 只读挂载（唯一技能挂载点，热更新，
-    无需重建镜像）；目标目录与 oh-wrapper.sh 保持一致。依赖映射：
-    hyperframes → pptx-to-html（SkillConfig.depends_on）。
+    无需重建镜像）；目标目录与 oh-wrapper.sh 保持一致。仅分发技能自身
+    （SkillConfig.depends_on 当前为空，无额外依赖）。
     """
     try:
         from app.plugins.registry import get_skill_config
@@ -671,8 +671,8 @@ def _build_control_app() -> FastAPI:
             extra_args = body.get("extra_args") or []
 
             # 第一步：按会话类型恢复存档
-            # 技能按需分发（F1）：启动前确保容器技能目录含目标技能及其依赖
-            # （hyperframes → pptx-to-html），否则 oh 无法加载技能执行任务。
+            # 技能按需分发（F1）：启动前确保容器技能目录含目标技能，
+            # 否则 oh 无法加载技能执行任务。
             _sync_skills(session_type)
             module = _workspace_module(session_type)
             workspace_dir = WORKSPACE_ROOT / module / session_id
