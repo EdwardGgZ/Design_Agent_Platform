@@ -14,7 +14,7 @@
 存档策略（按会话类型，委托 skills 模块实现）:
   design-taste-frontend → project.tar.gz  （全工程，排除 node_modules/）
   drawio-skill          → diagrams.tar.gz （仅 .drawio / .png / .svg）
-  hyperframes           → videos.zip       （videos/ 目录）
+  hyperframes           → project.tar.gz  （全工程，排除 node_modules/）
 """
 
 from __future__ import annotations
@@ -134,7 +134,6 @@ def _session_state_dir(session_id: str, module: str = "workspace") -> Path:
 
 # 所有池容器恒携带的通用技能（跨会话类型能力，如需求文档解析）
 COMMON_SKILLS = ("read-document",)
-
 
 def _sync_skills(session_type: str) -> None:
     """把所需技能复制到容器技能目录（按需分发）。

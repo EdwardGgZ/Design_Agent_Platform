@@ -86,6 +86,7 @@ services:
       - 'MODELS=${MODELS:-[]}'
       # 会话运行时 / 预暖池（warm_pool 模式启动时预热 WARM_POOL_SIZE 个容器）
       - SESSION_RUNTIME=${SESSION_RUNTIME:-warm_pool}
+      - SESSION_IMAGE=${SESSION_IMAGE:-design-agent-backend:latest}
       - WARM_POOL_SIZE=${WARM_POOL_SIZE:-3}
       - WARM_POOL_NETWORK=${WARM_POOL_NETWORK:-design-agent-platform_default}
       # 单轮对话超时：设计技能完整轮次（模板探索+生成+截图验证）常超
@@ -113,6 +114,18 @@ services:
       - S3_REGION=us-east-1
       - S3_ACCESS_KEY=${MINIO_ACCESS_KEY:-dap}
       - S3_SECRET_KEY=${MINIO_SECRET_KEY:-123456}
+      # Qwen 语音服务（可选）：QwenTTS 克隆 TTS / QwenASR 远端转写。
+      # backend 为中转站，真正消费者是池/会话容器内 oh 进程（透传链路见
+      # skills/docs/hyperframes-skill-openharness-patches.md §5.3）。
+      - QWENTTS_URL=${QWENTTS_URL:-}
+      - QWENTTS_REF_AUDIO=${QWENTTS_REF_AUDIO:-}
+      - QWENTTS_REF_TEXT=${QWENTTS_REF_TEXT:-}
+      - QWENTTS_VOICE=${QWENTTS_VOICE:-}
+      - QWENTTS_CLONE_SCRIPT=${QWENTTS_CLONE_SCRIPT:-}
+      - QWENASR_URL=${QWENASR_URL:-}
+      - QWENASR_MODEL=${QWENASR_MODEL:-}
+      - QWENASR_TRANSCRIBE_PATH=${QWENASR_TRANSCRIBE_PATH:-}
+      - QWENASR_TIMEOUT_MS=${QWENASR_TIMEOUT_MS:-}
     volumes:
       # 源码只读挂载
       - ./backend:/opt/design-agent-backend:ro
@@ -127,6 +140,11 @@ services:
       # 技能目录（唯一技能挂载点：平台 /skills 读取；oh-wrapper 与池容器
       # 分发同源，热更新）
       - ./skills:/skills:ro
+      # QwenTTS 参考音频（只读，可选覆盖）：默认即 skills/hyperframes/assets/tts-ref
+      # （随 /skills 挂载，容器内可直接用 /skills/hyperframes/assets/tts-ref/... 路径，
+      # 无需本挂载）；仅当参考音频放在仓库外时才设 QWENTTS_REF_AUDIO_HOST_DIR 覆盖，
+      # 此时 QWENTTS_REF_AUDIO 指向容器内 /opt/tts-ref/ 下路径。
+      - ${QWENTTS_REF_AUDIO_HOST_DIR:-./skills/hyperframes/assets/tts-ref}:/opt/tts-ref:ro
 
   # ---- 前端（反代 backend :8001）----
   # 访问：http://localhost:5175

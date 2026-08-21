@@ -56,7 +56,7 @@ node skills/media-use/audio/scripts/heygen-tts.mjs --list   # public starfish vo
 
 ## QwenTTS (local deployment)
 
-When `$QWENTTS_URL` is set (e.g. `http://localhost:8091`), QwenTTS becomes the highest-priority provider. Served via vLLM-Omni with the `Qwen/Qwen3-TTS-12Hz-1.7B-Base` voice-clone model; synthesis is delegated to the clone script `qwen3_tts_clone.py` (baked into the image at `/opt/qwen3-tts-script/`).
+When `$QWENTTS_URL` is set (e.g. `http://<gpu-host>:8091`), QwenTTS becomes the highest-priority provider. Served via vLLM-Omni with the `Qwen/Qwen3-TTS-12Hz-1.7B-Base` voice-clone model; synthesis is delegated to the clone script `qwen3_tts_clone.py` (mounted into every session container at `/skills/hyperframes/qwen3-tts/qwen3_tts_clone.py`).
 
 ### How it works (voice clone via script)
 
@@ -72,7 +72,7 @@ When `$QWENTTS_URL` is set (e.g. `http://localhost:8091`), QwenTTS becomes the h
 | `QWENTTS_REF_AUDIO`     | Yes      | —                                             | Reference audio path inside the container (wav/mp3/flac/ogg, 1–30s) |
 | `QWENTTS_REF_TEXT`      | Yes      | —                                             | Transcript of the reference audio (ICL clone)   |
 | `QWENTTS_VOICE`         | No       | content-hash `clone_<sha1>`                   | Explicit voice name override (rarely needed)    |
-| `QWENTTS_CLONE_SCRIPT`  | No       | `/opt/qwen3-tts-script/qwen3_tts_clone.py`    | Clone script path override                      |
+| `QWENTTS_CLONE_SCRIPT`  | No       | `/skills/hyperframes/qwen3-tts/qwen3_tts_clone.py` | Clone script path override                      |
 
 ### Notes
 

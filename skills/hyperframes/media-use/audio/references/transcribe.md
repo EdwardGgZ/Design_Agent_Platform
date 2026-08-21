@@ -11,7 +11,7 @@ OpenAI-compatible `vllm serve`) + Qwen3-ForcedAligner. One
 `POST /transcribe` (multipart) returns `{language, text, words}` with word-level
 timestamps in seconds on a global timeline; long audio is chunked and
 offset-merged server-side, so clients always upload the complete file.
-Deployment reference: `Qwen3-ASR-Script/` at the repo root (default models:
+Deployment reference: `skills/hyperframes/qwen3-asr/` (default models:
 `Qwen/Qwen3-ASR-1.7B` for transcription+LID, `Qwen/Qwen3-ForcedAligner-0.6B`
 for alignment only).
 

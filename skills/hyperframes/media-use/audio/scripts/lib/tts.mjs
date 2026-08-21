@@ -259,7 +259,7 @@ const QWENTTS_LANG_FULL_NAME = {
   fr: "French", ru: "Russian", pt: "Portuguese", es: "Spanish", it: "Italian",
 };
 
-const QWENTTS_CLONE_SCRIPT_DEFAULT = "/opt/qwen3-tts-script/qwen3_tts_clone.py";
+const QWENTTS_CLONE_SCRIPT_DEFAULT = "/skills/hyperframes/qwen3-tts/qwen3_tts_clone.py";
 
 async function synthesizeQwenTTS({ text, voiceId, lang, wavAbs }) {
   const apiBase = (process.env.QWENTTS_URL || "").replace(/\/+$/, "");
