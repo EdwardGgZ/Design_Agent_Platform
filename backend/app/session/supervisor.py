@@ -488,6 +488,11 @@ class SessionSupervisor:
             cwd = Path(settings.workspace_root) / module / str(conv.id)
         cwd.mkdir(parents=True, exist_ok=True)
         session_id = conv.session_id or derive_session_id(cwd)
+        extra_args = json.loads(conv.extra_args or "[]")
+        # 恢复路径同样重放模型网关（幂等）：历史会话的 extra_args 可能
+        # 缺失 --api-key/--base-url（网关功能上线前创建的会话），若不重新
+        # 注入，spawn 将无凭据可用（且容器内 settings.json 可能不存在）。
+        extra_args = self._apply_model_gateway(extra_args)
         # 与 create_session 相同的「后端启动前 stage-in」保证（WS-B）。
         live = LiveSession(
             sid=conv.id,
@@ -496,7 +501,7 @@ class SessionSupervisor:
             session_id=session_id,
             session_type=conv.session_type,
             permission_policy=conv.permission_policy,
-            extra_args=json.loads(conv.extra_args or "[]"),
+            extra_args=extra_args,
             epoch=0,
         )
         live._turn_index = conv.turn_count
@@ -638,12 +643,20 @@ class SessionSupervisor:
                 session_type=live.session_type.value if live.session_type else "unknown",
                 env_overrides=self._backend_env(live.login_name, live.session_id),
             )
+        live.process = proc
+        # 预暖池槽位索引提前登记到 live（而非挂在 process 上）：
+        # teardown 会把 process 置 None，若索引只在 process 上，后续
+        # _release_warm_pool_if_needed 将无法归还容器（池耗尽根因）。
+        live.warm_pool_index = getattr(proc, "warm_pool_index", None)
         try:
             await proc.start()
             adapter = ProtocolAdapter(proc)
             await adapter.start()
         except BaseException:
+            # 启动失败同样归还预暖池容器槽位（H1 归还链），否则容器
+            # 永久 ACTIVE → 池耗尽（“无空闲容器可用”）。
             await self.pool.release(live.sid)
+            await self._release_warm_pool_if_needed(live)
             raise
 
         await log_stream.log_event(
@@ -651,11 +664,6 @@ class SessionSupervisor:
             f"[lifecycle] backend process started (runtime={settings.session_runtime})",
         )
 
-        live.process = proc
-        # 预暖池槽位索引提前登记到 live（而非挂在 process 上）：
-        # teardown 会把 process 置 None，若索引只在 process 上，后续
-        # _release_warm_pool_if_needed 将无法归还容器（池耗尽根因）。
-        live.warm_pool_index = getattr(proc, "warm_pool_index", None)
         live.adapter = adapter
         live.state = transition(live.state, SessionState.WARM) if resume else SessionState.WARM
         SESSIONS_LIVE.inc()
@@ -678,6 +686,9 @@ class SessionSupervisor:
             await self._cancel_helpers(live)
             await proc.kill_group()  # idempotent; on EOF the process is gone
             await self.pool.release(live.sid)  # idempotent slot release (WS-D)
+            # H1 归还链：ready 失败路径同样归还预暖池容器，否则槽位
+            # 永久 ACTIVE → “无空闲容器可用（池大小=N）”。
+            await self._release_warm_pool_if_needed(live)
             raise
 
     async def _await_ready(self, live: LiveSession, timeout: float = 15.0) -> None:
