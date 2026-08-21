@@ -10,7 +10,7 @@
 
 ### 1.1 架构：单镜像 + 技能运行时挂载（与原项目的根本差异）
 
-本项目只有**一个后端镜像**（仓库根 `Dockerfile`，多阶段构建，产出 `design-agent-backend:latest`），**技能不 bake 进镜像**：
+本项目只有**一个后端镜像**（仓库根 `Dockerfile`，多阶段构建，产出 `design-agent-platform:latest`，后端容器与预暖池容器共用），**技能不 bake 进镜像**：
 
 ```
 仓库根/                          # 构建上下文
@@ -88,7 +88,7 @@
 3. **重新应用补丁**：按本文档 §3（QwenTTS）、§15（QwenASR）逐文件打回。补丁判据：文件内容含 `qwen` / `QWENTTS` / `QWENASR` 的才是 OpenHarness 定制（须手动打回）；其余 HeyGen/ElevenLabs/Kokoro/BGM/SFX 逻辑是上游自带。
 4. **同步配置**：按 §5 核对 `.env.example` / `docker-compose.yml`。
 5. **验证**：按 §6（全部在容器内执行，遵守「测试仅在已有镜像内跑」的项目规则）。
-6. **无需重建镜像**：技能走挂载热更新；仅当 Dockerfile/backend 变化时才重建 `design-agent-backend:latest`。
+6. **无需重建镜像**：技能走挂载热更新；仅当 Dockerfile/backend 变化时才重建 `design-agent-platform:latest`。
 
 ---
 
@@ -388,10 +388,10 @@ runtime 阶段另有两套 chrome 互不干扰：
 
 ### 5.1 镜像 tag
 
-本项目统一 `design-agent-backend:latest`（`docker-compose.yml` 的 `image`），无原项目的四段式版本 tag（`v0.1.9_v0.7.77_v1.5_v2.1`）体系。技能不进镜像，改 skill **不需要**重建镜像；重建仅发生在 Dockerfile / backend 代码变化时：
+本项目统一 `design-agent-platform:latest`（后端容器与预暖池容器共用：`docker-compose.yml` 的 `image` 与 `SESSION_IMAGE` 默认值、`backend/app/config.py` 的 `session_image` 均为该 tag），无原项目的四段式版本 tag（`v0.1.9_v0.7.77_v1.5_v2.1`）体系。技能不进镜像，改 skill **不需要**重建镜像；重建仅发生在 Dockerfile / backend 代码变化时：
 
 ```bash
-docker build -t design-agent-backend:latest .
+docker build -t design-agent-platform:latest .
 ```
 
 ### 5.2 `.env.example` — Qwen 语音服务变量（2026-08-20 已加）
@@ -548,7 +548,7 @@ pptx-to-html 不是 HyperFrames skill，但是 hyperframes 的技能依赖（`oh
 | Qwen3 脚本目录 | `hyperframes_github_skills/Qwen3-{TTS,ASR}-Script/`（与 skill 同级；.dockerignore 排除 + 单独 COPY） | `skills/hyperframes/qwen3-{tts,asr}/`（hyperframes 技能目录**内部**，随 `/skills` 挂载自动进容器，无需 COPY/.dockerignore） |
 | 克隆脚本容器内路径 | `/opt/qwen3-tts-script/qwen3_tts_clone.py`（Dockerfile.fix COPY） | `/skills/hyperframes/qwen3-tts/qwen3_tts_clone.py`（挂载即得） |
 | 技能进容器 | Docker COPY → `/opt/oh-skills-builtin/` → wrapper 先删后拷 → `/root/.openharness/skills/` | 不 bake：compose 挂载 `./skills:/skills:ro` → 池容器 bind `/skills:ro` → `_sync_skills` / `oh-wrapper.sh` 按需复制 |
-| 镜像构建 | 主 Dockerfile + `Dockerfile.fix` 增量层，四段式 tag | 单多阶段 Dockerfile，`design-agent-backend:latest` |
+| 镜像构建 | 主 Dockerfile + `Dockerfile.fix` 增量层，四段式 tag | 单多阶段 Dockerfile，`design-agent-platform:latest` |
 | 技能热更新 | 需补丁层重建 | 改 `skills/` 即生效 |
 | httpx 安装 | `Dockerfile.fix` 装进 venv | 已在 `/opt/venv`（Dockerfile builder） |
 | bundled chrome 兜底 | Dockerfile + Dockerfile.fix 两处 ensure | Dockerfile 已有（§4） |
