@@ -70,7 +70,7 @@ const AGENTS: AgentDescriptor[] = [
     sessionType: 'hyperframes',
     theme: { iconClass: 'icon-video' },
     artifactMediaTypes: ['video/mp4'],
-    capabilities: { modelSwitch: true, approvals: true, upload: true },
+    capabilities: { modelSwitch: true, approvals: true, upload: true, multiRoundPreview: false },
     providers: videoAdapter,
     page: ModuleWorkspacePage,
     spaceTabLabel: '文本生成视频',

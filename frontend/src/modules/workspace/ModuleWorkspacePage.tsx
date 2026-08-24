@@ -513,6 +513,7 @@ export function ModuleWorkspacePage() {
           setActiveTurn(turn);
         }}
         mediaType={mediaType}
+        showTurnSwitcher={agent?.capabilities.multiRoundPreview ?? true}
       />
 
     </section>

@@ -218,6 +218,9 @@ export interface AgentCapabilities {
   approvals: boolean;
   /** 是否支持文件上传（false → UI 呈现「暂不支持」）。 */
   upload: boolean;
+  /** 预览面板是否提供多轮产物切换条（false → 仅显示当前/最新轮）。默认 true。
+   * 文本生成视频域为 false：视频产物按轮重生成，预览只展示最新一轮。 */
+  multiRoundPreview?: boolean;
 }
 
 export interface AgentProviders {
