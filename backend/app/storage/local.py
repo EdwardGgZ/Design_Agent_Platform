@@ -1,7 +1,7 @@
 """本地文件系统产物存储（共享卷 / NFS）。
 
 镜像 ``service/app/storage/local.py``。产物按 ``<session_id>/<turn_index>/<filename>``
-存放在配置的 video_dir 下。
+存放在配置的 artifact_dir 下。
 """
 
 import shutil
@@ -15,7 +15,7 @@ class LocalArtifactStorage:
     """将产物存储在由共享卷或 NFS 挂载的本地目录中。"""
 
     def __init__(self, root: Path | None = None) -> None:
-        self._root = root or settings.video_dir
+        self._root = root or settings.artifact_dir
         self._root.mkdir(parents=True, exist_ok=True)
 
     def save(self, key: str, src: Path) -> str:

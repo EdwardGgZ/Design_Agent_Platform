@@ -40,7 +40,7 @@ class Settings(BaseSettings):
     db_url: str = "postgresql+asyncpg://localhost:5432/oh"
 
     # ── 存储 ──
-    video_dir: Path = Path("/var/openharness/videos")
+    artifact_dir: Path = Path("/var/openharness/artifacts")
     workspace_root: Path = Path("/workspaces")
     # 工作区同步忽略模式（逗号分隔），注入预暖池容器作为 WORKSPACE_SYNC_IGNORE
     workspace_sync_ignore: str = "node_modules,.venv,.git,__pycache__,.DS_Store"
@@ -100,9 +100,9 @@ class Settings(BaseSettings):
     # 单个后端事件有效载荷最大字节数（超大的拒绝解析）
     backend_event_max_bytes: int = 1048576
 
-    # ── API / 认证已移除 ──
+    # ── API / 认证 ──
     # 服务端口由 uvicorn 启动器控制（compose entrypoint：8001，单 worker）。
-    # 不再需要 API Key 认证。用户身份由前端通过
+    # 无 API Key 认证；用户身份由前端通过
     # X-User-Login-Name 头传递（GUIP SDK 或 URL ?User=xxx）。
 
     # ── 租户配额 ──

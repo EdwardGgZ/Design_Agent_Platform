@@ -107,7 +107,7 @@ def _to_response(conv: Conversation, request: Request) -> SessionResponse:
     if conv.status != SessionStatus.CLOSED:
         ws_url = f"/v1/sessions/{conv.id}/ws"
     # read_only：终结态（closed）或已软删除的会话仅可查看历史，不可交互。
-    # 由生命周期阶段派生（不再依赖独立列）；deleted 会话虽默认隐藏于列表，
+    # 由生命周期阶段 + deleted 标记派生；deleted 会话虽默认隐藏于列表，
     # 若按 id 直接访问同样为只读。
     read_only = conv.deleted or conv.status == SessionStatus.CLOSED
     return SessionResponse(
@@ -137,7 +137,7 @@ async def _load_owned(
     参考 ppt_agent 的用户区分：login_name 由前端传递（X-User-Login-Name 头 /
     WS query param），所有数据访问按该维度隔离；不匹配返回 404
     （不泄露会话存在性）。身份头由中间件/依赖强制非空（缺失 401），
-    因此不再有空值跳过归属校验的兜底。
+    无空值跳过归属校验的兜底。
     """
     conv = await db.get(Conversation, sid)
     if conv is None or conv.login_name != login_name:
@@ -280,16 +280,16 @@ async def create_session(
             )
 
     sup = get_supervisor()
-    # 用户身份以服务端可信头为准（X-User-Login-Name），body 不再接收
-    # login_name/user_name 兑底（参考 ppt_agent：login_name 由前端获取）。
+    # 用户身份以服务端可信头为准（X-User-Login-Name），body 不接收
+    # login_name/user_name（参考 ppt_agent：login_name 由前端获取）。
     login_name = user.login_name
     user_name = user.user_name
     # 租户级每日创建配额（SS-18），在配额锁（SS-3）下执行。
     # 按 login_name 统计当日创建数（每用户配额，非全局计数）。
-    # 并发配额 + 容量检查已移入 ContainerPool.acquire（WS-D）：
-    # 其 check-and-claim 区域在事件循环内是原子的，因此此前锁保护的
-    # TOCTOU 漏洞不再存在——而在可能排队等待的 create 期间持有锁
-    # 会将每个租户的创建串行化，破坏 FIFO 队列语义。
+    # 并发配额 + 容量检查在 ContainerPool.acquire（WS-D）内完成：
+    # 其 check-and-claim 区域在事件循环内是原子的，无需额外加锁；
+    # 在可能排队等待的 create 期间持有锁会将每个租户的创建串行化，
+    # 破坏 FIFO 队列语义。
     async with sup.quota_lock:
         if settings.tenant_max_daily > 0:
             day_start = datetime.combine(
@@ -394,8 +394,7 @@ async def delete_session(
         except Exception:  # noqa: BLE001 - 产物清理失败不应阻断软删
             log.warning("删除会话 %s 产物失败: %s", sid, art.storage_key)
     # 3) 会话归档一并清理（H2：容器内存档 key 以 derive session_id 为准，
-    # 与 SessionStore 的 {login_name}/{sid} 布局一致；不再依赖废弃的
-    # minio_session_path 列）。
+    # 与 SessionStore 的 {login_name}/{sid} 布局一致）。
     try:
         from app.store.session import SessionStore
 
@@ -409,8 +408,8 @@ async def delete_session(
     except Exception:  # noqa: BLE001
         log.warning("删除会话 %s 归档失败", sid)
     # 4) 软删除：仅标记 deleted，保留对话与文件元数据（仍可按 id 回看）。
-    # 不覆盖 status —— 原生命周期状态保持不变，deleted 才是删除的权威信号，
-    # 与 status 解耦（CLOSED 不再兼承载"已删除"语义）。
+    # 不覆盖 status —— 生命周期状态保持不变，deleted 才是删除的权威信号，
+    # 与 status 解耦（"已删除"由 deleted 独立承载）。
     conv.deleted = True
     await db.commit()
     return DeleteResponse(

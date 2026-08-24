@@ -97,7 +97,7 @@ class WarmPoolBackend:
         pool-agent 在 oh stdout EOF 时会广播诊断行
         ``[pool-agent] oh 子进程已退出 (exit code=X)``，_read_ws 解析后
         存入 ``self._exit_code``；读取任务结束（EOF 哨兵已入队）后返回它，
-        不再硬编码返回 0 —— 否则后端记录的 "exit=0" 毫无诊断价值。
+        返回真实退出码，避免后端误记 "exit=0" 而失去诊断价值。
         """
         if self._read_task:
             try:

@@ -242,7 +242,7 @@ class ContainerPool:
             from app.pool.bridge import WarmPoolBackend
 
             # 槽位索引由 WarmPoolBackend 正式属性承载（warm_pool_index），
-            # 供 supervisor 归还链使用（H1），不再 setattr 临时挂载。
+            # 供 supervisor 归还链使用（H1）。
             return WarmPoolBackend(slot=warm_slot)
         except Exception:
             await wp.release(warm_slot.index)

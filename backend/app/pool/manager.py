@@ -232,7 +232,7 @@ class WarmPool:
             me = socket.gethostname()
             if me:
                 container = await self._docker.containers.get(me)  # type: ignore[union-attr]
-                # aiodocker 0.27：DockerContainer 的 inspect 为 show()（旧版 inspect 不存在）
+                # aiodocker 0.27+：DockerContainer 的 inspect 为 show()
                 info = await container.show()
                 if info:
                     return info

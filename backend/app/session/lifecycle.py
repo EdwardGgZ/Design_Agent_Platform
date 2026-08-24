@@ -59,7 +59,6 @@ def is_live_process(state: SessionState) -> bool:
 
 # ── 允许的转换表 ──────────────────────────────────────────────────────
 
-# 原文 "alphabetically sorted" — 完全重构后不再适用，保留此注释仅作说明。
 _ALLOWED: dict[SessionState, set[SessionState]] = {
     SessionState.UNKNOWN: {SessionState.COLD},
     SessionState.RESERVED: {SessionState.CREATING, SessionState.COLD, SessionState.WARM},

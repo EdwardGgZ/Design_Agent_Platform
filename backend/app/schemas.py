@@ -28,7 +28,7 @@ class SessionCreateRequest(BaseModel):
     # 建会话时把 --model <name> 注入此列表。后端需接收并与 extra_args 合并。
     extra_oh_args: list[str] = Field(default_factory=list, max_length=50)
     # 用户身份（login_name/user_name）统一由前端经 X-User-Login-Name /
-    # X-User-Name 头传递（参考 ppt_agent），此处不再接收 body 兜底。
+    # X-User-Name 头传递（参考 ppt_agent），后端不接收 body 兜底。
 
     @field_validator("extra_args", "extra_oh_args")
     @classmethod
@@ -99,7 +99,7 @@ class SessionResponse(BaseModel):
     last_active_at: datetime
     ws_url: str | None = None
     # 对终结态（CLOSED）或已软删除（deleted）的会话为 True——仅可查看历史，
-    # 不可继续交互。由生命周期阶段 + deleted 标记派生，不再依赖独立列。
+    # 不可继续交互。由生命周期阶段 + deleted 标记派生。
     read_only: bool = False
     # GUIP 用户身份
     login_name: str = ""

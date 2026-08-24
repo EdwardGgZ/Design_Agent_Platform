@@ -1,7 +1,6 @@
 """会话编排层 —— 生命周期管理 + 多节点路由 + 日志流。
 
-旧模块维护说明：
-  以下子模块已迁移到新架构，保留此文件作为向后兼容重导出:
+为兼容旧导入路径，此处重导出新架构下的公共接口:
     协议/适配器/产物/凭证 → app.core
     运行时（进程/容器/工厂）→ app.runtime
     预暖池（管理器/准入/代理/桥接）→ app.pool
@@ -18,8 +17,8 @@ from app.core.protocol import (  # noqa: F401
 )
 from app.core.adapter import ProtocolAdapter  # noqa: F401
 from app.core.artifacts import (  # noqa: F401
-    OutputNotFoundError, VideoMeta,
-    locate_output_file, probe_mp4, probe_mp4_async,
+    OutputNotFoundError, ArtifactMeta,
+    locate_output_file, probe_output, probe_output_async,
 )
 from app.core.credentials import resolve_provider_credential  # noqa: F401
 

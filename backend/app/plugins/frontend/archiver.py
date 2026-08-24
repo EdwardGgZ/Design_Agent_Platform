@@ -15,7 +15,7 @@ class FrontendArchiver:
 
     存档: 整个工作空间打包为 project.tar.gz，排除 node_modules 等。
     恢复: 解压 project.tar.gz 到工作空间根目录。
-    兼容: 若新旧归档都不存在，尝试旧版 workspace.tar.gz。
+    兼容: project.tar.gz 缺失时回退读取 workspace.tar.gz 格式。
     """
 
     ARCHIVE_NAME = "project.tar.gz"

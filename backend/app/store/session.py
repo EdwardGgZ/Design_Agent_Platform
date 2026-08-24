@@ -21,7 +21,7 @@
 
 需求文档随会话一起持久化到 MinIO（backend 权威目录
 ``{workspace_root}/{module}/requirement-docs/{sid}/`` 打包上传）；恢复会话
-时与工作产物一起 stage-in。宿主机不再挂载工作区卷，容器重建不丢数据。
+时与工作产物一起 stage-in。宿主机不挂载工作区卷，容器重建不丢数据。
 桶级生命周期规则（ILM）按 settings.session_archive_retention_days 过期
 清理全部会话对象（项目产物 + 需求文档 + 快照 + 元数据），实现一月一清。
 """

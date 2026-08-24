@@ -45,7 +45,7 @@ from app.observability.metrics import SESSIONS_LIVE, track_turn
 from app.core import credentials
 from app.session import logs as log_stream
 from app.core.adapter import ProtocolAdapter
-from app.core.artifacts import VideoMeta, locate_output_file, probe_mp4_async
+from app.core.artifacts import ArtifactMeta, locate_output_file, probe_output_async
 from app.session.lifecycle import IllegalTransition, SessionState, is_live_process, transition
 from app.pool.admission import (  # noqa: F401
     CapacityFullError,
@@ -480,7 +480,7 @@ class SessionSupervisor:
         if conv.workspace_path:
             cwd = Path(conv.workspace_path)
         else:
-            # 历史会话无 workspace_path 时按模块分层重建
+            # 会话无 workspace_path 时按模块分层重建
             try:
                 module = get_skill_config(conv.session_type).workspace_base_name
             except Exception:
@@ -489,9 +489,9 @@ class SessionSupervisor:
         cwd.mkdir(parents=True, exist_ok=True)
         session_id = conv.session_id or derive_session_id(cwd)
         extra_args = json.loads(conv.extra_args or "[]")
-        # 恢复路径同样重放模型网关（幂等）：历史会话的 extra_args 可能
-        # 缺失 --api-key/--base-url（网关功能上线前创建的会话），若不重新
-        # 注入，spawn 将无凭据可用（且容器内 settings.json 可能不存在）。
+        # 恢复路径同样重放模型网关（幂等）：extra_args 可能缺失
+        # --api-key/--base-url，重新注入保证 spawn 有凭据可用
+        # （且容器内 settings.json 可能不存在）。
         extra_args = self._apply_model_gateway(extra_args)
         # 与 create_session 相同的「后端启动前 stage-in」保证（WS-B）。
         live = LiveSession(
@@ -525,8 +525,8 @@ class SessionSupervisor:
         live.state = SessionState.CREATING
         self._sessions[conv.id] = live
         # Resume 语义（session-history-switch D10）：新的 live 进程必须恢复
-        # 源会话的对话上下文。恢复决策不再是硬编码，而是走统一的 recovery
-        # 策略（快照是否存在 + 已完成对话轮次数量）。一个会话若
+        # 源会话的对话上下文。恢复决策走统一的 recovery 策略
+        # （快照是否存在 + 已完成对话轮次数量）。一个会话若
         # 有已完成对话轮次但无快照时，此处抛出 RecoveryFailedError，
         # 不会静默以全新对话 spawn。
         import app.session.recovery as recovery
@@ -698,8 +698,7 @@ class SessionSupervisor:
         ``tasks_snapshot``；若留在队列中，第一轮对话会将其作为帧重新发出。
         我们在此处消费它们，使第一轮对话只看到自身的事件。
 
-        失败语义（规范 session-credential-gateway-hardening D5）—— 旧的
-        静默放行已移除：
+        失败语义（规范 session-credential-gateway-hardening D5）：
 
         - ``ready`` 之前的 stdout EOF（后端退出，例如缺少 credential）
           -> 携带退出码的 :class:`BackendProcessError`；
@@ -760,7 +759,7 @@ class SessionSupervisor:
                         await live.adapter.events.put(extra)
                         break
                 # 启动排空完成即就绪：运行时（pump_ready / stream_turn 就绪泵）
-                # 直接读标志，不再等待事件流中的 ready（已被本处消费）。
+                # 直接读标志（ready 事件已被本处消费）。
                 live.ready = True
                 await log_stream.log_event(
                     str(live.sid), "info", "[lifecycle] backend ready"
@@ -969,8 +968,7 @@ class SessionSupervisor:
         if conv_row is not None:
             live._turn_index = conv_row.turn_count
         # 单一决策入口：快照存在性 + 已完成的对话轮次数。
-        # 无快照 + 有已完成轮次 → RecoveryFailedError（不 spawn）；
-        # 此前内联的 ``turn_count == 0`` 回退逻辑已归并至此。
+        # 无快照 + 有已完成轮次 → RecoveryFailedError（不 spawn）。
         import app.session.recovery as recovery
 
         decision = await recovery.resolve_for_conversation(
@@ -1283,8 +1281,8 @@ class SessionSupervisor:
             yield {"type": "turn_complete", "turn_index": turn_index, "interrupted": True, "has_artifact": has_artifact}
             raise
         except ConnectionError as exc:
-            # 桥接断开（write_line 不再静默丢弃）：立即终结轮次并收敛 COLD，
-            # 客户端重连走 re-arm 重建 —— 不再让用户等到 turn_timeout。
+            # 桥接断开（write_line 失败即报错，不静默丢弃）：立即终结轮次并收敛 COLD，
+            # 客户端重连走 re-arm 重建 —— 避免用户空等到 turn_timeout。
             log.warning("turn %s bridge broken: %s", live.sid, exc)
             await log_stream.log_event(
                 str(live.sid), "error",
@@ -1618,7 +1616,7 @@ class SessionSupervisor:
                     return False
                 art_name = src.name
                 try:
-                    meta = await probe_mp4_async(src)
+                    meta = await probe_output_async(src)
                 except Exception:
                     meta = None
             storage = storage_for_kind(settings.storage_kind)
@@ -1698,7 +1696,7 @@ class SessionSupervisor:
 
     async def _pull_artifact_from_pod(
         self, slot: Any, live: LiveSession, stdout_blob: str
-    ) -> tuple[VideoMeta | None, Path | None, str]:
+    ) -> tuple[ArtifactMeta | None, Path | None, str]:
         """从池容器控制 API 拉取本轮产物字节。
 
         返回 (meta, 临时文件路径, 原始文件名)；未找到/失败时返回 (None, None, "")。
@@ -1732,7 +1730,7 @@ class SessionSupervisor:
         if not data:
             return None, None, ""
         art_name = unquote(headers.get("X-Arti-Filename", "artifact.mp4"))
-        meta = VideoMeta(file_size_bytes=len(data))
+        meta = ArtifactMeta(file_size_bytes=len(data))
         try:
             meta.duration_seconds = float(headers["X-Arti-Duration"])
         except (KeyError, ValueError):

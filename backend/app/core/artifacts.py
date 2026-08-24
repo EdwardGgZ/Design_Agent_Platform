@@ -1,7 +1,8 @@
-"""按轮对话产物定位 —— MP4 输出文件识别 + ffprobe 元数据探测。
+"""按轮对话产物定位 —— 输出标记 / 扩展名探测 + ffprobe 视频元数据。
 
-复用 service/ 的产物定位逻辑，确保会话产物（视频 / 文件）与视频任务
-产物的注册方式一致。
+产物类型由会话类型决定（design-taste-frontend→html、drawio→svg/png、
+视频类→mp4）；复用 service/ 的产物定位逻辑，确保会话产物与任务产物的
+注册方式一致。
 """
 
 from __future__ import annotations
@@ -15,12 +16,12 @@ from subprocess import PIPE, run
 
 
 class OutputNotFoundError(Exception):
-    """无法定位 MP4 输出文件时抛出。"""
+    """无法定位轮次输出文件时抛出。"""
 
 
 @dataclass
-class VideoMeta:
-    """视频文件元信息"""
+class ArtifactMeta:
+    """产物元信息（视频含时长/分辨率/帧率；非视频产物仅记录文件大小）"""
     duration_seconds: float | None = None
     resolution: str | None = None
     fps: int | None = None
@@ -35,9 +36,12 @@ SESSION_ARTIFACT_EXTS: dict[str, tuple[str, ...]] = {
     "drawio": ("svg", "png"),
 }
 
+# ffprobe 可探测元数据的视频类扩展名；其余类型（html/svg/png 等）不做视频探测
+VIDEO_EXTS = (".mp4", ".webm", ".mov", ".mkv")
+
 
 def artifact_exts(session_type: str | None) -> tuple[str, ...]:
-    """按会话类型返回产物扩展名（默认 mp4，覆盖全部视频类技能）。"""
+    """按会话类型返回产物扩展名（默认 mp4，用于视频类技能）。"""
     if not session_type:
         return ("mp4",)
     return SESSION_ARTIFACT_EXTS.get(session_type, ("mp4",))
@@ -91,9 +95,11 @@ def locate_output_file(stdout: str, workspace: Path, exts: tuple[str, ...] = ("m
     raise OutputNotFoundError(f"工作空间 {workspace} 中未找到 {exts} 输出")
 
 
-def probe_mp4(path: Path) -> VideoMeta:
-    """调用 ffprobe 提取视频时长、分辨率、帧率和文件大小。"""
-    meta = VideoMeta(file_size_bytes=path.stat().st_size if path.exists() else None)
+def probe_output(path: Path) -> ArtifactMeta:
+    """探测产物元数据：视频类扩展名走 ffprobe，其余类型仅返回文件大小。"""
+    meta = ArtifactMeta(file_size_bytes=path.stat().st_size if path.exists() else None)
+    if path.suffix.lower() not in VIDEO_EXTS:
+        return meta
     try:
         result = run(
             ["ffprobe", "-v", "quiet", "-print_format", "json",
@@ -123,7 +129,7 @@ def probe_mp4(path: Path) -> VideoMeta:
     return meta
 
 
-async def probe_mp4_async(path: Path) -> VideoMeta:
-    """异步封装 probe_mp4（将阻塞 ffprobe 调用卸载到默认执行器）。"""
+async def probe_output_async(path: Path) -> ArtifactMeta:
+    """异步封装 probe_output（将阻塞 ffprobe 调用卸载到默认执行器）。"""
     loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(None, probe_mp4, path)
+    return await loop.run_in_executor(None, probe_output, path)

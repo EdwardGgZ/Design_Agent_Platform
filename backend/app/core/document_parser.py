@@ -30,8 +30,8 @@ from pathlib import Path
 
 log = logging.getLogger(__name__)
 
-# 支持的文档扩展名（read-document 技能可解析的类型）
-SUPPORTED_DOC_EXTS = (".pdf", ".docx", ".pptx", ".html", ".htm")
+# 支持的文档扩展名（read-document 技能可解析的类型；txt/html/md 为纯文本可直接读取）
+SUPPORTED_DOC_EXTS = (".pdf", ".docx", ".pptx", ".html", ".md", ".txt")
 
 # 需求文档目录名（纯 ASCII，避免路径中文问题）。真实目录位于工作区外的
 # module 级：{workspace_root}/{module}/{REQ_DIR_NAME}/{sid}/
@@ -171,7 +171,7 @@ def build_requirement_context(cwd: Path, filenames: list[str]) -> str:
     """把上传需求文档的注入文本拼接为引导 Agent 的说明。
 
     cwd 为会话工作区；filenames 为 ``requirement-docs/`` 目录下的源文件名列表。
-    - html / htm：纯文本，提示 Agent 直接用 read_file 读取源文件内容；
+    - html / txt：纯文本，提示 Agent 直接用 read_file 读取源文件内容；
     - 同名 .md 已存在（先前轮次 Agent 已通过 read-document 技能解析）
       → 直接附上解析内容，模型不必重复解析；
     - 同名 .md 不存在（本轮首次携带该文档）→ 给出源文件绝对路径并提示
@@ -185,12 +185,12 @@ def build_requirement_context(cwd: Path, filenames: list[str]) -> str:
         src = req_dir / safe_name
         if not src.exists():
             continue
-        is_html = src.suffix.lower() in (".html", ".htm")
-        if is_html:
-            # HTML 是纯文本，Agent 直接用 read_file 读取即可，无需转换
+        is_plain_text = src.suffix.lower() in (".html", ".txt")
+        if is_plain_text:
+            # HTML / TXT 是纯文本，Agent 直接用 read_file 读取即可，无需转换
             blocks.append(
                 f"【需求说明文档】用户上传了需求文档：{src}\n"
-                + "该文档为 HTML 纯文本，无需转换，请直接用 read_file 读取该文件，"
+                + "该文档为纯文本，无需转换，请直接用 read_file 读取该文件，"
                 + "以其内容作为本次需求依据进行设计。\n"
                 + _KEEP_REQ_DIR_NOTE
             )

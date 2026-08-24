@@ -96,7 +96,7 @@ class Conversation(Base):
     workspace_path: Mapped[str | None] = mapped_column(String(512), nullable=True)
     status: Mapped[SessionStatus] = mapped_column(
         # values_callable: 存储小写值 ("creating"...) ——
-        # 与迁移 001 创建的 pg 枚举匹配（名称默认大写）。
+        # 与 pg 枚举定义一致（枚举名默认大写）。
         Enum(SessionStatus, values_callable=lambda e: [m.value for m in e]),
         nullable=False,
         default=SessionStatus.CREATING,

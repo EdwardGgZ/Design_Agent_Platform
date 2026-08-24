@@ -62,7 +62,7 @@ if matches:
 
 这就是"MP4 可能在工作目录任意子文件夹"的答案——**不假设固定路径，递归扫描 + mtime 兜底**。扩展名由 `artifact_exts(session_type)` 决定：`SESSION_ARTIFACT_EXTS` 仅注册了 `frontend→html`、`drawio→svg/png`，**未注册的类型（含 hyperframes）默认 `("mp4",)`**。
 
-`probe_mp4` 用 `ffprobe` 提取时长/分辨率/帧率，存入 `TurnArtifact` 元数据列（前端播放器可显示）。
+`probe_output` 用 `ffprobe` 提取时长/分辨率/帧率，存入 `TurnArtifact` 元数据列（前端播放器可显示）。
 
 ### 2.3 两条取数路径（warm_pool 默认 vs process）
 
@@ -73,9 +73,9 @@ if matches:
   body: { session_id: <derive 快照 id>, stdout: <本轮 stdout> }
   ```
 
-  容器内 `pool/agent.py::upload_artifact` 用同一 `locate_output_file` 在 `WORKSPACE_ROOT/video-workspace/{sid}` 定位 → `probe_mp4` → 回传**二进制 + `X-Arti-*` 头**（filename / size / duration / resolution / fps）。后端写临时文件。
+  容器内 `pool/agent.py::upload_artifact` 用同一 `locate_output_file` 在 `WORKSPACE_ROOT/video-workspace/{sid}` 定位 → `probe_output` → 回传**二进制 + `X-Arti-*` 头**（filename / size / duration / resolution / fps）。后端写临时文件。
 
-- **process 模式**：后端本地 `locate_output_file(stdout_blob, live.cwd, exts)` → `probe_mp4_async`。逻辑完全一致。
+- **process 模式**：后端本地 `locate_output_file(stdout_blob, live.cwd, exts)` → `probe_output_async`。逻辑完全一致。
 
 ### 2.4 落库与存储
 
@@ -104,7 +104,7 @@ db.add(TurnArtifact(...))        # 含 file_size/duration/resolution/fps
 oh 输出 → line_complete
   → supervisor._finalize_turn
     → _register_artifacts
-      → [warm_pool] POST /artifacts/upload（容器内 locate_output_file + probe_mp4）→ 回传字节
+      → [warm_pool] POST /artifacts/upload（容器内 locate_output_file + probe_output）→ 回传字节
       → storage.save(key)                        ← MinIO/local
       → TurnArtifact 行 + turn_complete(has_artifact)
 → 前端 MediaPlayer: GET /turns/{idx}/artifact?mode=stream → video/mp4 (Range)
@@ -201,7 +201,7 @@ client.put_object(MINIO_BUCKET, key, buf, length=...)
 | REST API | `app/routers/sessions.py` | 会话 CRUD、轮次历史、**产物下载（Range/stream/source）**、workspace 文件 |
 | 个人空间 | `app/routers/saved_artifacts.py` | 收藏（引用+转存）、用户/站点统计（聚合 `TurnArtifact` 行） |
 | 预暖池基础设施 | `app/pool/manager.py`、`app/pool/agent.py`、`app/pool/bridge.py` | 容器生命周期、WS 桥接、`/activate` `/deactivate` `/reset` `/artifacts/upload`、`_sync_skills` 按需分发 |
-| 产物定位/探测 | `app/core/artifacts.py` | `locate_output_file`（正则+rglob+mtime）、`probe_mp4`（ffprobe） |
+| 产物定位/探测 | `app/core/artifacts.py` | `locate_output_file`（正则+rglob+mtime）、`probe_output`（ffprobe） |
 | 插件框架 | `app/plugins/base.py`、`app/plugins/registry.py`、`app/plugins/identity.py` | `SkillConfig`/`ArchiverProtocol`/`SkillInfo`、注册表、身份护栏模板 |
 | 运行时选择 | `app/runtime/factory.py` | `SESSION_RUNTIME` → process / container / warm_pool |
 | 存储抽象 | `app/storage/s3.py` | `storage_for_kind`（local / minio） |
@@ -251,7 +251,7 @@ client.put_object(MINIO_BUCKET, key, buf, length=...)
 | 文件 | 角色 |
 |---|---|
 | `app/session/supervisor.py` | `_register_artifacts` / `_pull_artifact_from_pod` / `_prune_artifact_turns` / `_finalize_turn` |
-| `app/core/artifacts.py` | `locate_output_file`（mtime 兜底）/ `probe_mp4` / `artifact_exts` |
+| `app/core/artifacts.py` | `locate_output_file`（mtime 兜底）/ `probe_output` / `artifact_exts` |
 | `app/pool/agent.py` | `upload_artifact`（容器内定位）/ `_save_to_minio` / `_restore_from_minio` / `_sync_skills` |
 | `app/pool/manager.py` | 池容器创建（env 透传、binds）、`acquire`/`release` |
 | `app/plugins/hyperframes/archiver.py` | `project.tar.gz` 全工作目录归档/恢复（对齐 frontend） |

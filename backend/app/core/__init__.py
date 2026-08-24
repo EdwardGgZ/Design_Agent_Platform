@@ -3,7 +3,7 @@
 子模块:
   protocol.py    : oh --backend-only 原生协议模型（Pydantic）
   adapter.py     : 子进程行流 ↔ 类型化事件队列的桥接器
-  artifacts.py   : 按轮对话产物定位（MP4 输出文件识别 + ffprobe 探测）
+  artifacts.py   : 按会话类型定位轮次产物（输出标记 / 扩展名探测 + ffprobe 视频元数据）
   credentials.py : 节点级 LLM 凭证解析（每次 spawn 即时读取，无缓存）
 """
 
@@ -17,10 +17,10 @@ from app.core.protocol import (
 from app.core.adapter import ProtocolAdapter
 from app.core.artifacts import (
     OutputNotFoundError,
-    VideoMeta,
+    ArtifactMeta,
     locate_output_file,
-    probe_mp4,
-    probe_mp4_async,
+    probe_output,
+    probe_output_async,
 )
 from app.core.credentials import resolve_provider_credential
 
@@ -32,9 +32,9 @@ __all__ = [
     "frame_type_for",
     "ProtocolAdapter",
     "OutputNotFoundError",
-    "VideoMeta",
+    "ArtifactMeta",
     "locate_output_file",
-    "probe_mp4",
-    "probe_mp4_async",
+    "probe_output",
+    "probe_output_async",
     "resolve_provider_credential",
 ]

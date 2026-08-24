@@ -87,12 +87,12 @@ async def _send_json(ws: WebSocket, payload: dict) -> bool:
 async def _broadcast_frame(live: Any, payload: dict) -> None:
     """把 turn 流帧广播给会话所有存活 WS 连接（断线重连兜底）。
 
-    历史缺陷：turn 流帧只发给提交 submit 的那个连接；若该连接在
-    turn 执行中断开，重连连接收不到任何后续帧（delta / tool /
-    turn_complete），前端 turnActive 卡死、预览不出现 —— 表现为
-    “页面生成完了但一直显示‘请等待完成’、消息只有一半”。
-    改为广播后，只要连接在会话存活集合中就能收到终态帧。
-    单连接发送失败（已断开未 detach）跳过，不影响其他连接。
+    若 turn 流帧只发往提交 submit 的那个连接，则该连接在 turn 执行中
+    断开时，重连连接收不到任何后续帧（delta / tool / turn_complete），
+    前端 turnActive 卡死、预览不出现 —— 表现为“页面生成完了但一直
+    显示‘请等待完成’、消息只有一半”。广播保证只要连接在会话存活集合中
+    就能收到终态帧；单连接发送失败（已断开未 detach）跳过，不影响
+    其他连接。
     """
     if live is None:
         return
@@ -256,7 +256,7 @@ async def session_ws(
         except BackendProcessError as exc:
             # re-arm 失败路径：supervisor 已 pop 该 live（池槽位已释放、
             # DB 收敛为 COLD 可重试），此处 get 必失败 —— 优雅关闭而非
-            # 冒泡成 ASGI 500（历史崩溃：SessionNotFound 未捕获）。
+            # 让 SessionNotFound 冒泡成 ASGI 500。
             _emit_backend_failed(ws, "backend_crash", f"会话恢复失败: {exc}")
             await ws.close(code=3001)
             return

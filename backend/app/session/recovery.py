@@ -56,7 +56,7 @@ async def resolve_for_conversation(
         # 遍历当前存活会话，检查是否有匹配的 conversation。
         # 注意：LiveSession 没有 conversation_id 字段，但 ``live.sid`` 与
         # Conversation.id 同源（supervisor 注册时即用 conv.id），
-        # 因此直接用 sid 匹配（此前 getattr 永远 None → 永远 NO_RESUME）。
+        # 因此直接用 sid 匹配。
         for sid, live in sv.list_live().items():
             if (
                 live.session_type == session_type

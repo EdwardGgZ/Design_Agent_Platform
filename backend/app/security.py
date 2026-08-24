@@ -1,8 +1,7 @@
 """服务端安全校验模块。
 
-仅保留 extra_args 白名单与取值校验——已移除 API Key / resolve_tenant 相关逻辑。
-用户身份现由前端 GUIP SDK 或 URL ?User=xxx 参数传递（X-User-Login-Name 头），
-后端不做独立鉴权。
+负责 extra_args 白名单与取值校验。用户身份由前端 GUIP SDK 或
+URL ?User=xxx 参数传递（X-User-Login-Name 头），后端不做独立鉴权。
 """
 
 from __future__ import annotations

@@ -78,7 +78,7 @@ _buffered_stdout_max = 500
 _OH_STDOUT_LIMIT = 64 * 1024 * 1024  # 64MB
 # 需求文档同步包大小上限（源文件可能多份 20MB 文档，放宽到 256MB）
 _MAX_REQ_SYNC_BYTES = 256 * 1024 * 1024
-# 主动停用标志：_stop_oh 置位后，stdout EOF 不再广播退出码/关闭 WS
+# 主动停用标志：_stop_oh 置位后，stdout EOF 不广播退出码、不关闭 WS
 #（正常停用场景退出码无诊断价值，避免噪音）
 _stopping = False
 
@@ -399,8 +399,8 @@ async def _buffer_stdout() -> None:
             except (asyncio.LimitOverrunError, ValueError) as exc:
                 # 单行超限（readline 在 limit 内找不到 \n）：流内数据仍保留在
                 # 内部 buffer，全部取出广播/缓冲后 continue 回到逐行读 ——
-                # 避免读取器崩溃被误判为 oh 进程退出（历史崩溃根因：
-                # write_file 大内容回显 → "Separator is not found" → EOF 假象）。
+                # 避免读取器崩溃被误判为 oh 进程退出（write_file 大内容回显 →
+                # "Separator is not found" → EOF 假象）。
                 logger.warning(
                     "oh stdout 单行超过 limit=%d，flush 剩余缓冲后继续读取: %s",
                     _OH_STDOUT_LIMIT, exc,
@@ -604,7 +604,7 @@ async def _restore_from_minio(
     except S3Error:
         pass
 
-    # 未知类型：回退旧格式 workspace.tar.gz（带模块层，兼容旧 key）
+    # 未知类型：回退 workspace.tar.gz 格式（带模块层）
     if session_type not in ("design-taste-frontend", "drawio-skill", "hyperframes"):
         try:
             resp = client.get_object(
@@ -616,7 +616,7 @@ async def _restore_from_minio(
             if data:
                 from app.plugins.frontend import FrontendArchiver
                 FrontendArchiver.extract_archive(data, workspace_dir)
-                logger.info("已从旧格式恢复工作空间：%s", session_id)
+                logger.info("已从 workspace.tar.gz 恢复工作空间：%s", session_id)
                 return True
         except S3Error:
             pass
@@ -923,7 +923,7 @@ def _build_control_app() -> FastAPI:
         workspace_dir = WORKSPACE_ROOT / _workspace_module(
             _pod_state.get("session_type")
         ) / _pod_state["session_id"]
-        from app.core.artifacts import artifact_exts, locate_output_file, probe_mp4
+        from app.core.artifacts import artifact_exts, locate_output_file, probe_output
 
         try:
             path = await asyncio.to_thread(
@@ -935,7 +935,7 @@ def _build_control_app() -> FastAPI:
         except Exception:
             return JSONResponse({"detail": "output not found"}, status_code=404)
 
-        meta = await asyncio.to_thread(probe_mp4, path)
+        meta = await asyncio.to_thread(probe_output, path)
         data = await asyncio.to_thread(path.read_bytes)
         headers = {
             "X-Arti-Filename": quote(path.name),

@@ -43,7 +43,7 @@ async def _load_artifact_and_own(
     """加载产物并校验归属（按会话 login_name）。
 
     身份头由依赖强制非空（缺失 401），login_name 由前端统一获取，
-    因此不再有空值跳过归属校验的兜底。
+    无空值跳过归属校验的兜底。
     """
     art = await db.get(TurnArtifact, artifact_id)
     if art is None:
