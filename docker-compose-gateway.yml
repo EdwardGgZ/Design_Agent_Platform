@@ -1,13 +1,13 @@
 # design-agent 平台网关（参考 ppt_agent/docker-compose-gateway.yml）
 # 用法：docker compose -f docker-compose-gateway.yml up -d
-# 访问：http://<host>/design_agent/
+# 访问：http://<host>:8848/design_agent/
 services:
   gateway:
     image: nginx:alpine
     container_name: design-agent-gateway
     restart: unless-stopped
     ports:
-      - "80:80"
+      - "8848:80"
     volumes:
       - ./nginx/gateway.conf:/etc/nginx/nginx.conf:ro
     extra_hosts:
