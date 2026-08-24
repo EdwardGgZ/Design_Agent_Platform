@@ -95,7 +95,9 @@ export function SessionHistory({ onNewSession, creating = false }: SessionHistor
         )}
         {order.map((sid) => {
           const session = sessions[sid];
-          if (!session) return null;
+          // 兜底：order 理论上仅含本模块会话，此处再按 session_type 过滤，
+          // 杜绝跨模块会话残影（“会话串”）。
+          if (!session || session.session_type !== agent?.sessionType) return null;
           return (
             <div
               key={sid}

@@ -111,16 +111,40 @@ export const useSessionStore = create<SessionState>((set) => ({
     }),
   applyListPage: (items, meta, mode) =>
     set((state) => {
+      const pageIds = items.map((s) => s.session_id);
+      if (mode === 'replace') {
+        // 服务端第一页为唯一真相（F1.2+）：replace 时只保留当前页 + 正在查看的
+        // 会话，避免跨模块切换后旧模块会话残留进其他模块列表（“会话串”）。
+        const sessions: Record<string, Session> = {};
+        for (const summary of items) {
+          sessions[summary.session_id] = mergeSession(state.sessions[summary.session_id], summary);
+        }
+        // 正在查看的会话若不在第一页（历史较久），保留其 map 条目避免工作台
+        // 丢活会话；同时追加到列表尾部，保证侧栏仍可选中它。
+        let order = pageIds;
+        if (
+          state.currentId &&
+          !pageIds.includes(state.currentId) &&
+          state.sessions[state.currentId]
+        ) {
+          sessions[state.currentId] = state.sessions[state.currentId];
+          order = [...pageIds, state.currentId];
+        }
+        const offset = items.length;
+        return {
+          sessions,
+          order,
+          total: meta.total,
+          offset,
+          hasMore: offset < meta.total,
+        };
+      }
       const sessions = { ...state.sessions };
       for (const summary of items) {
         sessions[summary.session_id] = mergeSession(sessions[summary.session_id], summary);
       }
-      const pageIds = items.map((s) => s.session_id);
-      const order =
-        mode === 'replace'
-          ? [...pageIds, ...state.order.filter((id) => !pageIds.includes(id))]
-          : [...state.order, ...pageIds.filter((id) => !state.order.includes(id))];
-      const offset = mode === 'replace' ? items.length : meta.offset + items.length;
+      const order = [...state.order, ...pageIds.filter((id) => !state.order.includes(id))];
+      const offset = meta.offset + items.length;
       return {
         sessions,
         order,

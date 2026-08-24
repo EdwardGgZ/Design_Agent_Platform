@@ -175,12 +175,18 @@ function UploadButton({ sid }: { sid: string }) {
 
 export function ModuleWorkspacePage() {
   const currentId = useSessionStore((s) => s.currentId);
-  const session = useSessionStore((s) => (s.currentId ? s.sessions[s.currentId] : undefined));
   const selectedModel = useUiStore((s) => s.selectedModel);
   const executionPolicy = useUiStore((s) => s.executionPolicy);
   const location = useLocation();
   const navigate = useNavigate();
   const agent = getAgentByRoute(location.pathname) as AgentDescriptor | undefined;
+  // 防御：选中会话与本模块类型不匹配（跨模块残留 / 直链其他模块会话）时
+  // 视为无会话，避免把其他模块的会话渲染进当前模块（“会话串”）。
+  const session = useSessionStore((s) =>
+    s.currentId && s.sessions[s.currentId]?.session_type === agent?.sessionType
+      ? s.sessions[s.currentId]
+      : undefined,
+  );
   const sessionProvider = agent?.providers.session;
   const sessionType = (agent?.sessionType ?? 'design-taste-frontend') as SessionType;
   const mediaType = agent?.artifactMediaTypes[0] ?? 'video/mp4';
@@ -293,8 +299,14 @@ export function ModuleWorkspacePage() {
       // 存 MinIO（COLD，可随时恢复），无数据丢失。配额按用户全局计
       // （不限模块类型）；此处为最优路径，store 状态过期时由后端
       // yield_for_login 兜底（创建端点 429 前让位重试一次）。
+      // 注意：只让位「本模块」的 live 会话。其他模块仍在执行/占位的会话
+      // 不属于本次“新建即切换”意图，不在此停用（否则会出现跨模块
+      // “会话串”——如 UI 设计执行中，进视频模块新建会话把 UI 会话杀掉）；
+      // 跨模块占位由后端 yield_for_login（仅让位空闲）+ 429 排队语义兜底。
       const store0 = useSessionStore.getState();
-      const occupying = Object.values(store0.sessions).filter((s) => s.status === 'live');
+      const occupying = Object.values(store0.sessions).filter(
+        (s) => s.status === 'live' && s.session_type === sessionType,
+      );
       for (const s of occupying) {
         try {
           await sessionProvider.deactivate(s.session_id);
