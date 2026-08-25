@@ -792,6 +792,10 @@ class SessionSupervisor:
         }
         if session_id:
             env["SESSION_ID"] = session_id
+            # OH_SESSION_ID：OpenHarness runtime.py 读取它作为稳定的快照
+            # 会话 id（runtime.py），使快照以 --resume 使用的同一 derive id
+            # 持久化（一对一绑定），避免随机 uuid 累积多个快照文件。
+            env["OH_SESSION_ID"] = session_id
         cred = credentials.resolve_provider_credential()
         if cred is not None:
             env[cred[0]] = cred[1]
@@ -2094,6 +2098,26 @@ class SessionSupervisor:
         # 阻塞式 rmtree 卸载到线程池，SS-17）。
         if live.cwd.exists():
             await run_in_threadpool(shutil.rmtree, live.cwd, ignore_errors=True)
+        # 删除 oh 原生快照目录（OPENHARNESS_DATA_DIR/sessions/{cwd.name}-{digest}），
+        # 与工作区生命周期一致。此前 close 只删工作区 cwd（workspace_root 下），
+        # 快照目录（local_data_root/{login}/data/sessions/...）逐会话残留：
+        # 目录内的 json（latest.json / session-{id}.json）会被覆盖/更替，但
+        # 项目子目录本身永不删除，导致目录持续堆积。
+        # 仅删除当前会话对应的子目录，绝不动 data/sessions 根（各会话目录独立）。
+        try:
+            import hashlib
+
+            snap_root = (
+                Path(settings.local_data_root) / live.login_name / "data" / "sessions"
+            )
+            if snap_root.exists():
+                resolved_cwd = Path(live.cwd).resolve()
+                digest = hashlib.sha1(str(resolved_cwd).encode("utf-8")).hexdigest()[:12]
+                snap_dir = snap_root / f"{resolved_cwd.name}-{digest}"
+                if snap_dir.exists():
+                    await run_in_threadpool(shutil.rmtree, snap_dir, ignore_errors=True)
+        except Exception as exc:
+            log.warning("清理 oh 快照目录失败: %s", exc)
         # 会话终结：关闭日志句柄（文件保留供排查）
         await log_stream.clear_logs(str(sid))
         # 删除产物文件（行通过 ondelete CASCADE 保留供审计，

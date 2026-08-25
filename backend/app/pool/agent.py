@@ -281,11 +281,11 @@ async def _start_oh(
     if resume and session_id:
         # 仅当从存档恢复时使用 --resume；全新会话传 --resume 会让
         # oh 因“Session not found”直接退出（无 ready 事件）。
-        # 恢复 ID 固定用 latest：快照内 session_id 是 oh 内部随机 id
-        # （uuid4().hex[:12]），与平台 derive 会话 id 不一致，传 derive
-        # id 会命中不了任何快照文件；load_session_by_id 对 "latest"
-        # 特判返回 latest.json（session_storage.py）。
-        args += ["--resume", "latest"]
+        # 恢复 ID 用平台 derive 会话 id：OpenHarness 支持 OH_SESSION_ID
+        # 注入后（runtime.py），快照以该稳定 id 保存，load_session_by_id
+        # 可精确命中 session-{id}.json，实现会话/快照一对一绑定；
+        # 升级前的旧快照（随机 uuid id）由 cli.py 回退 latest.json。
+        args += ["--resume", session_id]
     if extra_args:
         # 与本地进程后端一致：--model/--base-url/--api-key/--api-format 等
         # 网关参数由后端合并注入（app/session/supervisor.py::_apply_model_gateway）
@@ -343,12 +343,28 @@ async def _stop_oh() -> None:
 
 
 async def _reset_oh_cwd(session_id: str, session_type: str = "") -> None:
-    """清理工作空间目录，恢复容器到干净状态。"""
+    """清理工作空间目录，恢复容器到干净状态。
+
+    - 删除 module 工作区根下所有历史会话目录：池容器同一时刻只服务
+      一个会话，停用/重置时 module 下残留的都是已结束会话的陈旧目录
+      （目录名 {sid}-{sha1[:12]}，与宿主机 cwd 纯 {sid} 命名不一致，
+      宿主机 close() 的 rmtree 删不到它们），一并清理避免空目录堆积。
+    - 不再重建空目录：新会话 activate 时由 workspace_dir.mkdir 重建
+      （agent.py activate 流程），避免留下"内容已清、空目录残留"。
+    """
     module = _workspace_module(session_type) if session_type else "workspace"
-    cwd = WORKSPACE_ROOT / module / session_id
-    if cwd.exists():
-        await asyncio.to_thread(shutil.rmtree, cwd, ignore_errors=True)
-    cwd.mkdir(parents=True, exist_ok=True)
+    module_root = WORKSPACE_ROOT / module
+    if not module_root.exists():
+        return
+    try:
+        for child in module_root.iterdir():
+            if child.name == "requirement-docs":
+                # 共享目录：由 _reset_requirement_docs 单独管理，不在此清
+                continue
+            if child.is_dir():
+                await asyncio.to_thread(shutil.rmtree, child, ignore_errors=True)
+    except Exception as exc:
+        logger.warning("清理工作区失败: %s", exc)
 
 
 async def _reset_requirement_docs(session_id: str, session_type: str = "") -> None:

@@ -108,6 +108,10 @@ class OhBackendContainer:
                 env.append(f"{key}={value}")
         env.append(f"OPENHARNESS_CONFIG_DIR={settings.local_data_root / self._login_name / 'config'}")
         env.append(f"OPENHARNESS_DATA_DIR={settings.local_data_root / self._login_name / 'data'}")
+        # 固定会话 id 注入：OpenHarness runtime.py 优先读 OH_SESSION_ID，
+        # 使快照以平台 derive id 保存，--resume 可精确命中（一对一绑定）。
+        if self._session_id:
+            env.append(f"OH_SESSION_ID={self._session_id}")
 
         host_config: dict = {
             "Binds": _parse_binds(settings.container_binds),

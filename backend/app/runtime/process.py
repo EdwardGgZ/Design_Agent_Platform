@@ -76,10 +76,11 @@ class OhBackendProcess:
         if settings.agent_api_key is not None:
             cmd.extend(["--api-key", settings.agent_api_key.get_secret_value()])
         if self._session_id:
-            # 恢复 ID 固定用 latest：快照内 session_id 是 oh 内部随机 id
-            # （uuid4().hex[:12]），与平台 derive 会话 id 不一致；
-            # load_session_by_id 对 "latest" 特判返回 latest.json。
-            cmd.extend(["--resume", "latest"])
+            # 恢复 ID 用平台 derive 会话 id：OpenHarness 已支持 OH_SESSION_ID
+            # 注入（runtime.py），快照以该稳定 id 保存，load_session_by_id
+            # 可精确命中 session-{id}.json，实现会话/快照一对一绑定。
+            # 升级前的旧快照（随机 uuid id）由 cli.py 回退 latest.json。
+            cmd.extend(["--resume", self._session_id])
         cmd.extend(self._extra_args)
         return cmd
 
