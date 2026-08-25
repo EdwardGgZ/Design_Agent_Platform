@@ -18,6 +18,8 @@ export interface ArtifactPreviewProps {
   onSelectTurn: (turnIndex: number) => void;
   /** 产物媒体类型（由 AgentRegistry 派生，如 video/mp4 / text/html / image/svg+xml）。 */
   mediaType: string;
+  /** 是否展示多轮产物切换条（false → 仅播放当前/最新轮）。默认 true。 */
+  showTurnSwitcher?: boolean;
 }
 
 function Placeholder({ label }: { label: string }) {
@@ -92,6 +94,7 @@ export function ArtifactPreview({
   activeTurn,
   onSelectTurn,
   mediaType,
+  showTurnSwitcher = true,
 }: ArtifactPreviewProps) {
   const playable = open && sid !== null && activeTurn !== null;
   const isVideo = mediaType.startsWith('video/');
@@ -103,7 +106,8 @@ export function ArtifactPreview({
           <div className="video-preview-title">
             <VideoModuleIcon />
             产物预览
-            {activeTurn !== null && (
+            {/* 仅多轮切换能力域（非文生视频）显示当前轮次小标题 */}
+            {showTurnSwitcher && activeTurn !== null && (
               <span className="font-normal text-muted" style={{ fontSize: 12 }}>
                 第 {activeTurn + 1} 轮产物
               </span>
@@ -134,8 +138,9 @@ export function ArtifactPreview({
           </div>
         </div>
 
-        {/* 多轮产物切换条（一个会话多轮产物时提供轮次切换） */}
-        {artifactTurns.length > 1 && (
+        {/* 多轮产物切换条（一个会话多轮产物时提供轮次切换；showTurnSwitcher=false 的
+            能力域如文本生成视频只展示当前/最新一轮，不暴露历史轮切换） */}
+        {showTurnSwitcher && artifactTurns.length > 1 && (
           <div
             role="tablist"
             aria-label="产物轮次切换"
