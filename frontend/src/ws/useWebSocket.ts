@@ -211,17 +211,21 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
         case 'approval_request': {
           // question 类（ask_user_question）是智能体向用户提问：以卡片形式
           // 进入消息流，与权限策略无关、不受 capabilities.approvals 限制；
-          // 其余 permission/edit_diff 类保留模态框审批（full_auto 豁免，
-          // 后端自动处理；policy 缺失时保守按交互审批处理，spec session-approval）。
+          // 其余 permission/edit_diff 类同样以卡片形式进入消息流（full_auto 豁免，
+          // 后端自动处理不发帧；policy 缺失时保守按交互审批处理，spec session-approval）。
           const session = useSessionStore.getState().sessions[sid];
           const isQuestion = frame.modal?.kind === 'question';
           if (isQuestion) {
             conv.addQuestion(sid, frame);
           } else if (frame.modal && session?.permission_policy !== 'full_auto') {
-            conv.setPendingApproval(sid, frame);
+            conv.addApproval(sid, frame);
           }
           break;
         }
+        case 'system':
+          // 后端命令回执（/model 模型切换等）：消息流展示。
+          conv.addSystemMessage(sid, 'info', frame.message);
+          break;
         case 'busy':
           // 提交被后端拒绝（上一轮 turn_task 尚未收尾）：回滚 submit 时的乐观
           // turnActive，否则输入区会永久停留在「轮次执行中」，只能刷新页面恢复。
@@ -279,8 +283,8 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
             (frame.code === undefined &&
               (frame.message.includes('approval') || frame.message.includes('审批')));
           if (approvalTimeout) {
-            conv.setPendingApproval(sid, null);
-            // 提问卡片一并置为超时，避免悬挂在待回答状态
+            // 审批卡片与提问卡片一并置为超时，避免悬挂在可交互状态
+            conv.markApprovalsTimeout(sid);
             conv.markQuestionsTimeout(sid);
           }
           break;
@@ -443,7 +447,15 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
       const ok = clientRef.current?.approve(requestId, allowed, reply, answer) ?? false;
       if (ok) {
         const conv = useConversationStore.getState();
-        conv.setPendingApproval(sessionId, null);
+        // 审批卡片：提交成功即标记决策结果（once/always 视为批准，reject 为拒绝）
+        if (reply === 'once' || reply === 'always' || reply === 'reject') {
+          conv.markApprovalResolved(
+            sessionId,
+            requestId,
+            allowed ? 'approved' : 'rejected',
+            reply,
+          );
+        }
         // 提问卡片：提交成功即标记已答（无匹配卡片则无副作用）
         conv.markQuestionAnswered(sessionId, requestId, answer);
       }

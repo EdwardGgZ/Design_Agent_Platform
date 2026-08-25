@@ -76,9 +76,35 @@ export interface QuestionMessage extends MessageBase {
   answer?: string;
 }
 
+/** 权限/编辑审批（approval_request）：以卡片形式嵌入消息流，替代模态框。 */
+export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'timeout';
+
+/** 审批决策：允许一次 / 始终允许 / 拒绝（与后端 ApprovalReply 一致）。 */
+export type ApprovalDecision = 'once' | 'always' | 'reject';
+
+export interface ApprovalMessage extends MessageBase {
+  kind: 'approval';
+  /** 后端 modal.request_id，决策时回传。 */
+  requestId: string;
+  /** modal.kind：permission / edit_diff；未知类型按 permission 保守处理。 */
+  modalKind: string;
+  toolName?: string;
+  reason?: string;
+  path?: string;
+  diff?: string;
+  added?: number;
+  removed?: number;
+  status: ApprovalStatus;
+  /** 用户最终决策（once/always/reject），用于结果回显。 */
+  decision?: ApprovalDecision;
+  /** 首次收到时刻：超时倒计时基准（重连补发不重置）。 */
+  receivedAt: number;
+}
+
 export type Message =
   | UserMessage
   | AssistantMessage
   | SystemMessage
   | ToolMessage
-  | QuestionMessage;
+  | QuestionMessage
+  | ApprovalMessage;

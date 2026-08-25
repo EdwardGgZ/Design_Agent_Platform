@@ -118,7 +118,8 @@ export function mapServerFrame(frame: ServerFrame): TurnStreamEvent | null {
     case 'pong':
     case 'event':
     case 'session_evicted':
-      return null; // 心跳/透传帧不进入呈现层事件模型
+    case 'system':
+      return null; // 心跳/透传/命令回执帧不进入呈现层事件模型
   }
 }
 

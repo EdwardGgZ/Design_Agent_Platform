@@ -5,17 +5,18 @@
 import { create } from 'zustand';
 import type { TurnResponse, UploadDocResponse } from '../types/api';
 import type { ApprovalRequestFrame } from '../types/ws';
-import type { Message, ToolCall } from '../types/conversation';
-
-/** 待处理审批：附首次收到时刻，供倒计时基准（A7）。 */
-export type PendingApproval = ApprovalRequestFrame & { receivedAt: number };
+import type {
+  ApprovalDecision,
+  ApprovalStatus,
+  Message,
+  ToolCall,
+} from '../types/conversation';
 
 export interface ConversationState {
   messages: Message[];
   /** 当前是否有轮次执行中（禁用/启用输入栏）。 */
   turnActive: boolean;
   todoMarkdown: string;
-  pendingApproval: PendingApproval | null;
   /** 输入历史（上下箭头导航，chat 与 terminal 共享）。 */
   inputHistory: string[];
   /** 历史回显完成时刻（F2.1：切走再切回不重复拉）；null 表示未 hydrate 过。 */
@@ -32,7 +33,6 @@ const emptyConversation = (): ConversationState => ({
   messages: [],
   turnActive: false,
   todoMarkdown: '',
-  pendingApproval: null,
   inputHistory: [],
   hydratedAt: null,
   lastFailed: null,
@@ -60,13 +60,18 @@ interface ConversationStoreState {
   addToolStart: (sid: string, turnIndex: number, toolName: string, input: Record<string, unknown> | null) => void;
   addToolEnd: (sid: string, turnIndex: number, toolName: string, output: string | null, isError: boolean) => void;
   setTodo: (sid: string, markdown: string) => void;
-  setPendingApproval: (sid: string, frame: ApprovalRequestFrame | null) => void;
   /** 智能体提问 → 以卡片形式插入消息流（去重：同 request_id 忽略）。 */
   addQuestion: (sid: string, frame: ApprovalRequestFrame) => void;
   /** 用户已回答：卡片状态置为 answered（无匹配则无副作用）。 */
   markQuestionAnswered: (sid: string, requestId: string, answer?: string) => void;
   /** 审批超时/轮次结束：把待回答的问题卡片全部置为 timeout。 */
   markQuestionsTimeout: (sid: string) => void;
+  /** 权限/编辑审批 → 以卡片形式插入消息流（去重：同 request_id 忽略）。 */
+  addApproval: (sid: string, frame: ApprovalRequestFrame) => void;
+  /** 用户已决策：卡片状态置为 approved/rejected（无匹配则无副作用）。 */
+  markApprovalResolved: (sid: string, requestId: string, status: ApprovalStatus, decision?: ApprovalDecision) => void;
+  /** 审批超时/轮次结束：把该会话 pending 的审批卡片全部置为 timeout。 */
+  markApprovalsTimeout: (sid: string) => void;
   addSystemMessage: (sid: string, level: 'info' | 'warning' | 'error', text: string) => void;
   /** 轮次历史回显（F2.3）：整体替换 messages（前提本地为空）并打 hydratedAt 标记。 */
   hydrateHistory: (sid: string, turns: TurnResponse[]) => void;
@@ -205,6 +210,10 @@ export const useConversationStore = create<ConversationStoreState>((set) => ({
           if (m.kind === 'question' && m.turnIndex === turnIndex && m.status === 'pending') {
             messages[i] = { ...m, status: 'timeout' };
           }
+          // 审批卡片同理：轮次结束即审批周期关闭，pending 置为 timeout
+          if (m.kind === 'approval' && m.turnIndex === turnIndex && m.status === 'pending') {
+            messages[i] = { ...m, status: 'timeout' };
+          }
         }
         let found = false;
         for (let i = messages.length - 1; i >= 0; i--) {
@@ -241,7 +250,7 @@ export const useConversationStore = create<ConversationStoreState>((set) => ({
             createdAt: Date.now(),
           });
         }
-        return { ...conv, messages, turnActive: false, pendingApproval: null };
+        return { ...conv, messages, turnActive: false };
       }),
     ),
 
@@ -310,21 +319,69 @@ export const useConversationStore = create<ConversationStoreState>((set) => ({
   setTodo: (sid, markdown) =>
     set((state) => withConversation(state, sid, (conv) => ({ ...conv, todoMarkdown: markdown }))),
 
-  setPendingApproval: (sid, frame) =>
+  // 权限/编辑审批卡片：进消息流而非模态框（与权限策略无关的展示层，
+  // full_auto 模式下后端不发 approval_request，天然豁免）。
+  addApproval: (sid, frame) =>
     set((state) =>
-      withConversation(state, sid, (conv) => ({
-        ...conv,
-        // 同一 request_id 重连补发时保留首次收到时刻，倒计时不重置（A7）
-        pendingApproval: frame
-          ? {
-              ...frame,
-              receivedAt:
-                conv.pendingApproval?.request_id === frame.request_id
-                  ? conv.pendingApproval.receivedAt
-                  : Date.now(),
-            }
-          : null,
-      })),
+      withConversation(state, sid, (conv) => {
+        const rid = frame.request_id;
+        // 同 request_id 已存在（重连补发）则忽略，避免重复卡片
+        if (
+          rid &&
+          conv.messages.some((m) => m.kind === 'approval' && m.requestId === rid)
+        ) {
+          return conv;
+        }
+        const modal = frame.modal;
+        return {
+          ...conv,
+          messages: [
+            ...conv.messages,
+            {
+              kind: 'approval',
+              id: nextMessageId(),
+              requestId: rid ?? '',
+              // modal 为空时按 permission 保守处理
+              modalKind: modal?.kind ?? 'permission',
+              toolName: modal?.tool_name,
+              reason: modal?.reason,
+              path: modal?.path,
+              diff: modal?.diff,
+              added: modal?.added,
+              removed: modal?.removed,
+              status: 'pending',
+              turnIndex: frame.turn_index,
+              createdAt: Date.now(),
+              // 首次收到时刻：倒计时基准（重连补发保留，不重置）
+              receivedAt: Date.now(),
+            },
+          ],
+        };
+      }),
+    ),
+
+  markApprovalResolved: (sid, requestId, status, decision) =>
+    set((state) =>
+      withConversation(state, sid, (conv) => {
+        const messages = conv.messages.map((m) =>
+          m.kind === 'approval' && m.requestId === requestId && m.status === 'pending'
+            ? { ...m, status, decision }
+            : m,
+        );
+        return { ...conv, messages };
+      }),
+    ),
+
+  markApprovalsTimeout: (sid) =>
+    set((state) =>
+      withConversation(state, sid, (conv) => {
+        const messages = conv.messages.map((m) =>
+          m.kind === 'approval' && m.status === 'pending'
+            ? { ...m, status: 'timeout' as const }
+            : m,
+        );
+        return { ...conv, messages };
+      }),
     ),
 
   // 智能体提问卡片：进消息流而非模态框（question 类与权限策略无关，

@@ -7,7 +7,6 @@ import { useCallback, useMemo } from 'react';
 import { submitTurnRest } from '../api/sessions';
 import { errorStatus, extractErrorDetail } from '../api/client';
 import { useConversationStore } from '../store/conversationStore';
-import type { PendingApproval } from '../store/conversationStore';
 import { useUiStore } from '../store/uiStore';
 import { useSessionStore } from '../store/sessionStore';
 import { useWsStore } from '../store/wsStore';
@@ -24,7 +23,6 @@ export interface UseConversationResult {
   messages: Message[];
   turnActive: boolean;
   todoMarkdown: string;
-  pendingApproval: PendingApproval | null;
   inputHistory: string[];
   ws: UseWebSocketResult;
   /** 清理后提交；WS 断开时回退 REST（阻塞式）。返回是否已受理。 */
@@ -46,9 +44,6 @@ export function useConversation(sessionId: string | null): UseConversationResult
   const todoMarkdown = useConversationStore((s) =>
     sessionId ? (s.conversations[sessionId]?.todoMarkdown ?? '') : '',
   );
-  const pendingApproval = useConversationStore((s) =>
-    sessionId ? (s.conversations[sessionId]?.pendingApproval ?? null) : null,
-  );
   const inputHistory = useConversationStore((s) =>
     sessionId ? (s.conversations[sessionId]?.inputHistory ?? EMPTY_HISTORY) : EMPTY_HISTORY,
   );
@@ -63,7 +58,7 @@ export function useConversation(sessionId: string | null): UseConversationResult
       // 静默切换执行策略：随本轮提交携带当前偏好，由后端比对差异后
       // 内部下发 /permissions set（不暴露命令文本到对话栏）。
       const permissionMode = useUiStore.getState().executionPolicy;
-      // 乐观同步会话策略：审批帧是否弹窗按 session.permission_policy 判断，
+      // 乐观同步会话策略：审批卡片是否显示按 session.permission_policy 判断，
       // 后端切换成功后该值需与服务端一致（否则 default 下审批被误忽略）。
       const session = useSessionStore.getState().sessions[sessionId];
       if (session && session.permission_policy !== permissionMode) {
@@ -132,7 +127,6 @@ export function useConversation(sessionId: string | null): UseConversationResult
       messages,
       turnActive,
       todoMarkdown,
-      pendingApproval,
       inputHistory,
       ws,
       submit,
@@ -144,7 +138,6 @@ export function useConversation(sessionId: string | null): UseConversationResult
       messages,
       turnActive,
       todoMarkdown,
-      pendingApproval,
       inputHistory,
       ws,
       submit,

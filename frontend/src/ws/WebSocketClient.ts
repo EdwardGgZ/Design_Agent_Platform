@@ -128,7 +128,7 @@ export class WebSocketClient {
     reply?: 'once' | 'always' | 'reject',
     answer?: string,
   ): boolean {
-    return this.send({ type: 'approval', request_id: requestId, allowed, reply, answer });
+    return this.send({ type: 'approve', request_id: requestId, allowed, reply, answer });
   }
 
   /** 手动重试（4430 配额满 / 重连耗尽后由 UI 触发）。 */

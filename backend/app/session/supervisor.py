@@ -157,6 +157,12 @@ class LiveSession:
         self.session_id = session_id
         self.session_type = session_type
         self.permission_policy = permission_policy
+        # 容器实际权限模式：池化容器启动时 settings.json 被写死 full_auto
+        # （pool/agent.py _ensure_oh_settings）。会话策略（permission_policy）
+        # 只是前端显示/DB 记录值，与容器实际模式可能不一致 —— 切换命令
+        # 以本字段对比为准，否则会话策略一旦等于目标模式（default==default）
+        # 就永不触发切换，容器一直 full_auto、审批弹窗永远不出现。
+        self.container_permission_mode: str = "full_auto"
         self.extra_args = extra_args
         self.epoch = epoch
         self.state: SessionState = SessionState.CREATING
@@ -1029,6 +1035,77 @@ class SessionSupervisor:
             # ready 前的其他事件（delta/tool 等）不应出现；忽略并继续等待
         return None
 
+    async def _handle_model_switch(
+        self, live: LiveSession, text: str, *, db: AsyncSession
+    ) -> AsyncGenerator[dict[str, Any], None]:
+        """处理 ``/model <name>`` 模型切换命令（前端通道②）。
+
+        不启动 agent 轮次：校验模型注册表 → 重组 extra_args（--model +
+        网关参数按新模型重算）→ 持久化 DB → 热重建 oh 进程（--resume
+        恢复会话）→ 回执帧。重建失败时模型配置已保存，下次会话激活生效。
+        """
+        name = text[len("/model"):].strip()
+        if not name or any(ch.isspace() for ch in name):
+            yield {"type": "system", "message": "/model 用法：/model <模型名>"}
+            return
+        if settings.get_model(name) is None:
+            known = ", ".join(m.name for m in settings.effective_models) or "（注册表无可用模型）"
+            yield {"type": "system", "message": f"未知模型：{name}。可用模型：{known}"}
+            return
+        if name == self._current_model(live):
+            yield {"type": "system", "message": f"当前已是模型 {name}"}
+            return
+        # 重组 extra_args：剥掉 --model 与旧网关参数，替换后按新模型重算网关。
+        args = list(live.extra_args or [])
+        new_args: list[str] = []
+        i = 0
+        while i < len(args):
+            if args[i] in ("--model", "--base-url", "--api-key", "--api-format"):
+                i += 2
+                continue
+            new_args.append(args[i])
+            i += 1
+        new_args = self._apply_model_gateway([*new_args, "--model", name])
+        live.extra_args = new_args
+        # 持久化 DB（rehydrate / re-arm 重建时以 DB 为准）。
+        try:
+            conv = await db.get(Conversation, live.sid)
+            if conv is not None:
+                conv.extra_args = json.dumps(new_args)
+                await db.commit()
+        except Exception as exc:
+            log.warning("model switch persist failed (sid=%s): %s", live.sid, exc)
+        # 热重建 oh 进程：沿用 idle 驱逐的停用路径，随后 rehydrate 重注水
+        # （--resume 恢复会话；live 对象复用，WS 连接与广播不受影响）。
+        try:
+            await self._teardown_process(live, graceful=False)
+            try:
+                live.state = transition(live.state, SessionState.COLD)
+            except IllegalTransition:
+                live.state = SessionState.COLD
+            SESSIONS_LIVE.dec()
+            await self.pool.release(live.sid)
+            await self._release_warm_pool_if_needed(live)
+            await self.rehydrate(live, db=db)
+            await self._persist_status(live.sid, SessionStatus.LIVE)
+            yield {"type": "system", "message": f"模型已切换为 {name}，会话已就绪"}
+            yield {"type": "session_ready"}
+        except Exception as exc:
+            log.exception("model switch rebuild failed (sid=%s)", live.sid)
+            yield {
+                "type": "system",
+                "message": f"模型已保存为 {name}，但进程重建失败（{exc}）。请刷新页面重连。",
+            }
+
+    @staticmethod
+    def _current_model(live: LiveSession) -> str | None:
+        """从 live.extra_args 提取当前 --model 取值。"""
+        args = live.extra_args or []
+        for i, arg in enumerate(args):
+            if arg == "--model" and i + 1 < len(args):
+                return args[i + 1]
+        return None
+
     async def stream_turn(
         self,
         sid: uuid.UUID | str,
@@ -1052,6 +1129,15 @@ class SessionSupervisor:
         if live.busy:
             yield {"type": "busy"}
             return
+
+        # ── /model <name> 模型切换命令（前端通道②）──
+        # 不启动 agent 轮次：拦截后校验 / 持久化 / 热重建 oh 进程并回执，
+        # 绝不把命令作为用户消息发给 agent。
+        if text.startswith("/model"):
+            async for frame in self._handle_model_switch(live, text, db=db):
+                yield frame
+            return
+
         if live._turn_index >= settings.max_turns_per_session:
             yield {"type": "turn_error", "message": "max_turns_per_session exceeded"}
             return
@@ -1141,18 +1227,22 @@ class SessionSupervisor:
                     yield {"type": "session_ready"}
                 # 静默切换执行策略：先于用户文本下发内部命令并丢弃其回显，
                 # 再提交用户消息（切换配置不暴露给前端）。
-                if (
-                    permission_mode is not None
-                    and permission_mode != live.permission_policy
-                ):
+                # 对比基准是容器实际模式（container_permission_mode，初始
+                # full_auto），而非会话策略 —— 否则会话创建时策略即为目标
+                # 模式（default==default）会跳过切换，容器始终 full_auto，
+                # mutating 工具不产生 modal_request，审批流程永不触发。
+                # 未携带 permission_mode 的提交（如 REST 兜底）按会话策略同步。
+                target_mode = permission_mode or live.permission_policy
+                if target_mode is not None and target_mode != live.container_permission_mode:
                     await self._switch_permission_mode(
-                        live, permission_mode, deadline
+                        live, target_mode, deadline
                     )
-                    live.permission_policy = permission_mode
+                    live.container_permission_mode = target_mode
+                    live.permission_policy = target_mode
                     try:
                         conv = await db.get(Conversation, live.sid)
                         if conv is not None:
-                            conv.permission_policy = permission_mode
+                            conv.permission_policy = target_mode
                             await db.commit()
                     except Exception as exc:
                         log.warning(
@@ -1259,7 +1349,15 @@ class SessionSupervisor:
                                 str(live.sid), "info", summary,
                             )
                     if event.type == "modal_request" and event.modal:
-                        await self._await_approval(live, event)
+                        # full_auto 无值守策略：自动批准，不向客户端发审批帧
+                        # （前端 full_auto 不渲染审批框，后端若在此等待必
+                        # 300s 超时被自动拒绝）。skill 启动等 modal 确认
+                        # 不受容器 settings.json 的 permission.mode 控制
+                        # 仍会触发 —— 此处兜底自动放行，避免轮次卡死。
+                        if live.permission_policy == "full_auto":
+                            await self._auto_approve_modal(live, event)
+                        else:
+                            await self._await_approval(live, event)
                     if event.type == "line_complete":
                         # 在 yield 终态帧之前完成收尾。
                         await log_stream.log_event(
@@ -1353,12 +1451,13 @@ class SessionSupervisor:
                 return
             if event is None:
                 return
-            # 命令结果回显（system）即切换完成的可靠信号。
-            if (
-                event.type == "transcript_item"
-                and event.item
-                and event.item.get("role") == "system"
-            ):
+            # 必须等待切换命令所在 turn 彻底结束（line_complete）再返回：
+            # backend_host 对每次 handle_line（含 slash 命令）都会发
+            # line_complete，若这里提前 return，残留的 line_complete 会被
+            # 紧随其后的用户文本 turn 消费，turn 被错误地立即判定完成，
+            # 用户文本的 agent 事件（delta/tool/modal_request）全部滞留，
+            # 表现就是「切换生效但 turn 秒完成无输出、审批永不弹窗」。
+            if event.type == "line_complete":
                 return
 
     def _map_event(self, live: LiveSession, event, turn_index: int) -> dict[str, Any] | None:
@@ -1409,6 +1508,31 @@ class SessionSupervisor:
             return {"type": "session_ready"}
         # 未知事件：透明透传（规范健壮性要求）。
         return {"type": "event", "event": event.model_dump(exclude_none=True), "turn_index": turn_index}
+
+    async def _auto_approve_modal(self, live: LiveSession, event: Any) -> None:
+        """full_auto 无值守策略下自动批准 modal 请求（不等待用户）。
+
+        前端 full_auto 不渲染审批框，若后端在此等待回复将 300s 超时被自动
+        拒绝（approval request timed out; treated as rejected）。容器模式
+        settings.json 已强制 oh full_auto，但 skill 启动等 modal 确认不受
+        permission.mode 控制仍会触发 —— 此处兜底自动放行，避免轮次卡死。
+        """
+        modal = getattr(event, "modal", None) or {}
+        rid = modal.get("request_id")
+        if not rid or live.adapter is None:
+            return
+        try:
+            if (modal.get("kind") or "") == "question":
+                # 无人值守无法作答：以空答案关闭，避免轮次卡死。
+                await live.adapter.respond_question(rid, "")
+            else:
+                await live.adapter.respond_permission(rid, True, None)
+            await log_stream.log_event(
+                str(live.sid), "info",
+                f"[approval] full_auto auto-approve rid={rid}",
+            )
+        except Exception:
+            log.warning("full_auto auto-approve failed (sid=%s rid=%s)", live.sid, rid)
 
     async def _await_approval(self, live: LiveSession, event) -> None:
         """登记一个待处理的审批；客户端通过 respond_approval 回复。"""
@@ -1461,6 +1585,10 @@ class SessionSupervisor:
         timeout_task = live._approval_timeout_tasks.pop(request_id, None)
         if timeout_task is not None and not timeout_task.done():
             timeout_task.cancel()
+        log.info(
+            "respond_approval(sid=%s rid=%s allowed=%s fut=%s adapter=%s)",
+            sid, request_id, allowed, fut is not None, live.adapter is not None,
+        )
         # F7：未挂接后端时 adapter 可能为 None；
         # assert 在 python -O 下会被移除，因此显式检查。
         if live.adapter is None:

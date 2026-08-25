@@ -18,7 +18,7 @@ import logging
 import time
 import uuid
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 import websockets
 import websockets.exceptions
@@ -105,6 +105,72 @@ async def _broadcast_frame(live: Any, payload: dict) -> None:
             continue
         except Exception:
             log.exception("广播帧失败 (sid=%s)", getattr(live, "sid", "?"))
+
+
+# 轮次流式转发 task 集合（fire-and-forget：保留引用防止被 GC，done 时移除）
+_turn_tasks: set[asyncio.Task] = set()
+
+
+async def _run_turn_stream(
+    sup: Any,
+    sid: Any,
+    text: str,
+    permission_mode: str | None,
+    db: AsyncSession,
+) -> None:
+    """独立 task：消费 stream_turn 流式帧并广播给会话所有存活连接。
+
+    与 WS 入站消息循环并发执行 —— 轮次执行期间（含 agent 发起审批、
+    _await_approval 挂起等待用户回复的 modal_request 期）主循环仍能读取
+    并处理客户端帧（approve/retry/ping）。否则审批回复帧堆在 socket
+    缓冲无人读取，300s 后后端自动超时拒绝（approval request timed out;
+    treated as rejected），用户点击“允许/拒绝”永远无效。
+    """
+    try:
+        try:
+            live = sup.get(sid)
+        except SessionNotFound:
+            live = None
+        async for frame in sup.stream_turn(
+            sid, text, db=db, permission_mode=permission_mode
+        ):
+            if frame.get("type") == "turn_error":
+                error_msg = frame.get("message", "对话轮次错误")
+                SESSION_BACKEND_FAILURES.labels(code="turn_error").inc()
+                # H6：崩溃前已登记的产物随帧透传，前端实时标记预览。
+                # 广播到所有存活连接：提交连接断线后重连连接
+                # 也能收到终态（否则前端 busy 卡死）。
+                await _broadcast_frame(
+                    live,
+                    {
+                        "type": "turn_error",
+                        "message": error_msg,
+                        "turn_index": frame.get("turn_index"),
+                        "has_artifact": frame.get("has_artifact", False),
+                    },
+                )
+            else:
+                await _broadcast_frame(live, frame)
+
+            if frame.get("type") in ("turn_complete", "turn_error"):
+                # ── 本轮次结束（_finalize_turn 已持久化并释放 busy）────
+                break
+    except BackendProcessError as exc:
+        # 后端进程崩溃：记录指标并广播终态帧（前端据此结束本轮）
+        SESSION_BACKEND_FAILURES.labels(code="backend_crash").inc()
+        log.warning("turn backend crash (sid=%s): %s", sid, exc)
+        try:
+            live = sup.get(sid)
+        except SessionNotFound:
+            live = None
+        await _broadcast_frame(
+            live,
+            {"type": "turn_error", "message": str(exc)},
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        log.exception("对话轮次流式传输异常 (%s)", sid)
 
 
 async def _reconnect_deadline_callback(ws: WebSocket, live) -> None:
@@ -382,66 +448,37 @@ async def session_ws(
                 # 真实交互：刷新「无操作驱逐」计时（页面开着超时不操作也释放，
                 # 见 supervisor.touch_activity；WS 心跳/ping 不算活跃）。
                 sup.touch_activity(sid)
-                # 流式处理对话轮次
+                # 注入上传的需求说明文档：源文件路径 + read-document 解析提示。
                 try:
-                    try:
-                        live = sup.get(sid)
-                    except SessionNotFound:
-                        live = None
-                    # 注入上传的需求说明文档：源文件路径 + read-document 解析提示。
-                    files = msg.get("files")
-                    if files and live is not None:
-                        # 预暖池会话：先把需求文档与对应会话容器双向同步——
-                        # pull Agent 解析产物（.md）回 backend，push 源文件到
-                        # 容器（仅该会话容器持有副本，其他池容器不可见）。
-                        await reconcile_requirement_docs(live)
-                        ctx = build_requirement_context(Path(live.cwd), files)
-                        if ctx:
-                            text = ctx + "\n\n" + text
-                    async for frame in sup.stream_turn(
-                        sid, text, db=db, permission_mode=permission_mode
-                    ):
-                        try:
-                            if frame.get("type") == "turn_error":
-                                error_msg = frame.get("message", "对话轮次错误")
-                                SESSION_BACKEND_FAILURES.labels(code="turn_error").inc()
-                                # H6：崩溃前已登记的产物随帧透传，前端实时标记预览。
-                                # 广播到所有存活连接：提交连接断线后重连连接
-                                # 也能收到终态（否则前端 busy 卡死）。
-                                await _broadcast_frame(
-                                    live,
-                                    {
-                                        "type": "turn_error",
-                                        "message": error_msg,
-                                        "turn_index": frame.get("turn_index"),
-                                        "has_artifact": frame.get("has_artifact", False),
-                                    },
-                                )
-                            else:
-                                await _broadcast_frame(live, frame)
-                        except (WebSocketDisconnect, websockets.exceptions.ConnectionClosedOK):
-                            # 客户端断开：停止发送但继续消费到终态帧，让后端
-                            # 完成收尾（_finalize_turn 持久化 + 释放 busy）——
-                            # 否则轮次永远卡 RUNNING、busy 卡 True（死锁）。
-                            pass
-
-                        if frame.get("type") in ("turn_complete", "turn_error"):
-                            # ── 等待下一个用户消息（submit）──────────
-                            break
-                except BackendProcessError as exc:
-                    _emit_backend_failed(ws, "backend_crash", str(exc))
-                    break
-                except asyncio.CancelledError:
-                    raise
-                except Exception:
-                    log.exception("对话轮次流式传输异常 (%s)", sid)
-                    break
+                    live = sup.get(sid)
+                except SessionNotFound:
+                    live = None
+                files = msg.get("files")
+                if files and live is not None:
+                    # 预暖池会话：先把需求文档与对应会话容器双向同步——
+                    # pull Agent 解析产物（.md）回 backend，push 源文件到
+                    # 容器（仅该会话容器持有副本，其他池容器不可见）。
+                    await reconcile_requirement_docs(live)
+                    ctx = build_requirement_context(Path(live.cwd), files)
+                    if ctx:
+                        text = ctx + "\n\n" + text
+                # ── 关键：轮次流式转发放入独立 task，主循环继续接收客户端
+                #    帧（approve/retry/ping）。否则 agent 在轮次中途发起
+                #    审批等待用户时，消费循环卡在 stream_turn 里，approve
+                #    帧无人读取，回复永远到不了后端，300s 后被自动拒绝
+                #    （approval request timed out; treated as rejected）。──
+                task = asyncio.create_task(
+                    _run_turn_stream(sup, sid, text, permission_mode, db)
+                )
+                _turn_tasks.add(task)
+                task.add_done_callback(_turn_tasks.discard)
 
             elif msg_type == "approve":
                 request_id = msg.get("request_id", "")
                 allowed = msg.get("allowed", False)
                 reply = msg.get("reply")
                 answer = msg.get("answer")
+                log.info("WS approve frame (sid=%s rid=%s allowed=%s)", sid, request_id, allowed)
                 # 审批也是真实交互（刷新无操作驱逐计时）
                 sup.touch_activity(sid)
                 try:

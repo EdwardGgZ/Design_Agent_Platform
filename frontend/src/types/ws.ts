@@ -20,7 +20,7 @@ export interface InterruptFrame {
 }
 
 export interface ApprovalFrame {
-  type: 'approval';
+  type: 'approve';
   request_id: string;
   allowed: boolean;
   reply?: ApprovalReply;
@@ -138,6 +138,12 @@ export interface GenericEventFrame {
   turn_index?: number;
 }
 
+/** 后端命令回执帧（/model 模型切换等）：消息流展示。 */
+export interface SystemFrame {
+  type: 'system';
+  message: string;
+}
+
 export type ServerFrame =
   | SessionReadyFrame
   | DeltaFrame
@@ -151,7 +157,8 @@ export type ServerFrame =
   | ErrorFrame
   | TurnErrorFrame
   | SessionEvictedFrame
-  | GenericEventFrame;
+  | GenericEventFrame
+  | SystemFrame;
 
 /** WS 连接状态机。 */
 export type WsStatus =

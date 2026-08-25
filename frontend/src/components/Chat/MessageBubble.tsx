@@ -14,6 +14,7 @@ import { ArtifactCard } from '../Artifact/ArtifactCard';
 import { AssistantStream } from './AssistantStream';
 import { HIDDEN_TOOLS, ToolCallCard } from './ToolCallCard';
 import { QuestionCard } from './QuestionCard';
+import { ApprovalCard } from './ApprovalCard';
 
 const SYSTEM_META = {
   info: { Icon: Info, className: 'text-accent' },
@@ -60,6 +61,20 @@ export const MessageBubble = memo(function MessageBubble({
         message={message}
         onSubmit={(requestId, answer) => onApprove(requestId, true, undefined, answer)}
       />
+    );
+  }
+
+  if (message.kind === 'approval') {
+    return (
+      <div className="chat-col">
+        <ApprovalCard
+          sid={sid}
+          message={message}
+          onApprove={(requestId, allowed, reply) =>
+            onApprove(requestId, allowed, reply, undefined)
+          }
+        />
+      </div>
     );
   }
 

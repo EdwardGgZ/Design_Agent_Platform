@@ -12,7 +12,6 @@ import type { ChangeEvent } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { extractErrorDetail, mapCreateError } from '../../api/client';
 import { deleteSessionFile, getSession, uploadSessionFile } from '../../api/sessions';
-import { ApprovalModal } from '../../components/Approval/ApprovalModal';
 import { ChatView } from '../../components/Chat/ChatView';
 import { PolicySelector } from '../../components/Chat/PolicySelector';
 import { WorkspaceFilesPanel } from '../../components/Session/WorkspaceFilesPanel';
@@ -497,13 +496,6 @@ export function ModuleWorkspacePage() {
               onOpenArtifact={openArtifact}
             />
 
-            {capabilities?.approvals && conversation.pendingApproval && (
-              <ApprovalModal
-                sessionId={currentId}
-                approval={conversation.pendingApproval}
-                approve={conversation.approve}
-              />
-            )}
             {agent?.providers.workspace && filesOpen && (
               <WorkspaceFilesPanel session={session} onClose={() => setFilesOpen(false)} />
             )}
