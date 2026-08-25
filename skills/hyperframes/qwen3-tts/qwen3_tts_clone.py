@@ -50,6 +50,13 @@ import httpx
 
 DEFAULT_API_BASE = "http://localhost:8091"
 DEFAULT_API_KEY = "EMPTY"
+DEFAULT_REF_AUDIO = "/skills/hyperframes/assets/tts-ref/bocom.wav"
+DEFAULT_REF_TEXT = (
+    "交通银行（英文名称Bank of Communications，简称BOCOM，中文名简称交行），"
+    "始建于1908年，是中国历史最悠久的银行之一，也是近代中国的发钞行之一。"
+    "1987年4月1日，重新组建后的交通银行正式对外营业，成为中国第一家全国性的"
+    "国有股份制商业银行，总行设在上海。"
+)
 
 _MIME_BY_EXT = {
     ".wav": "audio/wav",
@@ -184,8 +191,16 @@ def parse_args():
         default="upload",
         help="参考提示复用方式: upload=上传一次音色后按名引用(默认); inline=每次带同一 base64 靠服务端缓存",
     )
-    parser.add_argument("--ref-audio", required=True, help="本地参考音频路径 (wav/mp3/flac/ogg)")
-    parser.add_argument("--ref-text", default=None, help="参考音频的转写文本 (ICL 模式必填)")
+    parser.add_argument(
+        "--ref-audio",
+        default=DEFAULT_REF_AUDIO,
+        help=f"本地参考音频路径 (wav/mp3/flac/ogg) (默认: {DEFAULT_REF_AUDIO})",
+    )
+    parser.add_argument(
+        "--ref-text",
+        default=DEFAULT_REF_TEXT,
+        help="参考音频的转写文本 (ICL 模式必填, 默认内置 bocom.wav 的转写)",
+    )
     parser.add_argument(
         "--x-vector-only",
         action="store_true",
