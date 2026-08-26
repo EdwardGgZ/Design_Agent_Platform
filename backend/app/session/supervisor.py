@@ -202,6 +202,14 @@ class LiveSession:
         # 预暖池：所属预暖容器池中的槽位索引。
         self.warm_pool_index: int | None = None
 
+        # 中断后的上下文重置标记：中断可能让 oh 内存历史残留未闭合的
+        # assistant tool_calls 消息（LLM 已返回 tool_calls 但工具结果因
+        # 中断未回写）。直接复用该进程继续对话时，oh 会把不完整的消息
+        # 历史发给 LLM API，触发 400 "An assistant message with 'tool_calls'
+        # must be followed by tool messages..."。下次提交前据此重建进程
+        # （--resume 恢复中断前最后完成轮次的干净快照），丢弃损坏上下文。
+        self._interrupt_reset_pending: bool = False
+
     @property
     def busy(self) -> bool:
         return self._busy
@@ -1148,6 +1156,38 @@ class SessionSupervisor:
                 yield frame
             return
 
+        # ── 中断后上下文重建 ──
+        # 中断时 oh 内存历史可能残留未闭合的 assistant tool_calls 消息（LLM
+        # 已返回 tool_calls，但工具结果因中断未回写）。若直接复用该进程继续
+        # 对话，oh 会把不完整历史发给 LLM API → 400 "An assistant message with
+        # 'tool_calls' must be followed by tool messages..."。此处重建进程
+        # （--resume 恢复中断前最后一个完成轮次的干净快照），丢弃损坏上下文。
+        # 重建成功则继续正常提交流程；失败则终结本轮并提示重连，避免带病提交。
+        if live._interrupt_reset_pending:
+            live._interrupt_reset_pending = False
+            try:
+                await self._teardown_process(live, graceful=False)
+                try:
+                    live.state = transition(live.state, SessionState.COLD)
+                except IllegalTransition:
+                    live.state = SessionState.COLD
+                SESSIONS_LIVE.dec()
+                await self.pool.release(live.sid)
+                await self._release_warm_pool_if_needed(live)
+                await self.rehydrate(live, db=db)
+                await self._persist_status(live.sid, SessionStatus.LIVE)
+                await log_stream.log_event(
+                    str(live.sid), "info",
+                    "[turn] rebuilt backend after interrupt (clean context)",
+                )
+            except Exception as exc:
+                log.exception("interrupt context rebuild failed (sid=%s)", live.sid)
+                yield {
+                    "type": "turn_error",
+                    "message": f"会话上下文重建失败（{exc}）。请刷新页面重连后重试。",
+                }
+                return
+
         if live._turn_index >= settings.max_turns_per_session:
             yield {"type": "turn_error", "message": "max_turns_per_session exceeded"}
             return
@@ -1618,6 +1658,10 @@ class SessionSupervisor:
         if live.adapter is None:
             raise SessionNotFound(sid)
         await live.adapter.interrupt()
+        # 中断后 oh 内存上下文可能残留未闭合的 assistant tool_calls 消息，
+        # 直接继续会触发 LLM API 400（详见 LiveSession._interrupt_reset_pending）。
+        # 标记以便下次 stream_turn 提交前重建进程恢复干净快照。
+        live._interrupt_reset_pending = True
 
     async def _release_warm_pool_if_needed(self, live: LiveSession) -> None:
         """若该会话使用了预暖池容器，将其释放回池中。
