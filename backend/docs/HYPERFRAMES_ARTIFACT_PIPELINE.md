@@ -11,7 +11,7 @@
 | 问题 | 核实结论 |
 |---|---|
 | ① MP4 如何推送到前端？ | 每轮对话结束（`line_complete`）后定位产物 → 存对象存储 → 注册 `TurnArtifact` → `turn_complete` 帧带 `has_artifact` → 前端经 `?mode=stream` 直链拉取渲染。MP4 的"任意子目录"由 `locate_output_file` 的 `rglob` 全目录递归 + mtime 兜底解决。 |
-| ② 整个工作目录打包上传 MinIO？ | **时机确认正确**：在**会话停用/归还容器时**（`/deactivate` → `_save_to_minio`），非每轮对话结束。hyperframes 的 `HyperframesArchiver` 已**对齐 frontend 全工作目录打包**为 `project.tar.gz`（旧 `videos.zip` 不再读取恢复，见 §3）。 |
+| ② 整个工作目录打包上传 MinIO？ | **时机确认正确**：在**会话停用/归还容器时**（`/deactivate` → `_save_to_minio`），非每轮对话结束。hyperframes 的 `HyperframesArchiver` 已**对齐 frontend 全工作目录打包**为 `project.tar.gz`（旧 `videos.zip` 不再读取恢复，见 §3）。**`/deactivate` 由前端在导航离开 live 会话时主动触发**（§3.5）。 |
 | ③ 推送时机？ | 确认：当前轮次对话结束后（`line_complete`）执行 `_register_artifacts`；产物定位兜底逻辑确实按 **mtime 取最新** MP4（`core/artifacts.py`）。崩溃时也会先注册再收敛 COLD（H6）。 |
 | ④ 与其它 skill 共用/独有？ | 会话生命周期、轮次协议、产物注册、预暖池全部**共用**；与 frontend 的差异见 §5.2；hyperframes 独有的是提示词、产物保留 **1** 轮、`video-workspace` 模块、视频模块 REST 路由占位（见 §5.3）。 |
 
@@ -96,7 +96,15 @@ db.add(TurnArtifact(...))        # 含 file_size/duration/resolution/fps
    - 身份经 `?user_login=` 传递（`<video>` 标签无法带自定义头）。
 3. 下载走直链 `<a download>`（`downloadArtifact`）。
 4. 多轮产物：`ArtifactPreview` 提供轮次切换条，轮次索引来自 `artifactTurns`。
-5. 前端能力声明在 `frontend/src/platform/registry.tsx`：`videoAdapter` 的 `artifactMediaType: 'video/mp4'`、`sessionType: 'hyperframes'`。
+5. 前端能力声明在 `frontend/src/platform/registry.tsx`：`videoAdapter` 的 `artifactMediaType: 'video/mp4'`、`sessionType: 'hyperframes'`。三个能力域（ui / drawio / video）`capabilities.upload` 均为 `true`，`upload` 指**输入侧**的需求文档上传（见 §2.6），与产物输出流水线无关。
+
+**前端消费补充（代码级）**：
+
+- **`mode=stream` 的原因**：`artifactStreamUrl` = `artifactUrl(..., '&mode=stream')`，走服务端流式（`routers/sessions.py::download_artifact` 按 `mode` 返回流式/源文本），以**规避 S3 302 重定向的 CORS 问题并支持 HTTP Range**（拖动进度条）。`<video>` / `<a>` 无法携带自定义头，故身份经 `?user_login=` 回退（`frontend/src/api/sessions.ts`）。
+- **`mode=source` 源码 tab**：`artifactSourceUrl` = `&mode=source`，返回文本，供 HTML 类产物"源码"展示；video 域不依赖但接口通用。
+- **多轮产物预览轮次派生**：`frontend/src/modules/workspace/artifactTurns.ts` 的 `extractArtifactTurns`（取已完成、`hasArtifact`、非 streaming 的 assistant 轮次，升序去重）+ `resolveActiveTurn`（钉选历史轮 > 首屏默认最新 > 新产物自动最新，对任意到达时序稳定收敛）。当 `multiRoundPreview=false`（video 域，`registry.tsx` 声明）时由 `latestArtifact` 兜底。
+- **播放器文件**：文档 §6 列的是 `MediaPlayer.tsx`（外层分发），真正渲染 `<video>` 的是 `frontend/src/components/Artifact/VideoPlayer.tsx`（二者均存在，后者被前者调用）。
+- **触发"整目录上 MinIO"的其实是前端**：`ModuleWorkspacePage` 在导航离开 live 会话时主动调用 `deactivate`（见 §3.5）。产物输出本身始终由后端按轮次驱动，前端**不主动上传产物**。
 
 **完整链路**：
 
@@ -110,6 +118,18 @@ oh 输出 → line_complete
 → 前端 MediaPlayer: GET /turns/{idx}/artifact?mode=stream → video/mp4 (Range)
 ```
 
+### 2.6 输入侧：需求文档上传（与产物输出流水线无关）
+
+前端存在一条**独立的上传路径**，但它是"把需求文档传进会话"，不属于上面的产物**输出**流水线，列于此以防混淆：
+
+- 触发：`capabilities.upload:true`（三个域都开）→ `ModuleWorkspacePage` 渲染 `UploadButton`（第 440 行）。
+- 调用：`uploadSessionFile` → `POST /v1/sessions/{sid}/files`（`multipart/form-data`，字段 `file`）。
+- 接受类型：pdf / docx / pptx / html（`UploadButton` 的 `accept`）。
+- 后端处理：保存源文件，Agent 在对话中调用 `read-document` 技能解析为 markdown 上下文。**不产生任何 `TurnArtifact`**，因此不会出现在 §2 的产物链路里。
+- 另含 `deleteSessionFile`（`DELETE /v1/sessions/{sid}/files?filename=`）清理已上传文档。
+
+> 结论：前端有两类"上传"——① **输入上传**（本节，需求文档）；② **输出归档**（§3，由 `deactivate` 触发后端把整工作目录打包上 MinIO）。文档主题"产物推送"只涉及②。
+
 ---
 
 ## 3. ② MinIO 打包：会话停用时按"技能归档策略"上传
@@ -122,6 +142,8 @@ oh 输出 → line_complete
 - `POST /reset`（强制重置）也会先 `_save_to_minio` 再清工作区
 
 每轮对话结束只做"单文件产物注册"（`_register_artifacts`，§2），**不做**整目录打包。
+
+> **前端是 `/deactivate` 的实际触发方**（关键点）：后端 `_save_to_minio` 不会自己定时器触发，而是由前端在**导航离开 live 会话时主动调用** `POST /v1/sessions/{sid}/deactivate`。即"整目录上 MinIO"的时机由**前端的页面生命周期**决定，而非后端轮询。前端触发时机与守卫见 §3.5。
 
 ### 3.2 打包范围：三个 skill 各不同（frontend 才是"整工作目录"）
 
@@ -172,6 +194,32 @@ client.put_object(MINIO_BUCKET, key, buf, length=...)
 - 快照恢复不命中时，产物即使完整，`oh` 也会因 "Session not found" 退出（无 ready 事件）。
 
 > hyperframes 现已实现"整个工作目录打包"（对齐 frontend）：`ARCHIVE_NAME="project.tar.gz"`，`collect_files` 为 `workspace_dir.rglob("*")` + skip（排除 `node_modules/.venv/.git/__pycache__/.DS_Store`）。`_restore_from_minio` 只认 `ARCHIVE_NAME` 一个名字（`project.tar.gz`），**旧 `videos.zip` 存档不再被读取恢复**——这是有意的（避免 agent 存错/冗余逻辑）。
+
+### 3.5 前端触发停用（deactivate）的时机与守卫
+
+> 对应 §3.1 的"前端是 `/deactivate` 实际触发方"。代码位置：`frontend/src/modules/workspace/ModuleWorkspacePage.tsx`。
+
+- `releaseSessionIfIdle(sid)`：在以下导航事件发生时，对**当前 live 会话**调用 `provider.deactivate(sid)`（→ `POST /v1/sessions/{sid}/deactivate` → 后端 `_save_to_minio`，即本文档的整目录上 MinIO）：
+  - 切到另一个会话（`currentId` A→B）；
+  - 返回 StartView；
+  - 切换模块；
+  - 返回主页（组件卸载，`useEffect` cleanup）。
+- **守卫**：仅当 `status==='live'` 且非 `readOnly` 且**无进行中轮次**（`turnActive===false`）时才释放。若仍有轮次在执行，前端**不**抢占，依赖后端 `idle_grace_seconds` 超时后自动回收（见 §3.1）。
+- **新建会话让位**：`createSession` 会先 `deactivate` 同模块仍处 `live` 的占用会话，再创建新会话——这也是一次隐式 MinIO 打包上传。
+- 调用成功后前端**乐观**把会话状态 patch 为 `cold`（不等后端回包）；`deactivateSession` 后端返回 `{session_id, status:'cold'}`。
+- 调用链：`ModuleWorkspacePage` → `sessionServiceAdapter.ts::RealSessionProvider.deactivate` → `api/sessions.ts::deactivateSession` → `POST /v1/sessions/{sid}/deactivate`。
+
+### 3.6 前端恢复路径：WS `resume=true` 而非 REST `/activate`
+
+§3.4 写"恢复对称：`/activate` → `_restore_from_minio`"。后端**确实**提供 `POST /v1/sessions/{sid}/activate`（`_restore_from_minio` + `_restore_session_snapshot`），但**前端当前 UI 流程并不调用该 REST**。
+
+前端实际唤醒 COLD 会话的路径是 **WebSocket `resume=true` 重连 rehydrate**：
+
+- `frontend/src/ws/protocol.ts::buildWsUrl(..., resume=true)`：当 `resume` 为真，于 WS URL 追加 `?resume=true`。
+- `frontend/src/ws/useWebSocket.ts`：`getResume()` 在 `sessions[sid].status==='cold'` 时返回 `true`，使重连携带 `resume=true`，后端据此 rehydrate 重建容器并恢复数据；`SESSION_COLD`（resume=false 被拒）时本地标 `cold`，下次重连自动以 `resume=true` 唤醒。
+- `sessionServiceAdapter.ts` 虽定义了 `RealSessionProvider.activate`（→ `api/sessions.ts::activateSession` REST），但当前 UI **无调用点**；`activateSession` 保留为潜在 / 兜底接口。
+
+> **结论**：后端"停用 → 整目录打包上 MinIO"由**前端 `deactivate` 驱动**（§3.5）；"COLD → 唤醒恢复"由**前端 WS `resume=true` 驱动**。REST `/activate` 目前不是前端主路径。两者最终都落到后端的 `_save_to_minio` / `_restore_from_minio` + `_restore_session_snapshot`。
 
 ---
 
@@ -260,5 +308,11 @@ client.put_object(MINIO_BUCKET, key, buf, length=...)
 | `app/plugins/registry.py` | `SkillConfig`（video-workspace / retain=1 / depends_on 空） |
 | `app/routers/sessions.py` | `GET /{sid}/turns/{idx}/artifact`（Range/stream/inline） |
 | `app/storage/s3.py` | `storage_for_kind` 对象存储抽象 |
-| `frontend/src/modules/workspace/MediaPlayer.tsx` | HTML5 `<video>` 播放器（Range 流式） |
-| `frontend/src/platform/registry.tsx` | `artifactMediaTypes: ['video/mp4']` |
+| `frontend/src/modules/workspace/MediaPlayer.tsx` | HTML5 `<video>` 播放器外层分发（Range 流式） |
+| `frontend/src/components/Artifact/VideoPlayer.tsx` | 真正渲染 `<video>` 的组件（被 MediaPlayer 调用） |
+| `frontend/src/modules/workspace/ModuleWorkspacePage.tsx` | 工作台页；`releaseSessionIfIdle` 在导航离开时触发 `deactivate`（§3.5）；`UploadButton`/`createSession` 让位（§2.6/§3.5） |
+| `frontend/src/modules/workspace/artifactTurns.ts` | `extractArtifactTurns` + `resolveActiveTurn`（多轮产物预览轮次派生，§2.5） |
+| `frontend/src/platform/registry.tsx` | `artifactMediaTypes: ['video/mp4']`、`capabilities.upload:true`、三域适配器 |
+| `frontend/src/platform/sessionServiceAdapter.ts` | `RealSessionProvider.deactivate/activate` → REST 封装（§3.5/§3.6） |
+| `frontend/src/api/sessions.ts` | `deactivateSession` / `activateSession` / `artifactStreamUrl` / `uploadSessionFile` 等 |
+| `frontend/src/ws/useWebSocket.ts`、`frontend/src/ws/protocol.ts` | WS `resume=true` 重连 rehydrate 唤醒 COLD 会话（§3.6） |
