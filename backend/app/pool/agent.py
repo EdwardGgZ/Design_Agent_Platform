@@ -955,10 +955,10 @@ def _build_control_app() -> FastAPI:
         Agent 解析产生的 .md 不在此覆盖（保留）。仅活跃会话可同步。
         """
         if not _pod_state["active"]:
-            return JSONResponse({"detail": "pod not active"}, status_code=409)
+            return JSONResponse({"detail": "容器未激活"}, status_code=409)
         data = await req.body()
         if len(data) > _MAX_REQ_SYNC_BYTES:
-            return JSONResponse({"detail": "payload too large"}, status_code=413)
+            return JSONResponse({"detail": "负载过大"}, status_code=413)
         session_id = _pod_state["session_id"]
         session_type = _pod_state["session_type"]
         module = _workspace_module(session_type)
@@ -973,7 +973,7 @@ def _build_control_app() -> FastAPI:
     async def dump_requirement_docs():
         """返回本会话需求文档目录中的 .md 解析产物（tar.gz 流），供 backend 拉回。"""
         if not _pod_state["active"]:
-            return JSONResponse({"detail": "pod not active"}, status_code=409)
+            return JSONResponse({"detail": "容器未激活"}, status_code=409)
         session_id = _pod_state["session_id"]
         session_type = _pod_state["session_type"]
         module = _workspace_module(session_type)
@@ -993,13 +993,13 @@ def _build_control_app() -> FastAPI:
         响应为二进制文件流 + X-Arti-* 元数据头；未找到产物时返回 404。
         """
         if not _pod_state["active"]:
-            return JSONResponse({"detail": "pod not active"}, status_code=409)
+            return JSONResponse({"detail": "容器未激活"}, status_code=409)
         try:
             body = await req.json()
         except Exception:
-            return JSONResponse({"detail": "invalid json"}, status_code=400)
+            return JSONResponse({"detail": "无效的 JSON"}, status_code=400)
         if body.get("session_id") != _pod_state["session_id"]:
-            return JSONResponse({"detail": "session mismatch"}, status_code=400)
+            return JSONResponse({"detail": "会话不匹配"}, status_code=400)
 
         workspace_dir = WORKSPACE_ROOT / _workspace_module(
             _pod_state.get("session_type")
@@ -1014,7 +1014,7 @@ def _build_control_app() -> FastAPI:
                 artifact_exts(_pod_state.get("session_type")),
             )
         except Exception:
-            return JSONResponse({"detail": "output not found"}, status_code=404)
+            return JSONResponse({"detail": "未找到输出"}, status_code=404)
 
         meta = await asyncio.to_thread(probe_output, path)
         data = await asyncio.to_thread(path.read_bytes)
