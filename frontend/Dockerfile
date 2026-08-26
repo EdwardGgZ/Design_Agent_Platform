@@ -11,8 +11,12 @@ FROM nginx:alpine
 
 # gettext 提供 envsubst 渲染可配置上游；apk 源换清华镜像（官方源网络不稳定）
 RUN sed -i 's|dl-cdn.alpinelinux.org|mirrors.tuna.tsinghua.edu.cn|g' /etc/apk/repositories \
-    && apk add --no-cache gettext \
+    && apk add --no-cache gettext tzdata \
+    && cp /usr/share/zoneinfo/Asia/Shanghai /etc/localtime \
     && rm -f /etc/nginx/conf.d/default.conf
+
+# 系统时区固定为北京（镜像自带，迁移不依赖宿主机 zoneinfo）
+ENV TZ=Asia/Shanghai
 
 # nginx 模板（SESSION_HOST/PORT 运行时经 envsubst 注入，安全头见模板）
 COPY nginx.conf.template /etc/nginx/templates/app.conf.template

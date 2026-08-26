@@ -6,10 +6,14 @@ services:
     image: nginx:alpine
     container_name: design-agent-gateway
     restart: unless-stopped
+    environment:
+      # 容器时区固定为北京（官方镜像不可改，挂载项目内 zoneinfo，随项目迁移）
+      TZ: Asia/Shanghai
     ports:
       - "8848:80"
     volumes:
       - ./nginx/gateway.conf:/etc/nginx/nginx.conf:ro
+      - ./docker/timezone/Asia/Shanghai:/etc/localtime:ro
     extra_hosts:
       # 使容器内 host.docker.internal 指向宿主机，从而转发到宿主机 5175 上的前端
       - "host.docker.internal:host-gateway"

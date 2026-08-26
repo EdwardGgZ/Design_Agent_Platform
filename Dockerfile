@@ -121,7 +121,11 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     LANG=C.UTF-8 \
-    LC_ALL=C.UTF-8
+    LC_ALL=C.UTF-8 \
+    TZ=Asia/Shanghai
+
+# 系统时区固定为北京（zoneinfo 随镜像烘焙，迁移不依赖宿主机/目标服务器）
+COPY docker/timezone/Asia/Shanghai /etc/localtime
 
 # 仅运行时依赖（无 build-essential / cmake）
 # apt 源换清华镜像 + 失败自动重试（多阶段构建中 builder 的源修改不会继承）
