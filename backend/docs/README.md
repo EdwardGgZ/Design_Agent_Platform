@@ -1,4 +1,4 @@
-<!-- 最后更新：2026-08-18 -->
+<!-- 最后更新：2026-08-26 -->
 
 # Design Agent Backend
 
@@ -34,6 +34,10 @@
 - **技能插件化**：`app/plugins/` 下每个技能自包含（archiver + prompts + router），
   通过 `register()` 自动发现注册，新增技能零路由改动。
 - **个人空间 API**：产物收藏（引用 + 转存）、用户/站点统计，供前端个人空间聚合。
+- **中断恢复上下文（recovered_context）**：中断轮次将平台侧观察到的语义正确事件
+  快照落库 `ConversationTurn.recovered_context`；恢复会话时经提示词注入新进程，
+  让设计智能体接上上一任务。仅复述已完成内容，避免复用含未闭合工具调用的
+  oh 运行时内存触发大模型接口 400。详见 `app/session/recovery_context.py`。
 - **单写者**：每个会话同一时刻至多一个轮次；并发提交返回 `busy` 帧（WS）或
   `409`（REST）。
 - **身份与隔离**：用户身份由前端经 `X-User-Login-Name` / `X-User-Name` 头传递
@@ -70,8 +74,12 @@ backend/
 │   │   ├── adapter.py       # 子进程行流 ↔ 类型化事件队列桥接
 │   │   ├── artifacts.py     # 按轮产物定位（MP4 / HTML / SVG / ffprobe 元数据探测）
 │   │   └── credentials.py   # LLM 凭证解析（每次 spawn 即时读取，不缓存）
-│   ├── session/             # 会话编排核心
-│   │   ├── supervisor.py    # SessionSupervisor — 会话生命周期编排器
+│   ├── session/             # 会话编排核心（supervisor 以 mixin 组合拆分）
+│   │   ├── supervisor.py    # SessionSupervisor(TurnHandler) — 会话生命周期编排入口
+│   │   ├── turn.py          # TurnHandler — 轮次主流程（stream_turn / 中断 / 审批 / recovered_context 落库）
+│   │   ├── live_session.py  # LiveSession — 运行时会话状态（中断重建标记等）
+│   │   ├── recovery_context.py # 中断轮次恢复上下文（build / load recovered_context）
+│   │   ├── errors.py        # 会话错误类型（SessionBusy / SessionNotFound / BackendCrashed）
 │   │   ├── lifecycle.py     # 会话状态机（CREATING → LIVE ⇄ IDLE → COLD → …）
 │   │   ├── recovery.py      # 重启恢复决策（COLD 再注水 / 重建）
 │   │   ├── logs.py          # 会话日志流（内存环形队列）
@@ -102,7 +110,8 @@ backend/
 │   └── observability/       # structlog + Prometheus + OpenTelemetry
 ├── docs/
 │   ├── README.md            # 本文档
-│   └── API_DOCUMENTATION.md # 完整 API 文档
+│   ├── API_DOCUMENTATION.md # 完整 API 文档
+│   └── HYPERFRAMES_ARTIFACT_PIPELINE.md # hyperframes 产物归档管线
 └── pyproject.toml           # hatchling 打包 + pytest 配置
 ```
 
