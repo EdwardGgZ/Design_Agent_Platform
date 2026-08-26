@@ -36,9 +36,12 @@ function PlatformLayout() {
 
 export function AppRouter() {
   return (
-    // basename 对齐网关入口前缀（vite base=/design_agent/），
-    // 使 /design_agent/video 等带前缀路径能正确匹配能力域路由。
-    <BrowserRouter basename={import.meta.env.BASE_URL.replace(/\/+$/, '')}>
+    // basename 对齐网关入口前缀（vite base=/design_agent/）。
+    // 必须保留结尾斜杠（/design_agent/）：网关 location /design_agent/
+    // 仅匹配带尾斜杠的路径，若 basename 为裸 /design_agent，则 navigate('/')
+    // 生成的 URL 为 /design_agent（无尾斜杠），网关不匹配 → 白屏；刷新
+    // 也会丢端口/前缀。保留尾部 / 后所有站内 URL 统一为 /design_agent/...。
+    <BrowserRouter basename={import.meta.env.BASE_URL}>
       <Routes>
         <Route element={<PlatformLayout />}>
           <Route path="/" element={<HomePage />} />

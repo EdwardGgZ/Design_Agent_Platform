@@ -736,12 +736,18 @@ class SessionSupervisor:
                 # 进程在 ready 之前退出 —— 抛出退出码（覆盖因缺失
                 # credential 而立即非零退出的情况）。
                 code = await live.process.wait(timeout=1.0)
+                recent = ""
+                adapter = getattr(live, "adapter", None)
+                recent_fn = getattr(adapter, "recent_log_text", None)
+                if callable(recent_fn):
+                    recent = recent_fn()
+                detail = "" if not recent else f"; recent output:\n{recent}"
                 await log_stream.log_event(
                     str(live.sid), "error",
-                    f"[lifecycle] backend exited during startup (exit={code})",
+                    f"[lifecycle] backend exited during startup (exit={code}){detail}",
                 )
                 raise BackendProcessError(
-                    f"backend exited during startup (exit={code})"
+                    f"backend exited during startup (exit={code}){detail}"
                 )
             if event.type == "ready":
                 # 排出 ``ready`` 之后的启动事件爆发（state_snapshot、

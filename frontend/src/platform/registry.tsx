@@ -93,13 +93,16 @@ export function getAgent(id: string): AgentDescriptor | undefined {
   return byId.get(id);
 }
 
-/** 剥离 BrowserRouter basename（vite BASE_URL，如 /design_agent）前缀，得到路由匹配用路径。
+/** 剥离 BrowserRouter basename（vite BASE_URL，含尾斜杠，如 /design_agent/）前缀，
+ * 得到路由匹配用路径（除去前缀后以 / 开头）。
  * 注：basename 只影响路由匹配，useLocation().pathname 仍含完整前缀。 */
 export function stripBasePath(pathname: string): string {
-  const base = import.meta.env.BASE_URL.replace(/\/+$/, '');
-  if (!base) return pathname;
+  const base = import.meta.env.BASE_URL; // 保留尾斜杠，如 /design_agent/
+  if (!base || base === '/') return pathname;
+  // 精确等于 basename（含尾斜杠，即首页 /design_agent/）→ 返回根路径 /
   if (pathname === base) return '/';
-  if (pathname.startsWith(`${base}/`)) return pathname.slice(base.length);
+  // 以 basename 开头（含尾斜杠，如 /design_agent/video）→ 剥离前缀
+  if (pathname.startsWith(base)) return pathname.slice(base.length);
   return pathname;
 }
 

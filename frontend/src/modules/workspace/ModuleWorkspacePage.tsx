@@ -268,9 +268,13 @@ export function ModuleWorkspacePage() {
   const history = useTurnHistory(session ? currentId : null);
   const conversation = useConversation(session && history.hydrated ? currentId : null);
 
-  // 首条消息创建会话成功后，立即提交该消息（WS 未就绪时由 useConversation REST 兜底）。
-  // conversation 尚为 null（历史/WS 未就绪）时保留待提交文本，就绪后自动提交；
-  // 用户已切走该会话则丢弃（sid 守卫）。
+  // 首条消息创建会话成功后，等 WS 就绪（ready）再提交（方案 A）：让首条消息走 WS
+  // 流式通道（实时流式 + 可中断），不落入 useConversation 的 REST 阻塞兜底——
+  // 该兜底通道非流式（等整轮跑完一次性落盘）且无中断入口（interrupt 静默失败）。
+  // - conversation 尚为 null（历史未 hydrate）或 WS 未就绪：保留待提交文本继续等待
+  // - 用户已切走该会话：丢弃（sid 守卫）
+  // - WS 终态失败（无法再就绪）：丢弃并提示，防永久悬挂
+  // - evicted：新建会话不会出现，保留提交（ws.submit 内部走暂存 + 唤醒语义）
   // 防重入：zustand 同步订阅通知会打断 React 批处理（setPendingFirst(null) 延迟
   // 生效），若无对象同一性守卫，effect 将随 conversation 引用变化反复重入、
   // 无限重复提交（Maximum update depth exceeded 崩溃根因）。
@@ -282,6 +286,31 @@ export function ModuleWorkspacePage() {
       return;
     }
     if (!conversation) return;
+    const wsStatus = conversation.ws.status;
+    // WS 终态失败：不再会就绪，丢弃待提交文本。closed 为用户主动关闭（确认弹窗
+    // 已有反馈），静默丢弃；其余异常态补一条系统消息说明消息未发出。
+    if (
+      wsStatus === 'failed' ||
+      wsStatus === 'auth_failed' ||
+      wsStatus === 'session_closed' ||
+      wsStatus === 'session_not_found' ||
+      wsStatus === 'rate_limited' ||
+      wsStatus === 'quota_exceeded'
+    ) {
+      pendingFirstRef.current = null;
+      setPendingFirst(null);
+      useConversationStore
+        .getState()
+        .addSystemMessage(currentId, 'error', '会话连接失败，消息未发送，请重新输入');
+      return;
+    }
+    if (wsStatus === 'closed') {
+      pendingFirstRef.current = null;
+      setPendingFirst(null);
+      return;
+    }
+    // WS 未就绪（idle/connecting/reconnecting）：保留待提交文本，状态翻转后重入本 effect
+    if (wsStatus !== 'ready' && wsStatus !== 'evicted') return;
     if (pendingFirstRef.current === pendingFirst) return;
     pendingFirstRef.current = pendingFirst;
     setPendingFirst(null);

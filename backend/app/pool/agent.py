@@ -27,6 +27,7 @@ import shutil
 import signal
 import sys
 import tarfile
+import time
 from datetime import datetime, timezone
 from io import BytesIO
 from pathlib import Path
@@ -86,13 +87,27 @@ _stopping = False
 # ── MinIO 工具函数 ──────────────────────────────────────────────────────
 
 def _get_minio() -> Minio:
-    """创建 MinIO 客户端。"""
-    return Minio(
+    """创建 MinIO 客户端；确保存档 Bucket 存在。
+
+    服务重启（尤其删除 data 重建）后 MinIO 全新，若仅靠 backend 侧惰性
+    ensure（首次 deactivate 才建桶），池容器存档会先于建桶执行 → put_object
+    抛 NoSuchBucket → 整个 _save_to_minio 中断，会话快照未存档、恢复失败。
+    因此每次取客户端时同步保证 bucket 存在（make_bucket 幂等，并发竞态
+    由 except 兜底）。
+    """
+    client = Minio(
         MINIO_ENDPOINT,
         access_key=MINIO_ACCESS_KEY,
         secret_key=MINIO_SECRET_KEY,
         secure=MINIO_SECURE,
     )
+    try:
+        if not client.bucket_exists(MINIO_BUCKET):
+            client.make_bucket(MINIO_BUCKET)
+            logger.info("已创建 MinIO Bucket: %s", MINIO_BUCKET)
+    except Exception as exc:
+        logger.warning("MinIO Bucket 检查失败（%s），继续运行", exc)
+    return client
 
 
 def _workspace_module(session_type: str) -> str:
@@ -234,14 +249,20 @@ async def _start_oh(
     env_vars: Optional[dict] = None,
     extra_args: Optional[list[str]] = None,
     resume: bool = False,
+    resume_session_id: Optional[str] = None,
 ) -> None:
-    """启动 oh 子进程，设置工作目录和工作空间环境变量。"""
+    """启动 oh 子进程，设置工作目录和工作空间环境变量。
+
+    resume_session_id：存档内回读的 oh 真实会话 id（_restore_session_snapshot
+    返回）。--resume 用真实 id 精确命中 session-{id}.json；不注入
+    OH_SESSION_ID——会话 id 由 oh 自身产生，platform 侧回读跟随，保证
+    保存/恢复永远一致，无需依赖 OpenHarness 版本特性。
+    """
     global _oh_proc, _stdout_task, _stopping
     # 新生命周期开始：复位主动停用标志，使意外退出时能广播诊断/EOF
     _stopping = False
     cwd = str(WORKSPACE_ROOT / _workspace_module(session_type) / session_id)
     env = os.environ.copy()
-    env["OH_SESSION_ID"] = session_id
     env["OH_TENANT_ID"] = tenant_id
     env["OH_SESSION_TYPE"] = session_type
     env["OH_CWD"] = cwd
@@ -278,14 +299,13 @@ async def _start_oh(
     api_key = os.getenv("AGENT_API_KEY")
     if api_key:
         args += ["--api-key", api_key]
-    if resume and session_id:
+    if resume and (resume_session_id or session_id):
         # 仅当从存档恢复时使用 --resume；全新会话传 --resume 会让
         # oh 因“Session not found”直接退出（无 ready 事件）。
-        # 恢复 ID 用平台 derive 会话 id：OpenHarness 支持 OH_SESSION_ID
-        # 注入后（runtime.py），快照以该稳定 id 保存，load_session_by_id
-        # 可精确命中 session-{id}.json，实现会话/快照一对一绑定；
-        # 升级前的旧快照（随机 uuid id）由 cli.py 回退 latest.json。
-        args += ["--resume", session_id]
+        # 恢复 ID 优先用存档内回读的真实会话 id（oh 自身产生的随机 id，
+        # 存于 latest.json / session-*.json）：与快照精确对应，原生命中；
+        # 无法回读时退化为平台 derive id（可能 miss 旧随机快照）。
+        args += ["--resume", resume_session_id or session_id]
     if extra_args:
         # 与本地进程后端一致：--model/--base-url/--api-key/--api-format 等
         # 网关参数由后端合并注入（app/session/supervisor.py::_apply_model_gateway）
@@ -472,12 +492,23 @@ async def _buffer_stdout() -> None:
                     except (ProcessLookupError, PermissionError):
                         pass
             client_count = len(_ws_clients)
+            # 真实退出码兜底：returncode 未填充/进程已消失时广播 -1 而非
+            # "None" —— 否则 bridge 的 `exit code=(-?\d+)` 正则匹配不上，
+            # 后端误报 "exit=0"（看似正常退出），掩盖真正的启动失败原因。
+            exit_code = code if code is not None else -1
+            # 无 WS 客户端（oh 在 platform 连接注册前就退出）时无法广播，
+            # 至少记录到 pod 状态，供 /state 与后续诊断查询。
+            _pod_state["last_oh_exit"] = {
+                "exit_code": exit_code,
+                "alive_after_eof": alive_after_eof,
+                "ts": int(time.time()),
+            }
             if _ws_clients:
                 try:
                     await _broadcast_stdout(
                         (
                             f"[pool-agent] oh 子进程已退出 "
-                            f"(exit code={code}, alive_after_eof={alive_after_eof})"
+                            f"(exit code={exit_code}, alive_after_eof={alive_after_eof})"
                         ).encode()
                     )
                 except Exception:
@@ -490,7 +521,7 @@ async def _buffer_stdout() -> None:
                 _ws_clients.clear()
             logger.warning(
                 "oh 子进程退出（exit=%s, alive_after_eof=%s），已向 %d 个 WS 客户端传播 EOF",
-                code, alive_after_eof, client_count,
+                exit_code, alive_after_eof, client_count,
             )
 
 
@@ -536,7 +567,8 @@ async def _save_to_minio(session_id: str, tenant_id: str, session_type: str) -> 
     except Exception as exc:
         logger.error("存档保存失败（%s/%s）: %s", session_id, session_type, exc)
 
-    # 始终保存元数据
+    # 始终保存元数据（独立 try/except：写入失败不阻断后续需求文档与会话
+    # 快照存档——快照是恢复对话记忆的唯一来源，必须兜住）
     meta = {
         "tenant_id": tenant_id,
         "sid": session_id,
@@ -544,12 +576,15 @@ async def _save_to_minio(session_id: str, tenant_id: str, session_type: str) -> 
         "deactivated_at": datetime.now(timezone.utc).isoformat(),
     }
     meta_bytes = json.dumps(meta, ensure_ascii=False, indent=2).encode("utf-8")
-    client.put_object(
-        MINIO_BUCKET, f"{prefix}/metadata.json",
-        BytesIO(meta_bytes), length=len(meta_bytes),
-        content_type="application/json",
-    )
-    logger.info("已保存会话元数据：%s", session_id)
+    try:
+        client.put_object(
+            MINIO_BUCKET, f"{prefix}/metadata.json",
+            BytesIO(meta_bytes), length=len(meta_bytes),
+            content_type="application/json",
+        )
+        logger.info("已保存会话元数据：%s", session_id)
+    except Exception as exc:
+        logger.error("会话元数据存档失败（%s）: %s", session_id, exc)
 
     # 需求文档（源文件 + Agent 解析 .md）随存档一并保存：容器私有副本
     # 持有最新解析产物（提交时 backend → 容器 push 源文件、容器 → backend
@@ -640,14 +675,40 @@ async def _restore_from_minio(
     return False
 
 
+def _read_snapshot_session_id(sdir: Path) -> str | None:
+    """读取快照目录里的真实会话 id（oh 自身产生，存于 latest.json / session-*.json）。
+
+    platform 侧派生 id（derive）仅用于工作区目录与存档 key 定位；oh 实际
+    保存的会话 id 以快照文件为准。--resume 用该真实 id 可精确命中
+    session-{id}.json，无需平台注入 OH_SESSION_ID 或 cli.py 回退兜底。
+    """
+    try:
+        latest = sdir / "latest.json"
+        if latest.exists():
+            data = json.loads(latest.read_text(encoding="utf-8"))
+            sid = data.get("session_id")
+            if sid:
+                return str(sid)
+        for f in sorted(sdir.glob("session-*.json")):
+            name = f.name
+            if name.startswith("session-") and name.endswith(".json"):
+                return name[len("session-"):-len(".json")]
+    except Exception as exc:
+        logger.warning("读取快照真实 session_id 失败: %s", exc)
+    return None
+
+
 async def _restore_session_snapshot(
     session_id: str, tenant_id: str, module: str = "workspace",
-) -> bool:
+) -> tuple[bool, str | None]:
     """从 MinIO 恢复 oh 会话快照（--resume 依赖，方案 A）。
 
     必须独立于产物恢复：_restore_from_minio 在产物存档存在时提前
     return，快照恢复若附在其后会被短路——快照缺失时容器内 --resume
     会因 "Session not found" 直接退出（无 ready 事件，恢复失败）。
+
+    返回 (是否恢复成功, 快照真实 session_id)：后者供 _start_oh 的
+    --resume 使用，保证恢复 id 与 oh 实际保存的快照 id 一致。
     """
     try:
         client = _get_minio()
@@ -660,16 +721,16 @@ async def _restore_session_snapshot(
         resp.release_conn()
         if not data:
             logger.info("会话 %s 无快照存档可恢复", session_id)
-            return False
+            return False, None
         sdir = _session_state_dir(session_id, module)
         sdir.mkdir(parents=True, exist_ok=True)
         with tarfile.open(fileobj=BytesIO(data), mode="r:gz") as tar:
             tar.extractall(path=str(sdir.parent))  # nosec B202
         logger.info("已从 MinIO 恢复会话快照 → %s", sdir)
-        return True
+        return True, _read_snapshot_session_id(sdir)
     except S3Error:
         logger.info("会话 %s 无快照存档（S3 未命中）", session_id)
-        return False
+        return False, None
 
 
 async def _restore_requirement_docs_from_minio(
@@ -733,6 +794,7 @@ def _build_control_app() -> FastAPI:
             "session_id": _pod_state["session_id"],
             "session_type": _pod_state["session_type"],
             "tenant_id": _pod_state["tenant_id"],
+            "last_oh_exit": _pod_state.get("last_oh_exit"),
         }
 
     @app.post("/activate")
@@ -791,7 +853,9 @@ def _build_control_app() -> FastAPI:
             # 会话快照独立恢复（与产物恢复并列，避免被其提前 return 短路）：
             # --resume 需要容器内有对话快照，否则 oh 报 "Session not found"
             # 直接退出（无 ready 事件 → 恢复失败）。
-            snapshot_restored = await _restore_session_snapshot(session_id, tenant_id, module)
+            snapshot_restored, snapshot_sid = await _restore_session_snapshot(
+                session_id, tenant_id, module,
+            )
             # 需求文档与项目一起 stage-in 到容器私有副本（仅本容器可见）；
             # 注意 _reset_requirement_docs 已在激活前清空该目录，此处覆盖为空。
             await _restore_requirement_docs_from_minio(session_id, tenant_id, session_type)
@@ -801,6 +865,7 @@ def _build_control_app() -> FastAPI:
             await _start_oh(
                 session_id, tenant_id, session_type, llm_config,
                 env_vars=env_vars, extra_args=extra_args, resume=snapshot_restored,
+                resume_session_id=snapshot_sid,
             )
 
             _pod_state.update(
