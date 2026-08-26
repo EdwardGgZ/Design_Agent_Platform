@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections import deque
 from typing import TYPE_CHECKING
 
 from app.config import settings
@@ -26,6 +27,7 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 _LOG_LINE_MAX = 8192  # 非协议日志行最大长度
+_RECENT_LOG_MAX = 60  # 启动失败诊断保留的最近日志行数
 
 
 class ProtocolAdapter:
@@ -36,6 +38,17 @@ class ProtocolAdapter:
         self.events: asyncio.Queue[BackendEvent | None] = asyncio.Queue()
         self.logs: asyncio.Queue[str | None] = asyncio.Queue()
         self._reader: asyncio.Task[None] | None = None
+        # 最近诊断日志 ring buffer：oh 在 ready 前退出（如 --resume
+        # 找不到快照 → "Session not found"）时，_await_ready 报错可携带
+        # 最近输出，帮助定位启动失败的真实原因。
+        self._recent_logs: deque[str] = deque(maxlen=_RECENT_LOG_MAX)
+
+    def recent_log_text(self, max_lines: int = 40) -> str:
+        """最近诊断日志（join 后的文本），供启动失败时附在错误消息中。"""
+        lines = list(self._recent_logs)[-max_lines:]
+        if not lines:
+            return "(no output)"
+        return "\n".join(lines)
 
     async def start(self) -> None:
         self._reader = asyncio.create_task(self._read_loop())
@@ -86,7 +99,9 @@ class ProtocolAdapter:
                 })
             await self.events.put(event)
         else:
-            await self.logs.put(line[:_LOG_LINE_MAX])
+            line = line[:_LOG_LINE_MAX]
+            self._recent_logs.append(line)
+            await self.logs.put(line)
 
     async def _write(self, request: FrontendRequest) -> None:
         """写入裸 JSON 到 stdin。"""

@@ -123,7 +123,8 @@ class SessionStore:
                 rules=[
                     Rule(
                         rule_id="session-archive-expire",
-                        prefix="",
+                        # 无 prefix = 全桶规则（新版 minio SDK 的 Rule 已移除
+                        # prefix 参数，旧写法 TypeError 导致 ILM 静默失效）
                         status="Enabled",
                         expiration=Expiration(days=days),
                     )

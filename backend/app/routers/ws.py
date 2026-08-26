@@ -492,6 +492,18 @@ async def session_ws(
                 return
             elif msg_type == "ping":
                 await _send_json(ws, {"type": "pong", "ts": time.time()})
+            elif msg_type == "interrupt":
+                # 中断当前活跃轮次：真实交互（刷新无操作驱逐计时），由 supervisor
+                # 经 adapter 向 oh 进程 stdin 写入 interrupt 帧取消当前轮次。
+                # 注意：本分支此前缺失，前端停止按钮发来的 interrupt 帧被当成
+                # 「未知消息类型」静默丢弃，导致终止功能完全无效。
+                sup.touch_activity(sid)
+                try:
+                    await sup.interrupt(sid)
+                except SessionNotFound:
+                    await _send_json(ws, {"type": "error", "message": "会话不存在或已释放"})
+                except Exception as exc:  # 防御：中断失败不影响连接
+                    log.warning("interrupt 失败 (sid=%s): %s", sid, exc)
             else:
                 log.debug("未知 WS 消息类型: %s", msg_type)
 

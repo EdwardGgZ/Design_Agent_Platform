@@ -161,6 +161,12 @@ class ConversationTurn(Base):
         default=TurnStatus.RUNNING,
     )
     usage: Mapped[str | None] = mapped_column(Text, nullable=True)  # JSON
+    # 中断轮次保存点：平台侧对"被中断那一轮"的独立快照，用于恢复时把上下文
+    # 接回去。与 oh 的 --resume 消息快照解耦——oh 中断轮次不落盘（避免把
+    # 未闭合的 tool_calls 写入而触发下一轮 LLM API 400），因此平台单独把
+    # 本轮已观察到的语义正确事件（prompt / assistant 文本 / 工具调用与结果）
+    # 持久化于此，恢复时拼成一段上下文叙述注入新会话（不依赖 oh 内存消息）。
+    recovered_context: Mapped[str | None] = mapped_column(Text, nullable=True)  # JSON
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     started_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()

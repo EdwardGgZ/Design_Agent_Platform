@@ -98,6 +98,10 @@ class WarmPoolBackend:
         ``[pool-agent] oh 子进程已退出 (exit code=X)``，_read_ws 解析后
         存入 ``self._exit_code``；读取任务结束（EOF 哨兵已入队）后返回它，
         返回真实退出码，避免后端误记 "exit=0" 而失去诊断价值。
+
+        WS 关闭前未收到广播行（例如 oh 在 platform 连接注册前就快速
+        退出，agent 侧无 WS 客户端可广播）时返回 -1 —— 明确表示
+        「无法确认真实退出码」，而不是伪装成「正常退出(0)」。
         """
         if self._read_task:
             try:
@@ -106,7 +110,7 @@ class WarmPoolBackend:
                 )
             except asyncio.TimeoutError:
                 pass
-        return self._exit_code if self._exit_code is not None else 0
+        return self._exit_code if self._exit_code is not None else -1
 
     async def shutdown(self, grace: float = 10.0) -> int:
         """关闭 WS 连接并归还预暖池槽位。"""

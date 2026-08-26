@@ -27,6 +27,18 @@ async def lifespan(app: FastAPI):
     except Exception as exc:
         logger.warning("自动建表跳过: %s", exc)
 
+    # 预热 MinIO SessionStore（ensure bucket + ILM）：池容器会话存档与前端
+    # artifact 上传均直接写入 MinIO Bucket，服务重启（尤其删除 data 重建）
+    # 后必须启动即建桶，否则首个会话停用时 put_object 抛 NoSuchBucket，
+    # 整个存档中断导致会话快照丢失、恢复失败。
+    try:
+        from app.store.session import SessionStore
+
+        SessionStore()
+        logger.info("MinIO SessionStore 预热完成")
+    except Exception as exc:
+        logger.warning("MinIO SessionStore 预热跳过: %s", exc)
+
     # 追踪（可选，缺失依赖时静默跳过）
     try:
         from app.observability.tracing import setup_tracing
