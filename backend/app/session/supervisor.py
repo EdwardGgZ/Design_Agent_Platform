@@ -179,6 +179,13 @@ class LiveSession:
         self._turn_index: int = 0
         self._assistant_buf: list[str] = []
         self._turn_stdout: list[str] = []  # 无前缀的行，用于产物定位
+        # 中断轮次保存点：本轮观察到的语义正确事件（平台侧快照，与 oh 内存
+        # 消息解耦）。中断终态化时写入 ConversationTurn.recovered_context，
+        # 供恢复会话时把上下文接回去（规避 oh 不落盘中断轮次导致的失忆）。
+        self._turn_events: list[dict[str, Any]] = []
+        # 中断上下文注入标记：恢复会话时（rehydrate / 新建 live）为 False，
+        # 首轮提交前注入一次 recovered_context 后置 True，避免重复注入。
+        self._recovery_injected: bool = False
 
         # 交互式审批：request_id → 等待客户端回复的 future。
         self._pending_approvals: dict[str, asyncio.Future[dict[str, Any]]] = {}
@@ -1195,6 +1202,9 @@ class SessionSupervisor:
         live._busy = True
         live._assistant_buf.clear()
         live._turn_stdout.clear()
+        live._turn_events.clear()
+        # 本轮用户 prompt 作为保存点第一条记录（中断后恢复时据此接回上下文）。
+        live._turn_events.append({"role": "user", "text": text})
 
         # ── turn_index 对齐 ──
         # 会话中断后重连复用 live（非 COLD 分支）时，内存 _turn_index 可能滞后于
@@ -1299,6 +1309,20 @@ class SessionSupervisor:
                             "permission_policy persist failed (sid=%s): %s",
                             live.sid, exc,
                         )
+                # ── 恢复时注入中断上下文（仅一次）──
+                # 若该会话最近一轮是被中断的、且平台侧存有 recovered_context
+                # 保存点，在用户真实提交之前先向 oh 下发一段「上下文续接」内部
+                # 指令，使设计智能体接得上上一个任务。它只复述语义正确事件
+                # （用户诉求 / assistant 文本 / 工具调用结果），不含未闭合的
+                # tool_calls 原始消息，故不会触发 LLM API 400。该指令对用户
+                # 不可见（前端按 context_recovered 展示提示条），仅当前轮生效一次。
+                if not live._recovery_injected:
+                    recovery_ctx = await self._load_recovery_context(live, db)
+                    if recovery_ctx:
+                        live._recovery_injected = True
+                        await live.adapter.submit_line(recovery_ctx)
+                        yield {"type": "context_recovered", "message": recovery_ctx}
+                        await asyncio.sleep(0.3)  # 让 oh 先消化上下文指令
                 await live.adapter.submit_line(text)
                 log.info(
                     "turn submitted (sid=%s idx=%d chars=%d)",
@@ -1397,6 +1421,23 @@ class SessionSupervisor:
                         if summary:
                             await log_stream.log_event(
                                 str(live.sid), "info", summary,
+                            )
+                        # 中断轮次保存点：把工具调用/结果这类"语义正确"事件
+                        # 单独累积（与高频 assistant_delta 区分，避免刷屏）。
+                        # 仅记录可被安全复述的内容，绝不记录半截 tool_calls
+                        # 原始消息（那正是触发 LLM API 400 的元凶）。
+                        if event.type == "tool_started":
+                            live._turn_events.append(
+                                {"role": "tool", "kind": "call", "tool": event.tool_name}
+                            )
+                        elif event.type == "tool_completed":
+                            live._turn_events.append(
+                                {
+                                    "role": "tool",
+                                    "kind": "result",
+                                    "tool": event.tool_name,
+                                    "is_error": bool(event.is_error),
+                                }
                             )
                     if event.type == "modal_request" and event.modal:
                         # full_auto 无值守策略：自动批准，不向客户端发审批帧
@@ -1749,6 +1790,18 @@ class SessionSupervisor:
             turn.error_message = error
             turn.assistant_text = "".join(live._assistant_buf) or None
             turn.finished_at = datetime.now(timezone.utc)
+            # 中断轮次保存点：把平台侧观察到的语义正确事件序列化进
+            # recovered_context，供恢复会话时注入上下文（见 stream_turn）。
+            # 仅在 INTERRUPTED 时写入；COMPLETED/FAILED 无需（上下文已由
+            # oh --resume 或全新会话承载）。存储事件快照而非 oh 内存消息，
+            # 规避未闭合 tool_calls 触发 LLM API 400。
+            if status is TurnStatus.INTERRUPTED and live._turn_events:
+                try:
+                    turn.recovered_context = json.dumps(
+                        live._turn_events, ensure_ascii=False
+                    )
+                except Exception as exc:
+                    log.warning("recovered_context serialize failed: %s", exc)
             db.add(turn)
             if status in (TurnStatus.COMPLETED, TurnStatus.INTERRUPTED, TurnStatus.FAILED):
                 # FAILED 也登记产物：崩溃可能发生在文件已写入之后（H6），
@@ -2341,6 +2394,92 @@ def _event_log_line(event) -> str | None:
     if t == "shutdown":
         return "[oh-event] shutdown"
     return None  # state_snapshot/tasks_snapshot/transcript_item 等镜像：跳过
+
+
+def _build_recovered_context(
+    events: list[dict[str, Any]], assistant_text: str | None, has_artifact: bool
+) -> str | None:
+    """把中断轮次的平台侧事件快照拼成一段可安全复述的上下文叙述。
+
+    目的：恢复会话时，把这段文本作为内部指令注入新进程，让 oh / 设计智能体
+    「接得上话」——知道上一个任务是什么、做到哪了。
+
+    关键约束：只复述语义正确的事件（用户诉求、assistant 文本、工具调用与
+    结果标记），**绝不**包含 oh 内存里未闭合的 tool_calls 原始消息，因此
+    不会触发 LLM API 400。返回 None 表示该轮无任何可复述内容（无需注入）。
+    """
+    if not events and not assistant_text:
+        return None
+    lines = [
+        "上下文续接提示（系统内部指令，非用户输入）：上一轮对话在用户手动"
+        "中断前正在进行以下任务，请基于已有工作区产物接着完成，不要从头重做：",
+    ]
+    for ev in events:
+        if ev.get("role") == "user":
+            lines.append(f"• 用户诉求：{_clip_text(ev.get('text'), 800)}")
+        elif ev.get("role") == "tool" and ev.get("kind") == "call":
+            lines.append(f"• 已调用工具：{ev.get('tool')}")
+        elif ev.get("role") == "tool" and ev.get("kind") == "result":
+            state = "失败" if ev.get("is_error") else "已完成"
+            lines.append(f"• 工具结果（{state}）：{ev.get('tool')}")
+    if assistant_text:
+        lines.append(f"• 助手已回复摘要：{_clip_text(assistant_text, 1500)}")
+    if has_artifact:
+        lines.append("• 上一轮已在工作区生成产物（如 HTML 文件），可直接在其基础上继续。")
+    return "\n".join(lines)
+
+
+async def _load_recovery_context(
+    live: "LiveSession", db: AsyncSession
+) -> str | None:
+    """读取最近一个被中断轮次的平台侧保存点，拼成续接上下文。
+
+    只取「最近一轮 INTERRUPTED 且带 recovered_context」的轮次；若该轮没有
+    任何可复述事件（recovered_context 为空/解析失败）则返回 None（不注入）。
+    这样恢复时设计智能体能接上上一个任务，而不依赖 oh 不落盘的中断轮次。
+    """
+    try:
+        conv_id = uuid.UUID(str(live.sid))
+    except (ValueError, AttributeError):
+        return None
+    try:
+        rows = (
+            await db.execute(
+                select(ConversationTurn)
+                .where(
+                    ConversationTurn.conversation_id == conv_id,
+                    ConversationTurn.status == TurnStatus.INTERRUPTED,
+                    ConversationTurn.recovered_context.is_not(None),  # type: ignore[attr-defined]
+                )
+                .order_by(ConversationTurn.turn_index.desc())
+                .limit(1)
+            )
+        ).scalars().all()
+    except Exception as exc:
+        log.warning("load recovery context failed (sid=%s): %s", live.sid, exc)
+        return None
+    if not rows:
+        return None
+    turn = rows[0]
+    try:
+        events: list[dict[str, Any]] = json.loads(turn.recovered_context or "[]")
+    except Exception:
+        return None
+    # 该轮是否已在工作区生成产物（曾登记过 artifact）→ 提示「可在成品上继续」。
+    # artifact 经 TurnArtifact 关联存储，这里用轻量计数判断，失败则忽略（不影响续接）。
+    has_artifact = False
+    try:
+        from app.models import TurnArtifact
+        cnt = (
+            await db.execute(
+                select(TurnArtifact.id).where(TurnArtifact.turn_id == turn.id).limit(1)
+            )
+        ).first()
+        has_artifact = cnt is not None
+    except Exception as exc:
+        log.warning("recovery artifact check failed (sid=%s): %s", live.sid, exc)
+    ctx = _build_recovered_context(events, turn.assistant_text, has_artifact)
+    return ctx
 
 
 # 模块级单例（网关在每个节点上是单进程；多节点亲和性由

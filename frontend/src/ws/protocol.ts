@@ -84,6 +84,13 @@ export interface StateSnapshotFrame extends BaseServerFrame {
   turn_count: number;
 }
 
+/** context_recovered —— 恢复会话时后端注入了「中断轮次保存点」上下文。
+ *  对用户不可见（不进入对话流），仅用于前端展示一条「已接续上轮任务」提示。 */
+export interface ContextRecoveredFrame extends BaseServerFrame {
+  type: 'context_recovered';
+  message: string;
+}
+
 export type ServerFrame =
   | AssistantDeltaFrame
   | ToolStartedFrame
@@ -95,6 +102,7 @@ export type ServerFrame =
   | HeartbeatFrame
   | BackendStartFailedFrame
   | StateSnapshotFrame
+  | ContextRecoveredFrame
   | BaseServerFrame; // 未知类型原样转发
 
 // ── 产物 ──
