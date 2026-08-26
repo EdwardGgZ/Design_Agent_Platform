@@ -82,10 +82,10 @@ function WakeupNotice({ status }: { status: SessionStatus }) {
   );
 }
 
-/** 上传需求文档（pdf/docx/pptx/html）：后端保存源文件，Agent 在对话中
+/** 上传需求文档（pdf/docx/pptx/html/md/txt）：后端保存源文件，Agent 在对话中
  * 调用 read-document 技能解析为 markdown；上传成功后文件进入会话状态
  * （uploadedDocs），随每次消息提交注入 Agent 作为需求说明。 */
-const UPLOAD_ACCEPT = '.pdf,.docx,.pptx,.html,.htm';
+const UPLOAD_ACCEPT = '.pdf,.docx,.pptx,.html,.md,.txt';
 /** 稳定空引用（避免 selector 每次返回新数组导致重渲染循环）。 */
 const EMPTY_DOCS: UploadDocResponse[] = [];
 
