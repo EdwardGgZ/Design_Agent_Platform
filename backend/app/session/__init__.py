@@ -48,7 +48,8 @@ from app.plugins.registry import (  # noqa: F401
 )
 
 # ── 本模块原生产品 ────────────────────────────────────────────────
-from app.session.supervisor import SessionSupervisor, LiveSession  # noqa: F401
+from app.session.supervisor import SessionSupervisor  # noqa: F401
+from app.session.live_session import LiveSession  # noqa: F401
 from app.session.lifecycle import SessionState  # noqa: F401
 from app.session.recovery import (  # noqa: F401
     ResumeDecision, RecoveryFailedError, RECOVERY_FAILED_CODE,

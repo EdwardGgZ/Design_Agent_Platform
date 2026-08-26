@@ -1,0 +1,888 @@
+"""会话对话轮次主流程（TurnMixin）。
+
+涵盖：WS 握手就绪泵、模型切换、对话主流程 stream_turn（含 oh 协议事件
+映射 / 中断处理 / 审批弹窗）、中断轮次定格（recovered_context 落库）与
+轮次终态化。
+
+作为 mixin 由 SessionSupervisor 组合；方法体内通过 self.xxx 调用其他
+mixin / 门面方法，运行时全部解析到组合后的 SessionSupervisor 实例。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time
+import uuid
+
+log = logging.getLogger(__name__)
+from datetime import datetime, timezone
+from typing import Any, AsyncGenerator
+
+from sqlalchemy import update
+
+from app.config import settings
+from app.core.adapter import ProtocolAdapter
+from app.core.protocol import BackendEvent
+from app.models import Conversation, ConversationTurn, SessionStatus, TurnStatus
+from app.observability.metrics import SESSIONS_LIVE, track_turn
+from app.session.errors import BackendCrashed, SessionBusy, SessionNotFound
+from app.session.lifecycle import (
+    IllegalTransition,
+    SessionState,
+    transition,
+)
+from app.session import logs as log_stream
+from app.session.recovery_context import (
+    _DELTA_LOG_CHARS,
+    _EVENT_LOG_CHARS,
+    _build_recovered_context,
+    _clip_text,
+    _event_log_line,
+    _load_recovery_context,
+)
+
+
+class TurnHandler:
+        async def pump_ready(self, sid: uuid.UUID | str) -> AsyncGenerator[dict[str, Any], None]:
+            """WS 连接握手就绪泵：把 oh 的 ready 事件转发为 session_ready 帧。
+    
+            替代旧的 ``stream_turn(sid, "")`` 空文本泵 —— 不持久化轮次，
+            因此不会产生空 prompt 的 phantom turn（RUNNING 卡死根因）。
+            容器尚未挂载（spawn 进行中）时直接返回，由首个用户消息的
+            stream_turn 就绪泵兜底。
+            """
+            live = self.get(sid)
+            if live.busy:
+                yield {"type": "busy"}
+                return
+            if live.adapter is None:
+                return
+            if live.ready:
+                yield {"type": "session_ready"}
+                return
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + settings.turn_timeout_seconds
+            err = await self._pump_until_ready(live, deadline)
+            if err is not None:
+                yield {"type": "turn_error", "message": err}
+                return
+            yield {"type": "session_ready"}
+    
+        async def _pump_until_ready(self, live: LiveSession, deadline: float) -> str | None:
+            """泵事件直到收到 oh 的 ready 事件（容器就绪），不持久化任何轮次。
+    
+            返回 None 表示就绪；返回字符串为失败原因（超时 / 崩溃 / 后端错误）。
+            调用方负责在就绪前不向 oh 写入内容。
+            """
+            loop = asyncio.get_running_loop()
+            while not live.ready:
+                timeout = max(0.1, deadline - loop.time())
+                try:
+                    event = await asyncio.wait_for(live.adapter.events.get(), timeout=timeout)
+                except asyncio.TimeoutError:
+                    return "容器启动超时，请重试"
+                if event is None:
+                    return "backend process exited unexpectedly"
+                if event.type == "ready":
+                    live.ready = True
+                    return None
+                if event.type == "error":
+                    return event.message or "后端启动失败"
+                # ready 前的其他事件（delta/tool 等）不应出现；忽略并继续等待
+            return None
+    
+        async def _handle_model_switch(
+            self, live: LiveSession, text: str, *, db: AsyncSession
+        ) -> AsyncGenerator[dict[str, Any], None]:
+            """处理 ``/model <name>`` 模型切换命令（前端通道②）。
+    
+            不启动 agent 轮次：校验模型注册表 → 重组 extra_args（--model +
+            网关参数按新模型重算）→ 持久化 DB → 热重建 oh 进程（--resume
+            恢复会话）→ 回执帧。重建失败时模型配置已保存，下次会话激活生效。
+            """
+            name = text[len("/model"):].strip()
+            if not name or any(ch.isspace() for ch in name):
+                yield {"type": "system", "message": "/model 用法：/model <模型名>"}
+                return
+            if settings.get_model(name) is None:
+                known = ", ".join(m.name for m in settings.effective_models) or "（注册表无可用模型）"
+                yield {"type": "system", "message": f"未知模型：{name}。可用模型：{known}"}
+                return
+            if name == self._current_model(live):
+                yield {"type": "system", "message": f"当前已是模型 {name}"}
+                return
+            # 重组 extra_args：剥掉 --model 与旧网关参数，替换后按新模型重算网关。
+            args = list(live.extra_args or [])
+            new_args: list[str] = []
+            i = 0
+            while i < len(args):
+                if args[i] in ("--model", "--base-url", "--api-key", "--api-format"):
+                    i += 2
+                    continue
+                new_args.append(args[i])
+                i += 1
+            new_args = self._apply_model_gateway([*new_args, "--model", name])
+            live.extra_args = new_args
+            # 持久化 DB（rehydrate / re-arm 重建时以 DB 为准）。
+            try:
+                conv = await db.get(Conversation, live.sid)
+                if conv is not None:
+                    conv.extra_args = json.dumps(new_args)
+                    await db.commit()
+            except Exception as exc:
+                log.warning("模型切换持久化失败 (sid=%s): %s", live.sid, exc)
+            # 热重建 oh 进程：沿用 idle 驱逐的停用路径，随后 rehydrate 重注水
+            # （--resume 恢复会话；live 对象复用，WS 连接与广播不受影响）。
+            try:
+                await self._teardown_process(live, graceful=False)
+                try:
+                    live.state = transition(live.state, SessionState.COLD)
+                except IllegalTransition:
+                    live.state = SessionState.COLD
+                SESSIONS_LIVE.dec()
+                await self.pool.release(live.sid)
+                await self._release_warm_pool_if_needed(live)
+                await self.rehydrate(live, db=db)
+                await self._persist_status(live.sid, SessionStatus.LIVE)
+                yield {"type": "system", "message": f"模型已切换为 {name}，会话已就绪"}
+                yield {"type": "session_ready"}
+            except Exception as exc:
+                log.exception("模型切换重建失败 (sid=%s)", live.sid)
+                yield {
+                    "type": "system",
+                    "message": f"模型已保存为 {name}，但进程重建失败（{exc}）。请刷新页面重连。",
+                }
+    
+        @staticmethod
+        def _current_model(live: LiveSession) -> str | None:
+            """从 live.extra_args 提取当前 --model 取值。"""
+            args = live.extra_args or []
+            for i, arg in enumerate(args):
+                if arg == "--model" and i + 1 < len(args):
+                    return args[i + 1]
+            return None
+    
+        async def stream_turn(
+            self,
+            sid: uuid.UUID | str,
+            text: str,
+            *,
+            db: AsyncSession,
+            permission_mode: str | None = None,
+        ) -> AsyncGenerator[dict[str, Any], None]:
+            """运行一轮对话：submit_line → 流式事件 → turn_complete。
+
+            强制单写入者（已在运行时直接产出 busy 帧返回）与每轮超时（超时
+            杀掉进程组）。收尾（持久化轮次 + 登记产物）发生在终态
+            turn_complete/turn_error 帧产出之前，因此消费者即便在终态帧后
+            break，仍会得到已持久化的轮次。
+
+            permission_mode（非 None 且与本会话当前策略不同）时，在提交
+            用户文本前静默下发 /permissions set（命令回显不暴露前端）。
+            """
+            live = self.get(sid)
+            if live.busy:
+                yield {"type": "busy"}
+                return
+    
+            # ── /model <name> 模型切换命令（前端通道②）──
+            # 不启动 agent 轮次：拦截后校验 / 持久化 / 热重建 oh 进程并回执，
+            # 绝不把命令作为用户消息发给 agent。
+            if text.startswith("/model"):
+                async for frame in self._handle_model_switch(live, text, db=db):
+                    yield frame
+                return
+    
+            # ── 中断后进程重建 ──
+            # 被中断的 oh 进程运行时内存中含未闭合的 assistant tool_calls（工具结果
+            # 因中断未回写）。复用该进程继续对话会把不完整历史发给 LLM API → 400。
+            # 此处杀掉该进程并 --resume 从磁盘快照重启，丢弃运行时内存脏状态。
+            # 重建成功继续正常提交流程；失败则终结本轮并提示重连。
+            if live._interrupt_reset_pending:
+                live._interrupt_reset_pending = False
+                try:
+                    await self._teardown_process(live, graceful=False)
+                    try:
+                        live.state = transition(live.state, SessionState.COLD)
+                    except IllegalTransition:
+                        live.state = SessionState.COLD
+                    SESSIONS_LIVE.dec()
+                    await self.pool.release(live.sid)
+                    await self._release_warm_pool_if_needed(live)
+                    await self.rehydrate(live, db=db)
+                    await self._persist_status(live.sid, SessionStatus.LIVE)
+                    await log_stream.log_event(
+                        str(live.sid), "info",
+                        "[turn] 中断后已重建后端（干净上下文）",
+                    )
+                except Exception as exc:
+                    log.exception("中断上下文重建失败 (sid=%s)", live.sid)
+                    yield {
+                        "type": "turn_error",
+                        "message": f"会话上下文重建失败（{exc}）。请刷新页面重连后重试。",
+                    }
+                    return
+    
+            if live._turn_index >= settings.max_turns_per_session:
+                yield {"type": "turn_error", "message": "单会话最大轮次已超出"}
+                return
+    
+            live._busy = True
+            live._assistant_buf.clear()
+            live._turn_stdout.clear()
+            live._turn_events.clear()
+            # 本轮用户 prompt 作为保存点第一条记录（中断后恢复时据此接回上下文）。
+            live._turn_events.append({"role": "user", "text": text})
+    
+            # ── turn_index 对齐 ──
+            # 会话中断后重连复用 live（非 COLD 分支）时，内存 _turn_index 可能滞后于
+            # 数据库 turn_count（上次轮次 RUNNING 残留、终态未推进）。滞后时先把
+            # 残留 running 行终态化为 failed（避免历史永远卡在“执行中”），再以
+            # 数据库 turn_count 为准推进 —— 否则重复索引违反 uq_turns_conv_idx
+            # （“turn could not be persisted”）。
+            turn_index = live._turn_index
+            conv = await db.get(Conversation, live.sid)
+            if conv is not None and conv.turn_count > turn_index:
+                await db.execute(
+                    update(ConversationTurn)
+                    .where(
+                        ConversationTurn.conversation_id == live.sid,
+                        ConversationTurn.turn_index < conv.turn_count,
+                        ConversationTurn.status == TurnStatus.RUNNING,
+                    )
+                    .values(
+                        status=TurnStatus.FAILED,
+                        error_message="interrupted by reconnection",
+                        finished_at=datetime.now(timezone.utc),
+                    )
+                )
+                await db.commit()
+                turn_index = conv.turn_count
+                live._turn_index = turn_index
+    
+            # 将对话轮次行持久化为 RUNNING。加保护，使持久化失败
+            # （如重复索引、SS 回归）绝不能将 ``_busy`` 卡死在 True
+            # 且不发出终态帧。
+            turn = ConversationTurn(
+                conversation_id=live.sid,
+                turn_index=turn_index,
+                prompt=text,
+                status=TurnStatus.RUNNING,
+            )
+            live._current_turn = turn
+            try:
+                db.add(turn)
+                if conv is None:
+                    conv = await db.get(Conversation, live.sid)
+                if conv is not None:
+                    conv.turn_count = turn_index + 1
+                    conv.last_active_at = datetime.now(timezone.utc)
+                await db.commit()
+                await db.refresh(turn)
+            except Exception as exc:
+                log.warning("轮次持久化失败 (sid=%s): %s", live.sid, exc)
+                try:
+                    await db.rollback()
+                except Exception:
+                    pass
+                live._busy = False
+                yield {"type": "turn_error", "message": "轮次无法持久化"}
+                return
+    
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + settings.turn_timeout_seconds
+            try:
+                with track_turn():
+                    if live.adapter is None:
+                        raise SessionNotFound(sid)
+                    # 容器就绪泵：oh 未发 ready 前不 submit_line —— 否则会创建
+                    # 空 prompt 的 phantom turn（RUNNING 卡死）且 oh 不响应。
+                    # 等待期间把 ready 事件转发为 session_ready 帧，让前端结束
+                    # 「模型思考中」占位并进入 live 态（等待容器归入模型思考）。
+                    if not live.ready:
+                        startup_err = await self._pump_until_ready(live, deadline)
+                        if startup_err is not None:
+                            if live.process:
+                                await live.process.kill_group()
+                            await log_stream.log_event(
+                                str(live.sid), "error",
+                                f"[turn] 轮次失败 轮次={turn_index}: 启动错误 — {startup_err}",
+                            )
+                            await self._finalize_turn(
+                                live, turn, db, TurnStatus.FAILED, startup_err
+                            )
+                            yield {"type": "turn_error", "message": startup_err}
+                            return
+                        yield {"type": "session_ready"}
+                    # 静默切换执行策略：先于用户文本下发内部命令并丢弃其回显，
+                    # 再提交用户消息（切换配置不暴露给前端）。
+                    # 对比基准是容器实际模式（container_permission_mode，初始
+                    # full_auto），而非会话策略 —— 否则会话创建时策略即为目标
+                    # 模式（default==default）会跳过切换，容器始终 full_auto，
+                    # mutating 工具不产生 modal_request，审批流程永不触发。
+                    # 未携带 permission_mode 的提交（如 REST 兜底）按会话策略同步。
+                    target_mode = permission_mode or live.permission_policy
+                    if target_mode is not None and target_mode != live.container_permission_mode:
+                        await self._switch_permission_mode(
+                            live, target_mode, deadline
+                        )
+                        live.container_permission_mode = target_mode
+                        live.permission_policy = target_mode
+                        try:
+                            conv = await db.get(Conversation, live.sid)
+                            if conv is not None:
+                                conv.permission_policy = target_mode
+                                await db.commit()
+                        except Exception as exc:
+                            log.warning(
+                                "权限策略持久化失败 (sid=%s): %s",
+                                live.sid, exc,
+                            )
+                    # ── 恢复时注入中断上下文（仅一次）──
+                    # 若该会话最近一轮是被中断的、且平台侧存有 recovered_context
+                    # 保存点，在用户真实提交之前先向 oh 下发一段「上下文续接」内部
+                    # 指令，使设计智能体接得上上一个任务。它只复述语义正确事件
+                    # （用户诉求 / assistant 文本 / 工具调用结果），不含未闭合的
+                    # tool_calls 原始消息，故不会触发 LLM API 400。该指令对用户
+                    # 不可见（前端按 context_recovered 展示提示条），仅当前轮生效一次。
+                    if not live._recovery_injected:
+                        recovery_ctx = await _load_recovery_context(live, db)
+                        if recovery_ctx:
+                            live._recovery_injected = True
+                            await live.adapter.submit_line(recovery_ctx)
+                            yield {"type": "context_recovered", "message": recovery_ctx}
+                            await asyncio.sleep(0.3)  # 让 oh 先消化上下文指令
+                    await live.adapter.submit_line(text)
+                    log.info(
+                        "轮次已提交 (sid=%s 轮次=%d 字符数=%d)",
+                        live.sid, turn_index, len(text),
+                    )
+                    await log_stream.log_event(
+                        str(live.sid), "info",
+                        f"[turn] 已提交 轮次={turn_index} 字符数={len(text)} "
+                        f"提示词={_clip_text(text)}",
+                    )
+                    # 内联事件泵，确保在终态 yield 之前完成收尾。
+                    # oh 事件落盘：操作/消息摘要写入会话日志（与前端推送
+                    # 解耦），assistant_delta 高频流式累积合并避免刷屏。
+                    delta_buf: list[str] = []
+                    while True:
+                        timeout = max(0.1, deadline - loop.time())
+                        try:
+                            event = await asyncio.wait_for(
+                                live.adapter.events.get(), timeout=timeout
+                            )
+                        except asyncio.TimeoutError:
+                            if delta_buf:
+                                await log_stream.log_event(
+                                    str(live.sid), "info",
+                                    f"[oh-assistant] "
+                                    f"{_clip_text(''.join(delta_buf), _DELTA_LOG_CHARS)}",
+                                )
+                            if live.process:
+                                await live.process.kill_group()
+                            await log_stream.log_event(
+                                str(live.sid), "error",
+                                f"[turn] 超时 轮次={turn_index} 超过 {settings.turn_timeout_seconds}秒 — 进程组已杀死",
+                            )
+                            await self._finalize_turn(live, turn, db, TurnStatus.TIMED_OUT, "turn timed out")
+                            yield {"type": "turn_error", "message": "turn timed out"}
+                            return
+                        if event is None:
+                            # stdout EOF —— 崩溃 → FAILED + COLD。
+                            if delta_buf:
+                                await log_stream.log_event(
+                                    str(live.sid), "info",
+                                    f"[oh-assistant] "
+                                    f"{_clip_text(''.join(delta_buf), _DELTA_LOG_CHARS)}",
+                                )
+                            # 先终态化、再收敛 COLD：崩溃前已写入工作区的文件仍应登记
+                            # 产物并推送预览（H6）。_handle_crash 会释放池容器并清空
+                            # live.process —— 容器 deactivate 后 /artifacts/upload
+                            # 返回 409、slot 也取不到，因此注册必须在释放之前完成。
+                            has_artifact = await self._finalize_turn(
+                                live, turn, db, TurnStatus.FAILED,
+                                "backend process exited unexpectedly",
+                            )
+                            await self._handle_crash(live)
+                            await log_stream.log_event(
+                                str(live.sid), "error",
+                                f"[turn] 轮次失败 轮次={turn_index}: 后端进程意外退出",
+                            )
+                            yield {"type": "turn_error", "message": "backend process exited unexpectedly", "turn_index": turn_index, "has_artifact": has_artifact}
+                            return
+                        if event.type == "assistant_delta":
+                            delta_buf.append(event.message or "")
+                            if sum(len(s) for s in delta_buf) >= _DELTA_LOG_CHARS:
+                                await log_stream.log_event(
+                                    str(live.sid), "info",
+                                    f"[oh-assistant] "
+                                    f"{_clip_text(''.join(delta_buf), _DELTA_LOG_CHARS)}",
+                                )
+                                delta_buf.clear()
+                        elif event.type == "assistant_complete":
+                            # assistant_complete 携带权威全文，与已打印的流式 delta
+                            # 内容重复：delta_buf 有残留则补打印，否则不再经
+                            # _event_log_line 输出（其 assistant_complete 分支返回
+                            # None），避免同一段消息在日志中出现两次。
+                            if delta_buf:
+                                await log_stream.log_event(
+                                    str(live.sid), "info",
+                                    f"[oh-assistant] "
+                                    f"{_clip_text(''.join(delta_buf), _DELTA_LOG_CHARS)}",
+                                )
+                                delta_buf.clear()
+                            elif event.message:
+                                await log_stream.log_event(
+                                    str(live.sid), "info",
+                                    f"[oh-assistant] "
+                                    f"{_clip_text(event.message, _DELTA_LOG_CHARS)}",
+                                )
+                        else:
+                            if delta_buf:
+                                await log_stream.log_event(
+                                    str(live.sid), "info",
+                                    f"[oh-assistant] "
+                                    f"{_clip_text(''.join(delta_buf), _DELTA_LOG_CHARS)}",
+                                )
+                                delta_buf.clear()
+                            summary = _event_log_line(event)
+                            if summary:
+                                await log_stream.log_event(
+                                    str(live.sid), "info", summary,
+                                )
+                            # 中断轮次保存点：把工具调用/结果这类"语义正确"事件
+                            # 单独累积（与高频 assistant_delta 区分，避免刷屏）。
+                            # 仅记录可被安全复述的内容，绝不记录半截 tool_calls
+                            # 原始消息（那正是触发 LLM API 400 的元凶）。
+                            if event.type == "tool_started":
+                                live._turn_events.append(
+                                    {"role": "tool", "kind": "call", "tool": event.tool_name}
+                                )
+                            elif event.type == "tool_completed":
+                                live._turn_events.append(
+                                    {
+                                        "role": "tool",
+                                        "kind": "result",
+                                        "tool": event.tool_name,
+                                        "is_error": bool(event.is_error),
+                                    }
+                                )
+                        if event.type == "modal_request" and event.modal:
+                            # full_auto 无值守策略：自动批准，不向客户端发审批帧
+                            # （前端 full_auto 不渲染审批框，后端若在此等待必
+                            # 300s 超时被自动拒绝）。skill 启动等 modal 确认
+                            # 不受容器 settings.json 的 permission.mode 控制
+                            # 仍会触发 —— 此处兜底自动放行，避免轮次卡死。
+                            if live.permission_policy == "full_auto":
+                                await self._auto_approve_modal(live, event)
+                            else:
+                                await self._await_approval(live, event)
+                        if event.type == "line_complete":
+                            # 在 yield 终态帧之前完成收尾。
+                            await log_stream.log_event(
+                                str(live.sid), "info",
+                                f"[turn] 已完成 轮次={turn_index}",
+                            )
+                            has_artifact = await self._finalize_turn(live, turn, db, TurnStatus.COMPLETED, None)
+                            yield {"type": "turn_complete", "turn_index": turn_index, "has_artifact": has_artifact}
+                            return
+                        frame = self._map_event(live, event, turn_index)
+                        if frame is not None:
+                            yield frame
+            except asyncio.CancelledError:
+                await log_stream.log_event(
+                    str(live.sid), "warning",
+                    f"[turn] 已中断 轮次={turn_index}",
+                )
+                has_artifact = await self._finalize_turn(live, turn, db, TurnStatus.INTERRUPTED, None)
+                yield {"type": "turn_complete", "turn_index": turn_index, "interrupted": True, "has_artifact": has_artifact}
+                raise
+            except ConnectionError as exc:
+                # 桥接断开（write_line 失败即报错，不静默丢弃）：立即终结轮次并收敛 COLD，
+                # 客户端重连走 re-arm 重建 —— 避免用户空等到 turn_timeout。
+                log.warning("轮次 %s 桥接断开: %s", live.sid, exc)
+                await log_stream.log_event(
+                    str(live.sid), "error",
+                    f"[turn] 轮次失败 轮次={turn_index}: 后端桥接断开 — {exc}",
+                )
+                await self._finalize_turn(
+                    live, turn, db, TurnStatus.FAILED, f"backend bridge broken: {exc}"
+                )
+                await self._handle_crash(live)
+                yield {
+                    "type": "turn_error",
+                    "message": "会话连接中断，已自动保存进度。请重新发送消息（将自动恢复会话）",
+                }
+            except Exception as exc:
+                log.exception("轮次失败: %s", exc)
+                await log_stream.log_event(
+                    str(live.sid), "error",
+                    f"[turn] 轮次失败 轮次={turn_index}: {exc}",
+                )
+                await self._finalize_turn(live, turn, db, TurnStatus.FAILED, str(exc))
+                yield {"type": "turn_error", "message": str(exc)}
+            finally:
+                live._busy = False
+                # 轮次输出也算真实活跃：重置「无操作驱逐」计时（页面开着超时不操作
+                # 也释放，见 _no_activity_watch）。有连接时重启计时，无连接时无意义。
+                live.last_activity = time.monotonic()
+                if live.ws_connections:
+                    self._start_no_activity_timer(live)
+                # 轮次结束后若无 WS 连接，立即开始空闲倒计时：退出页面后的容器
+                # 在宽限期（idle_grace_seconds）后自动驱逐释放（归还槽位，方便
+                # 其他用户排队进入）；有连接（state 仍 HOT）则无需释放。
+                if not live.ws_connections and live.state == SessionState.WARM:
+                    live.idle_since = time.monotonic()
+                    self._start_idle_timer(live)
+                # 注：租户 stage-out 钩子已随 tenant 层移除（数据按 login_name
+                # 落在本地数据根，无需回桶）。
+    
+        async def _switch_permission_mode(
+            self,
+            live: LiveSession,
+            mode: str,
+            deadline: float,
+        ) -> None:
+            """静默切换 oh 权限模式：/permissions set 并丢弃回显事件。
+    
+            oh 会把命令行回显为 transcript_item(role=user)、命令结果回显为
+            transcript_item(role=system)；两者都直接丢弃，避免切换配置
+            暴露到对话流。切换超时/失败只记录日志，不阻塞用户轮次。
+            """
+            if live.adapter is None:
+                return
+            try:
+                await live.adapter.submit_line(f"/permissions set {mode}")
+            except Exception as exc:
+                log.warning("权限切换提交失败 (sid=%s): %s", live.sid, exc)
+                return
+            loop = asyncio.get_running_loop()
+            while True:
+                timeout = max(0.1, deadline - loop.time())
+                try:
+                    event = await asyncio.wait_for(
+                        live.adapter.events.get(), timeout=timeout
+                    )
+                except asyncio.TimeoutError:
+                    log.warning(
+                        "权限切换超时 (sid=%s, 模式=%s)", live.sid, mode,
+                    )
+                    return
+                if event is None:
+                    return
+                # 必须等待切换命令所在 turn 彻底结束（line_complete）再返回：
+                # backend_host 对每次 handle_line（含 slash 命令）都会发
+                # line_complete，若这里提前 return，残留的 line_complete 会被
+                # 紧随其后的用户文本 turn 消费，turn 被错误地立即判定完成，
+                # 用户文本的 agent 事件（delta/tool/modal_request）全部滞留，
+                # 表现就是「切换生效但 turn 秒完成无输出、审批永不弹窗」。
+                if event.type == "line_complete":
+                    return
+    
+        def _map_event(self, live: LiveSession, event, turn_index: int) -> dict[str, Any] | None:
+            """将 BackendEvent 映射为 WS 帧字典（规范 D2 事件映射）。"""
+            t = event.type
+            if t == "assistant_delta":
+                live._assistant_buf.append(event.message or "")
+                return {"type": "delta", "text": event.message or "", "turn_index": turn_index}
+            if t == "assistant_complete":
+                # 取消 P0-1 兼容性封装：直接以 final delta 推送完整文本。
+                # final 帧语义 = 权威全文覆写（前端 replace），与 protocol.py
+                # 契约「complete 覆写增量、禁止拼接」一致。
+                live._assistant_buf = [event.message or ""]
+                return {
+                    "type": "delta",
+                    "text": event.message or "",
+                    "turn_index": turn_index,
+                    "final": True,
+                }
+            if t == "tool_started":
+                return {"type": "tool_start", "tool_name": event.tool_name, "tool_input": event.tool_input, "turn_index": turn_index}
+            if t == "tool_completed":
+                return {"type": "tool_end", "tool_name": event.tool_name, "output": event.output, "is_error": event.is_error, "turn_index": turn_index}
+            if t == "todo_update":
+                return {"type": "todo", "todo_markdown": event.todo_markdown, "turn_index": turn_index}
+            if t == "line_complete":
+                return {"type": "turn_complete", "turn_index": turn_index}
+            if t == "modal_request":
+                modal = event.modal or {}
+                return {
+                    "type": "approval_request",
+                    "request_id": modal.get("request_id"),
+                    "modal": modal,
+                    "turn_index": turn_index,
+                }
+            if t == "error":
+                return {"type": "turn_error", "message": event.message, "turn_index": turn_index}
+            if t == "approval_timeout":
+                # _await_approval 超时时注入的合成事件（A4）：
+                # 使用结构化代码，客户端无需依赖消息文本匹配。
+                return {
+                    "type": "turn_error",
+                    "code": "approval_timeout",
+                    "message": event.message or "approval request timed out; treated as rejected",
+                    "turn_index": turn_index,
+                }
+            if t == "ready":
+                return {"type": "session_ready"}
+            # 未知事件：透明透传（规范健壮性要求）。
+            return {"type": "event", "event": event.model_dump(exclude_none=True), "turn_index": turn_index}
+    
+        async def _auto_approve_modal(self, live: LiveSession, event: Any) -> None:
+            """full_auto 无值守策略下自动批准 modal 请求（不等待用户）。
+    
+            前端 full_auto 不渲染审批框，若后端在此等待回复将 300s 超时被自动
+            拒绝（approval request timed out; treated as rejected）。容器模式
+            settings.json 已强制 oh full_auto，但 skill 启动等 modal 确认不受
+            permission.mode 控制仍会触发 —— 此处兜底自动放行，避免轮次卡死。
+            """
+            modal = getattr(event, "modal", None) or {}
+            rid = modal.get("request_id")
+            if not rid or live.adapter is None:
+                return
+            try:
+                if (modal.get("kind") or "") == "question":
+                    # 无人值守无法作答：以空答案关闭，避免轮次卡死。
+                    await live.adapter.respond_question(rid, "")
+                else:
+                    await live.adapter.respond_permission(rid, True, None)
+                await log_stream.log_event(
+                    str(live.sid), "info",
+                    f"[approval] 全自动 自动批准 请求={rid}",
+                )
+            except Exception:
+                log.warning("全自动自动批准失败 (sid=%s 请求=%s)", live.sid, rid)
+    
+        async def _await_approval(self, live: LiveSession, event) -> None:
+            """登记一个待处理的审批；客户端通过 respond_approval 回复。"""
+            modal = event.modal or {}
+            rid = modal.get("request_id")
+            if not rid:
+                return
+            loop = asyncio.get_running_loop()
+            fut: asyncio.Future[dict[str, Any]] = loop.create_future()
+            live._pending_approvals[rid] = fut
+            # 审批超时后自动拒绝（规范：未答复 -> 拒绝）。
+            async def _timeout():
+                try:
+                    await asyncio.wait_for(asyncio.shield(fut), timeout=settings.approval_timeout_seconds)
+                except asyncio.TimeoutError:
+                    if not fut.done():
+                        fut.set_result({"allowed": False, "reply": "reject", "answer": ""})
+                        live._pending_approvals.pop(rid, None)
+                        try:
+                            if live.adapter is not None:
+                                # 转发拒绝响应，使子进程解除阻塞。
+                                if (modal.get("kind") or "") == "question":
+                                    await live.adapter.respond_question(rid, "")
+                                else:
+                                    await live.adapter.respond_permission(rid, False, "reject")
+                                # 向客户端推送结构化的 turn_error 帧
+                                #（A4：code=approval_timeout，在 _map_event 中映射）。
+                                await live.adapter.events.put(
+                                    BackendEvent(
+                                        type="approval_timeout",
+                                        message="approval request timed out; treated as rejected",
+                                    )
+                                )
+                        except Exception:
+                            log.warning("审批超时转发失败 (sid=%s)", live.sid)
+                except asyncio.CancelledError:
+                    # 及时答复（respond_approval 已取消本任务），或会话已拆除 ——
+                    # 无需自动拒绝。
+                    pass
+                finally:
+                    live._approval_timeout_tasks.pop(rid, None)
+            live._approval_timeout_tasks[rid] = asyncio.create_task(_timeout())
+    
+        async def respond_approval(
+            self, sid: uuid.UUID | str, request_id: str, *, allowed: bool, reply: str | None = None, answer: str | None = None
+        ) -> None:
+            live = self.get(sid)
+            fut = live._pending_approvals.pop(request_id, None)
+            # F6: answered in time -> cancel the pending auto-deny timeout task.
+            timeout_task = live._approval_timeout_tasks.pop(request_id, None)
+            if timeout_task is not None and not timeout_task.done():
+                timeout_task.cancel()
+            log.info(
+                "响应审批(sid=%s 请求=%s 允许=%s 未来=%s 适配器=%s)",
+                sid, request_id, allowed, fut is not None, live.adapter is not None,
+            )
+            # F7：未挂接后端时 adapter 可能为 None；
+            # assert 在 python -O 下会被移除，因此显式检查。
+            if live.adapter is None:
+                raise SessionNotFound(sid)
+            modal_kind = None
+            if fut is not None and not fut.done():
+                fut.set_result({"allowed": allowed, "reply": reply, "answer": answer})
+            # 转发给子进程。
+            if answer is not None:
+                await live.adapter.respond_question(request_id, answer)
+            else:
+                await live.adapter.respond_permission(request_id, allowed, reply)
+    
+        async def interrupt(self, sid: uuid.UUID | str) -> None:
+            """中断当前活跃的对话轮次（规范：interrupt 取消当前活跃的轮次）。"""
+            live = self.get(sid)
+            if live.adapter is None:
+                raise SessionNotFound(sid)
+            await live.adapter.interrupt()
+            # 被中断的 oh 进程运行时内存含未闭合的 assistant tool_calls，直接继续
+            # 会触发 LLM API 400。标记以便下次提交前重建进程丢弃该脏状态。
+            live._interrupt_reset_pending = True
+            # 把当前活跃轮次定格为 INTERRUPTED 并落库 recovered_context，
+            # 否则中断轮次会被后续 cancel/EOF 错误地标成 FAILED/COMPLETED，
+            # 导致 recovered_context 永不写入、恢复会话时丢失上下文。
+            await self._finalize_interrupted_turn(live)
+    
+        async def _finalize_interrupted_turn(self, live: LiveSession) -> None:
+            """把当前活跃（RUNNING）轮次定格为 INTERRUPTED 并落库 recovered_context。
+    
+            中断时 oh 取消当前轮次，但 adapter 的 cancel/EOF 会把它错误地标成
+            FAILED/TIMED_OUT，导致 1798 行的 INTERRUPTED 分支永不触发、
+            recovered_context 永不写入。此处在 interrupt 成功后立即把轮次定格，
+            使恢复会话时能从 recovered_context 接回上下文。
+            注意：不要在此时 live._turn_index += 1（索引已由 stream_turn 的
+            RUNNING 行占用），否则下一轮跳号违反唯一约束。
+            """
+            turn = live._current_turn
+            if turn is None or turn.status is not TurnStatus.RUNNING:
+                return
+            try:
+                from app import db as _db  # 延迟导入避免循环依赖
+    
+                async with _db.SessionLocal() as s:
+                    # 重新取托管实例，避免跨 session 的 detached 写。
+                    db_turn = await s.get(ConversationTurn, turn.id)
+                    if db_turn is None or db_turn.status is not TurnStatus.RUNNING:
+                        return
+                    db_turn.status = TurnStatus.INTERRUPTED
+                    db_turn.assistant_text = "".join(live._assistant_buf) or None
+                    db_turn.finished_at = datetime.now(timezone.utc)
+                    if live._turn_events:
+                        try:
+                            db_turn.recovered_context = json.dumps(
+                                live._turn_events, ensure_ascii=False
+                            )
+                        except Exception as exc:  # best-effort
+                            log.warning("恢复上下文序列化失败: %s", exc)
+                    await s.commit()
+            except Exception as exc:
+                log.warning("中断轮次终态化失败 (sid=%s): %s", live.sid, exc)
+    
+        async def _release_warm_pool_if_needed(self, live: LiveSession) -> None:
+            """若该会话使用了预暖池容器，将其释放回池中。
+    
+            将工作区保存到 MinIO、停止 oh、重置容器。可安全多次调用
+            —— 预暖池会追踪槽位状态。槽位索引登记在 ``live.warm_pool_index``
+            （spawn 时从 backend 拷贝），不依赖 ``live.process`` ——
+            进程拆除（置 None）后仍能归还容器，避免池槽位泄漏。
+            """
+            warm_idx = live.warm_pool_index
+            if warm_idx is None:
+                return
+            try:
+                await self.pool.release_warm_pool(
+                    str(live.sid), warm_idx
+                )  # type: ignore[attr-defined]
+            except Exception as exc:
+                log.warning("释放预暖池槽位 %s 失败: %s", warm_idx, exc)
+            finally:
+                # 无论成功与否都清除登记，避免重复归还（release_warm_pool
+                # 内部 _free_slot 幂等，但容器侧 /deactivate 应只调用一次）。
+                live.warm_pool_index = None
+    
+        async def _handle_crash(self, live: LiveSession) -> None:
+            """意外的 stdout EOF：使当前轮次失败，并切换到 COLD。"""
+            # 崩溃诊断：尽力读取退出码 + 记录本轮最后输出尾部，
+            # 落盘会话日志并实时推送给前端（log 帧）。
+            exit_code: int | None = None
+            if live.process is not None:
+                try:
+                    exit_code = await live.process.wait(timeout=1.0)
+                except Exception:  # noqa: BLE001 — best-effort
+                    pass
+            tail = "\n".join(live._turn_stdout[-20:]) or "(无输出)"
+            await log_stream.log_event(
+                str(live.sid), "error",
+                f"[crash] 后端意外退出 (退出码={exit_code}); 崩溃前最后输出:\n{tail}",
+            )
+            log.warning("session %s backend crashed -> COLD (exit=%s)", live.sid, exit_code)
+            if live.state in (SessionState.HOT, SessionState.WARM):
+                live.state = SessionState.FAILED
+                try:
+                    live.state = transition(live.state, SessionState.COLD)
+                except IllegalTransition:
+                    live.state = SessionState.COLD
+                SESSIONS_LIVE.dec()
+                # 释放的槽位唤醒池队列头部（WS-D）。
+                await self.pool.release(live.sid)
+                await self._release_warm_pool_if_needed(live)
+                await self._persist_status(live.sid, SessionStatus.COLD)
+            # 关闭 backend 桥接资源（warm pool 模式下为容器 WS + ClientSession）：
+            # _cancel_helpers 只停 adapter 读取任务，不关闭 backend —— ClientSession
+            # 泄漏到 GC 时才报警告 "Unclosed client session"。shutdown 幂等，
+            # 进程/桥接已死时安全返回。
+            if live.process is not None:
+                try:
+                    await live.process.shutdown(grace=0)
+                except Exception:  # noqa: BLE001 — best-effort
+                    pass
+            await self._cancel_helpers(live)
+    
+        async def _finalize_turn(
+            self,
+            live: LiveSession,
+            turn: ConversationTurn,
+            db: AsyncSession,
+            status: TurnStatus,
+            error: str | None,
+        ) -> bool:
+            """持久化轮次行 + 登记产物（best-effort）。
+    
+            如此包装，使持久化失败绝不会阻止终态帧被投递给客户端 ——
+            轮次记录是 best-effort。返回本轮是否登记了产物（A1：
+            ``turn_complete`` 帧携带 ``has_artifact``）。
+            """
+            has_artifact = False
+            # 每个终态轮次都会消耗其索引：轮次开始时提交的 RUNNING 行占用
+            # ``turn_index``（uq_turns_conv_idx），因此 FAILED/
+            # TIMED_OUT/INTERRUPTED 轮次也必须推进，否则下一次提交会
+            # 违反唯一约束。这与 ``conv.turn_count``（轮次开始时自增）
+            # 以及重启路径（``_turn_index = conv.turn_count``）保持一致。
+            live._turn_index += 1
+            try:
+                turn.status = status
+                turn.error_message = error
+                turn.assistant_text = "".join(live._assistant_buf) or None
+                turn.finished_at = datetime.now(timezone.utc)
+                # 中断轮次保存点：把平台侧观察到的语义正确事件序列化进
+                # recovered_context，供恢复会话时经提示词注入上下文。
+                # 仅在 INTERRUPTED 时写入；COMPLETED/FAILED 无需。
+                if status is TurnStatus.INTERRUPTED and live._turn_events:
+                    try:
+                        turn.recovered_context = json.dumps(
+                            live._turn_events, ensure_ascii=False
+                        )
+                    except Exception as exc:
+                        log.warning("恢复上下文序列化失败: %s", exc)
+                db.add(turn)
+                if status in (TurnStatus.COMPLETED, TurnStatus.INTERRUPTED, TurnStatus.FAILED):
+                    # FAILED 也登记产物：崩溃可能发生在文件已写入之后（H6），
+                    # 此时产物仍应保存并推送预览。
+                    has_artifact = await self._register_artifacts(live, turn, db)
+                    # 按技能保留策略裁剪超额的旧轮次产物（页面设计 10 轮、视频 1 轮等）
+                    await self._prune_artifact_turns(live, db)
+                await db.commit()
+            except Exception as exc:
+                log.warning("轮次终态化失败 (sid=%s): %s", live.sid, exc)
+                try:
+                    await db.rollback()
+                except Exception:
+                    pass
+                return False
+            return has_artifact
+    
