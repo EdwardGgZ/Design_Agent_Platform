@@ -50,6 +50,7 @@ class LiveSession:
         self.extra_args = extra_args
         self.epoch = epoch
         self.state: SessionState = SessionState.CREATING
+        self._turn_index: int = 0
 
         # 后端运行时：OhBackendProcess 或 OhBackendContainer（WS-C、D3）。
         self.process: BackendRuntime | None = None
