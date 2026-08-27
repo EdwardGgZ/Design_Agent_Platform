@@ -30,3 +30,16 @@ async def clear_logs(session_id: str) -> None:
 async def close_client() -> None:
     """网关关闭钩子：关闭全部日志文件句柄。"""
     session_log.close_all_session_logs()
+
+
+def bind_container(session_id: str, container_name: str) -> None:
+    """登记会话当前所在池容器（supervisor spawn 时调用）。
+
+    会话日志行据此附加 ``[pool=容器名]`` 标识；仅预暖池模式有效。
+    """
+    session_log.bind_container(session_id, container_name)
+
+
+def unbind_container(session_id: str) -> None:
+    """清除会话容器登记（容器归还/会话终结时调用，幂等）。"""
+    session_log.unbind_container(session_id)

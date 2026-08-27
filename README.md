@@ -74,7 +74,7 @@ Design_Agent_Platform/
 ├── nginx/gateway.conf          # 平台网关（/design_agent/ 前缀 → 前端 :5175）
 ├── Dockerfile                  # 主镜像（多阶段：whisper.cpp / Kokoro TTS / drawio CLI / Chrome）
 ├── docker-compose.yml          # postgres + minio + backend + design-frontend
-├── docker-compose-gateway.yml  # 网关模式（:80 → /design_agent/）
+├── docker-compose-gateway.yml  # 网关模式（:8848 → /design_agent/）
 └── .env.example                # 环境变量模板
 ```
 
@@ -106,18 +106,18 @@ docker compose up -d
 docker compose logs -f backend     # 追后端日志
 ```
 
-- 平台入口：<http://localhost:5175>（或经网关 <http://localhost/design_agent/>）
+- 平台入口：<http://localhost:5175>（或经网关 <http://localhost:8848/design_agent/>）
 - 健康检查：`GET http://localhost:5175/healthz`（design-frontend 同源反代到 backend）
 - 交互式 API 文档：backend 端口未发布到宿主机，需 `docker exec` 进容器或临时加 `-p` 映射访问
 
 ### 4. 网关部署（可选，生产路径）
 
-对外暴露 `:80`，所有请求统一走 `/design_agent/` 前缀（剥离前缀后转发到前端 :5175，同源无 CORS）：
+对外暴露 `:8848`，所有请求统一走 `/design_agent/` 前缀（剥离前缀后转发到前端 :5175，同源无 CORS）：
 
 ```bash
 docker compose -f docker-compose-gateway.yml up -d
-# 访问 http://<host>/design_agent/  → 平台首页
-# 访问 http://<host>/design_agent/v1/... → API / WebSocket
+# 访问 http://<host>:8848/design_agent/  → 平台首页
+# 访问 http://<host>:8848/design_agent/v1/... → API / WebSocket
 ```
 
 ## 服务拓扑与端口
@@ -128,7 +128,7 @@ docker compose -f docker-compose-gateway.yml up -d
 | minio | （内部）9000 / 9001 | 会话存档权威源，bucket `design-agent`，按 `{login_name}/{module}/{session_id}/` 组织（`module` 为技能模块，模块隔离） |
 | backend | （内部）8001 | FastAPI 会话网关（单 worker；不发布宿主机端口，仅容器内网 `backend:8001`） |
 | design-frontend | 5175:80 | 前端（nginx 静态资源 + 同源反代 REST/WS 到 backend:8001） |
-| gateway | 80 | 可选网关（`docker-compose-gateway.yml`），`/design_agent/` 前缀路由 |
+| gateway | 8848 | 可选网关（`docker-compose-gateway.yml`），`/design_agent/` 前缀路由 |
 | oh-pool-{0..N-1} | （内部）9000+N / 9200+N | 预暖池容器（控制 API / WS 桥接端口，不对外发布） |
 
 ## 配置说明（`.env`）
@@ -155,7 +155,7 @@ cd frontend && npm install && npm run build
 ```
 
 > 联调统一走生产链路：`docker compose up -d` 后访问 `http://localhost:5175`
-> （或经网关 `http://localhost/design_agent/`）。前端 dev server 与生产网关
+> （或经网关 `http://localhost:8848/design_agent/`）。前端 dev server 与生产网关
 > 使用同一 `base=/design_agent/` 前缀；如需 `npm run dev` 直连后端，请临时给
 > backend 加 `-p` 映射，勿在 compose 中长驻。
 
