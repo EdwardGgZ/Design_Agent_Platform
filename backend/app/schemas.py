@@ -272,3 +272,40 @@ class SiteStatsResponse(BaseModel):
     by_user: list[UserStatsItem]
     # 按技能分组明细。
     by_skill: list[SkillStatsItem]
+
+
+# ── 分模块使用统计（module-usage-stats）────────────────────────────────
+
+class ModuleAccessRequest(BaseModel):
+    """模块访问埋点请求体：仅接受三个受支持模块的 session_type。"""
+
+    session_type: SessionType = Field(..., description="模块对应的设计技能类型")
+
+    @field_validator("session_type")
+    @classmethod
+    def _vet_session_type(cls, v: SessionType) -> SessionType:
+        allowed = {
+            SessionType.DESIGN_TASTE_FRONTEND,
+            SessionType.DRAWIO_SKILL,
+            SessionType.HYPERFRAMES,
+        }
+        if v not in allowed:
+            raise ValueError(f"不支持的模块: {v}")
+        return v
+
+
+class ModuleStatsItem(BaseModel):
+    """单个模块的三项统计（key 为展示短名，session_type 为后端枚举值）。"""
+
+    key: str
+    session_type: str
+    access_count: int
+    session_count: int
+    turn_count: int
+
+
+class ModuleStatsOverview(BaseModel):
+    """分模块使用统计：三模块明细 + 合计。"""
+
+    modules: list[ModuleStatsItem]
+    totals: dict[str, int]

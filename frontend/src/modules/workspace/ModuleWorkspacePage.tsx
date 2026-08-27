@@ -12,6 +12,7 @@ import type { ChangeEvent } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { extractErrorDetail, mapCreateError } from '../../api/client';
 import { deleteSessionFile, getSession, uploadSessionFile } from '../../api/sessions';
+import { recordModuleAccess } from '../../api/stats';
 import { ChatView } from '../../components/Chat/ChatView';
 import { PolicySelector } from '../../components/Chat/PolicySelector';
 import { WorkspaceFilesPanel } from '../../components/Session/WorkspaceFilesPanel';
@@ -192,6 +193,14 @@ export function ModuleWorkspacePage() {
   const capabilities = agent?.capabilities;
   // 列表刷新触发器（认证成功 + 能力域切换 + window focus 节流），仅拉取本域会话
   useSessionList(agent?.sessionType);
+
+  // 模块访问埋点（分模块使用统计）：进入模块（组件挂载）即上报一次，
+  // 依赖 agent.sessionType —— 模块切换会重新挂载组件恰好 +1，同模块内切会话不触发。
+  // fire-and-forget：上报失败静默，不阻塞导航与页面渲染。
+  useEffect(() => {
+    if (!agent?.sessionType) return;
+    void recordModuleAccess(agent.sessionType).catch(() => {});
+  }, [agent?.sessionType]);
 
   // URL 是选中会话的唯一真相：/ui → 新建页（StartView，不恢复历史选中）；/ui/:sid → 指定会话
   const sidFromUrl = useMemo(() => {

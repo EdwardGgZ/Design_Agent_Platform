@@ -181,3 +181,23 @@ export interface SiteStats {
   by_user: UserStatsItem[];
   by_skill: SkillStatsItem[];
 }
+
+// ── 分模块使用统计（GET /v1/stats/overview）────────────────────────
+
+/** 单模块三项统计（key 为展示短名 ui/drawio/video，session_type 为后端枚举值）。 */
+export interface ModuleStatsItem {
+  key: string;
+  session_type: string;
+  /** 访问数：每次进入模块 +1（累计）。 */
+  access_count: number;
+  /** 会话数：累计创建的 Session 数（软删除不扣除）。 */
+  session_count: number;
+  /** 对话轮数：累计产生的对话轮数（软删除不扣除）。 */
+  turn_count: number;
+}
+
+/** 分模块使用统计：三模块明细 + 合计。 */
+export interface ModuleStatsOverview {
+  modules: ModuleStatsItem[];
+  totals: { access_count: number; session_count: number; turn_count: number };
+}

@@ -23,7 +23,7 @@
         backend (FastAPI :8001, uvicorn --workers 1)
         │  ├── /v1/sessions/**   会话 CRUD / turns / artifacts / workspace
         │  ├── WS /v1/sessions/{sid}/ws   流式对话（delta / tool_* / approval_request）
-        │  └── /v1/**            收藏 / 统计（个人空间）
+        │  └── /v1/**            收藏 / 统计（个人空间、分模块使用统计）
         ▼
         WarmPool（预暖容器池，默认 3 个 oh-pool 容器，镜像 design-agent-platform:latest）
         │  容器内 pool_agent 管理 oh 子进程（oh-wrapper.sh 按 --skill 加载技能）
@@ -159,9 +159,54 @@ cd frontend && npm install && npm run build
 > 使用同一 `base=/design_agent/` 前缀；如需 `npm run dev` 直连后端，请临时给
 > backend 加 `-p` 映射，勿在 compose 中长驻。
 
+## 分模块使用统计（埋点与查询）
+
+平台提供三个模块（UI / drawio / 文生视频）的独立使用统计。统计口径：
+
+| 指标 | 口径 | 数据源 |
+| --- | --- | --- |
+| 访问数 `access_count` | 每次进入模块 +1，累计（不按用户去重） | `module_access_log`（前端埋点写入） |
+| 会话数 `session_count` | 累计创建的 Session 数；**软删除不扣除**（不过滤 `deleted`） | `conversations` |
+| 对话轮数 `turn_count` | 累计产生的对话轮数；**软删除不扣除** | `conversations.turn_count` 求和 |
+
+### 读取：`GET /v1/stats/overview`
+
+curl 调用（沿用统一身份头 `X-User-Login-Name`，缺失返回 401；入口区分部署——直连前端走无前缀 `http://localhost:5175/v1/stats/overview`，网关模式走 `http://localhost:8848/design_agent/v1/stats/overview`）：
+
+```bash
+curl -s -H "X-User-Login-Name: <login>" http://localhost:8848/design_agent/v1/stats/overview
+```
+
+响应固定返回三个模块 + 合计 `totals`（0 值也返回）：
+
+```json
+{
+  "modules": [
+    {"key": "ui",     "session_type": "design-taste-frontend", "access_count": 12, "session_count": 5, "turn_count": 30},
+    {"key": "drawio", "session_type": "drawio-skill",          "access_count": 8,  "session_count": 3, "turn_count": 17},
+    {"key": "video",  "session_type": "hyperframes",           "access_count": 4,  "session_count": 2, "turn_count": 9}
+  ],
+  "totals": {"access_count": 24, "session_count": 10, "turn_count": 56}
+}
+```
+
+### 埋点：`POST /v1/stats/module-access`
+
+前端在用户进入模块（`ModuleWorkspacePage` 挂载）时自动上报一次；`session_type` 仅接受 `design-taste-frontend` / `drawio-skill` / `hyperframes` 三个值，非法值返回 422：
+
+```bash
+curl -s -X POST -H "X-User-Login-Name: <login>" -H "Content-Type: application/json" \
+  -d '{"session_type":"design-taste-frontend"}' \
+  http://localhost:8848/design_agent/v1/stats/module-access
+```
+
+- 前端埋点实现：`frontend/src/modules/workspace/ModuleWorkspacePage.tsx` 挂载时 fire-and-forget 上报（失败静默，不阻塞导航），经统一客户端 `frontend/src/api/stats.ts`（`API_BASE_PATH=/design_agent`，自动注入身份头）。
+- `module_access_log` 表由后端启动时**显式幂等 DDL 迁移**自动创建（项目无 Alembic；见 `backend/app/main.py`），含 `(session_type, created_at)` 联合索引。
+- `access_count` 自埋点上线起累计，无历史数据；`session_count` / `turn_count` 自 `conversations` 即时可查（含历史数据）。
+
 ## 测试
 
-- **后端**：`cd backend && pytest`（pytest-asyncio 配置见 `pyproject.toml`；离线单测依赖 `aiosqlite` / `fakeredis` 等 dev 依赖）。
+- **后端**：`cd backend && pytest`（pytest-asyncio 配置见 `pyproject.toml`；离线单测依赖 `aiosqlite` / `fakeredis` 等 dev 依赖；分模块统计用例见 `backend/tests/test_module_stats.py`）。
 - **前端**：`cd frontend && npm run lint`（eslint `--max-warnings 0`）；`npm run build`（`tsc -b && vite build`，产物在 `dist/`）。
 
 ## 说明
