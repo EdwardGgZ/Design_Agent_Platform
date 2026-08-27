@@ -4,8 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
-from datetime import datetime, timezone
-from zoneinfo import ZoneInfo
+from datetime import datetime
 from pathlib import Path
 
 log = logging.getLogger(__name__)
@@ -60,8 +59,9 @@ class SessionFileLog:
         fh = self._get_handle(sid)
         if fh is None:
             return
-        # 会话诊断日志统一使用北京时间（Asia/Shanghai），便于按本地时区排查。
-        ts = datetime.now(ZoneInfo("Asia/Shanghai")).isoformat(timespec="milliseconds")
+        # 会话诊断日志使用容器本地时间（由镜像 TZ=Asia/Shanghai 控制），便于按
+        # 本地时区排查；跟随容器时区配置，无需硬编码。
+        ts = datetime.now().isoformat(timespec="milliseconds")
         try:
             fh.write(f"{ts} [{level.upper()}] {self._pool_tag(sid)}{message}\n")
         except Exception as exc:  # noqa: BLE001 — best-effort
