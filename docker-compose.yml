@@ -22,7 +22,6 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-dap}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-123456}
       POSTGRES_DB: ${POSTGRES_DB:-dap}
-      # 容器时区固定为北京（由 TZ 环境变量控制，无需挂载 zoneinfo）
       TZ: Asia/Shanghai
     volumes:
       - ./data/postgres:/var/lib/postgresql/data
@@ -42,7 +41,6 @@ services:
     environment:
       MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:-dap}
       MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:-dap123456}
-      # 容器时区固定为北京（由 TZ 环境变量控制，无需挂载 zoneinfo）
       TZ: Asia/Shanghai
     volumes:
       - ./data/minio:/data
