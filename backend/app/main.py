@@ -1,6 +1,7 @@
 """设计 Agent 后端的 FastAPI 应用入口（精简启动版）。"""
 
 from contextlib import asynccontextmanager
+import asyncio
 import logging
 
 from fastapi import FastAPI, Request
@@ -72,10 +73,35 @@ async def lifespan(app: FastAPI):
             logger.warning("预热池初始化失败，将退化为首个会话懒加载: %s", exc)
             warm_pool_ref = None
 
+    # 会话日志保留：启动清理一次 + 每 24h 定期清理（删除超过保留天数的
+    # data/logs/*.log，best-effort）。保留判定按文件最后修改时间，活跃
+    # 会话持续写入不会被误删。
+    async def _log_cleanup_loop() -> None:
+        while True:
+            try:
+                from app.session.session_log import cleanup_old_logs
+
+                removed = cleanup_old_logs(settings.log_retention_days)
+                if removed:
+                    logger.info(
+                        "会话日志清理：删除 %d 个超过 %d 天的文件",
+                        removed, settings.log_retention_days,
+                    )
+            except Exception as exc:
+                logger.warning("会话日志清理失败: %s", exc)
+            await asyncio.sleep(86400)
+
+    cleanup_task = asyncio.create_task(_log_cleanup_loop())
+
     yield
 
     # 优雅关闭：先拆除所有活跃会话（回收 oh 子进程/容器，否则进程模式
     # 下子进程成孤儿），再关预暖池与数据库引擎。
+    cleanup_task.cancel()
+    try:
+        await cleanup_task
+    except asyncio.CancelledError:
+        pass
     try:
         from app.session.supervisor import get_supervisor
 

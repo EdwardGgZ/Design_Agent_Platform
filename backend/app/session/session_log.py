@@ -154,3 +154,29 @@ def unbind_container(sid: str) -> None:
         _file_log.unbind_container(sid)
     except Exception:  # noqa: BLE001
         pass
+
+
+def cleanup_old_logs(retention_days: int) -> int:
+    """删除超过保留天数未更新的会话日志文件（best-effort，返回删除数）。
+
+    保留判定用文件最后修改时间：活跃会话持续写入不会被误删；停更超期
+    （COLD / 已删除会话）的文件被清理。会话日志仅供排查，不随会话删除。
+    """
+    if retention_days <= 0:
+        return 0
+    removed = 0
+    cutoff = datetime.now().timestamp() - retention_days * 86400
+    try:
+        root = _default_root()
+        if not root.exists():
+            return 0
+        for p in root.glob("*.log"):
+            try:
+                if p.stat().st_mtime < cutoff:
+                    p.unlink()
+                    removed += 1
+            except OSError:
+                continue
+    except OSError:
+        pass
+    return removed

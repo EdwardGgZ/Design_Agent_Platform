@@ -97,6 +97,9 @@ class Settings(BaseSettings):
     # ── 会话日志流 ──
     # 每会话内存日志队列上限（近似 maxlen）
     log_stream_maxlen: int = 5000
+    # 会话日志文件保留天数（data/logs/*.log）：超过该天数未更新的定期自动删除
+    # （0/负值 = 不清理）。日志仅供事后排查，会话关闭时文件保留不随删除。
+    log_retention_days: int = 7
     # 单个后端事件有效载荷最大字节数（超大的拒绝解析）
     backend_event_max_bytes: int = 1048576
 
