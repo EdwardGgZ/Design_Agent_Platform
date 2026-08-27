@@ -347,7 +347,12 @@ class TurnHandler:
                     # （用户诉求 / assistant 文本 / 工具调用结果），不含未闭合的
                     # tool_calls 原始消息，故不会触发 LLM API 400。该指令对用户
                     # 不可见（前端按 context_recovered 展示提示条），仅当前轮生效一次。
-                    if not live._recovery_injected:
+                    if (not live._recovery_injected) and live._turn_index > 0:
+                        # 仅「非首轮」才尝试恢复上下文：全新会话首轮（_turn_index==0）
+                        # 没有任何前置轮次，查询 INTERRUPTED 上下文既无意义、也可能误
+                        # 注入同一会话更早遗留的中断行（见日志「提交前莫名找了一次中断
+                        # 上下文」）。恢复会话（turn_count>0 或走中断重建分支）其
+                        # _turn_index 已被恢复为 >0，仍会正常触发注入。
                         recovery_ctx = await _load_recovery_context(live, db)
                         if recovery_ctx:
                             live._recovery_injected = True
@@ -772,6 +777,20 @@ class TurnHandler:
             live = self.get(sid)
             if live.adapter is None:
                 raise SessionNotFound(sid)
+            # 守卫：仅当存在「正在运行」的轮次时才走向中断。轮次已终态化（COMPLETED/
+            # FAILED/INTERRUPTED，_finalize_turn 后会清空 _current_turn）时不应再
+            # 覆盖——否则会把已完成的轮次误标成 INTERRUPTED 并写出伪恢复上下文，
+            # 重连时被当成「中断恢复」注入，agent 据此当成新任务重做。
+            turn = live._current_turn
+            if turn is None or turn.status is not TurnStatus.RUNNING:
+                live._interrupting = False
+                live._interrupt_reset_pending = False
+                await log_stream.log_event(
+                    str(live.sid), "info",
+                    f"[interrupt] 跳过：当前无运行中的轮次（status="
+                    f"{getattr(turn, 'status', None)}），不写入中断上下文",
+                )
+                return
             # 先置中断意向：stream_turn 事件泵与 interrupt() 并发执行，置位
             # 后事件泵在 line_complete/EOF 分支会改以 INTERRUPTED 终态化本轮
             # （而非 COMPLETED/FAILED），保证 recovered_context 写入。
@@ -783,6 +802,8 @@ class TurnHandler:
             # 把当前活跃轮次定格为 INTERRUPTED 并落库 recovered_context，
             # 否则中断轮次会被后续 cancel/EOF 错误地标成 FAILED/COMPLETED，
             # 导致 recovered_context 永不写入、恢复会话时丢失上下文。
+            # （此处 turn.status 已是 RUNNING，事件泵并发抢先终态化的边界由
+            # _finalize_interrupted_turn 基于 DB 行强制覆盖处理。）
             await self._finalize_interrupted_turn(live)
     
         async def _finalize_interrupted_turn(self, live: LiveSession) -> None:
@@ -935,5 +956,11 @@ class TurnHandler:
                 except Exception:
                     pass
                 return False
+            finally:
+                # 终态后清空当前轮次指针：避免「已完成轮次」仍挂在 live._current_turn
+                # 上，导致后续重连/误触发 interrupt() 把已 COMPLETED 的轮次覆盖成
+                # INTERRUPTED 并写出伪恢复上下文（见 interrupt 的 RUNNING 守卫）。
+                if live._current_turn is turn:
+                    live._current_turn = None
             return has_artifact
     
