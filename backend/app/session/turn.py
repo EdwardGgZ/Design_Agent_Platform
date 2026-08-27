@@ -171,6 +171,7 @@ class TurnHandler:
             *,
             db: AsyncSession,
             permission_mode: str | None = None,
+            user_prompt: str | None = None,
         ) -> AsyncGenerator[dict[str, Any], None]:
             """运行一轮对话：submit_line → 流式事件 → turn_complete。
 
@@ -178,6 +179,9 @@ class TurnHandler:
             杀掉进程组）。收尾（持久化轮次 + 登记产物）发生在终态
             turn_complete/turn_error 帧产出之前，因此消费者即便在终态帧后
             break，仍会得到已持久化的轮次。
+
+            user_prompt 为平台注入前的原始用户文本（如需求文档解析提示是
+            后端拼接进 text 的，不落库、不回显历史），None 时回退 text。
 
             permission_mode（非 None 且与本会话当前策略不同）时，在提交
             用户文本前静默下发 /permissions set（命令回显不暴露前端）。
@@ -233,8 +237,12 @@ class TurnHandler:
             live._assistant_buf.clear()
             live._turn_stdout.clear()
             live._turn_events.clear()
+            # 落库/恢复保存点用原始用户文本：text 可能已由平台注入需求文档
+            # 解析提示等内部内容（prompt 会回显给前端历史、写 turns.json
+            # 存档、作为中断恢复上下文），内部拼接内容不得落库暴露。
+            db_prompt = user_prompt or text
             # 本轮用户 prompt 作为保存点第一条记录（中断后恢复时据此接回上下文）。
-            live._turn_events.append({"role": "user", "text": text})
+            live._turn_events.append({"role": "user", "text": db_prompt})
     
             # ── turn_index 对齐 ──
             # 会话中断后重连复用 live（非 COLD 分支）时，内存 _turn_index 可能滞后于
@@ -268,7 +276,7 @@ class TurnHandler:
             turn = ConversationTurn(
                 conversation_id=live.sid,
                 turn_index=turn_index,
-                prompt=text,
+                prompt=db_prompt,
                 status=TurnStatus.RUNNING,
             )
             live._current_turn = turn

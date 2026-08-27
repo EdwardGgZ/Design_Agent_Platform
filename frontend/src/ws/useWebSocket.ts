@@ -247,6 +247,21 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
               if (session && session.status !== 'cold') {
                 useSessionStore.getState().patchSession(sid, { status: 'cold' });
               }
+            } else if (
+              frame.code === 'QUOTA_EXCEEDED' ||
+              frame.code === 'TENANT_QUOTA_EXCEEDED' ||
+              frame.code === 'CAPACITY_FULL' ||
+              frame.code === 'SESSION_UNAVAILABLE'
+            ) {
+              // 准入拒绝（非 COLD）：后端随后 close(3001)。3001 默认语义是
+              // SESSION_COLD 自动重连 —— 先标记终结态，使后续关闭只提示一次、
+              // 不再自动向后端发起连接请求（切换会话时旧容器未释放会反复
+              // 触发该拒绝 → 连续弹窗）。
+              clientRef.current?.rejectAdmission(
+                frame.code === 'CAPACITY_FULL'
+                  ? WS_CLOSE_CODES.CAPACITY_FULL
+                  : WS_CLOSE_CODES.QUOTA_EXCEEDED,
+              );
             }
           } else if (frame.code && BACKEND_FAILURE_CODES.has(frame.code)) {
             // 后端业务错误码（BACKEND_START_FAILED / RECOVERY_FAILED）：展示 code + message，
@@ -363,8 +378,9 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
         }
         admissionNotified = false;
       } else if (nextStatus === 'failed' && detail?.closeCode === WS_CLOSE_CODES.CAPACITY_FULL) {
+        // 容量满一次性提示（error 帧已提示则去重）：不再自动重连，稍后手动重试
         if (!admissionNotified) {
-          useUiStore.getState().showBanner('error', '服务容量已满，多次重试仍失败，请稍后再试');
+          useUiStore.getState().showBanner('warning', WS_ADMISSION_MESSAGES.CAPACITY_FULL);
         }
         admissionNotified = false;
       } else if (nextStatus === 'failed' && detail?.closeCode === WS_CLOSE_CODES.SERVER_ERROR) {

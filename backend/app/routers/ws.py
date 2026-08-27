@@ -117,6 +117,7 @@ async def _run_turn_stream(
     text: str,
     permission_mode: str | None,
     db: AsyncSession,
+    user_prompt: str | None = None,
 ) -> None:
     """独立 task：消费 stream_turn 流式帧并广播给会话所有存活连接。
 
@@ -125,6 +126,9 @@ async def _run_turn_stream(
     并处理客户端帧（approve/retry/ping）。否则审批回复帧堆在 socket
     缓冲无人读取，300s 后后端自动超时拒绝（approval request timed out;
     treated as rejected），用户点击“允许/拒绝”永远无效。
+
+    user_prompt 为平台注入前的原始用户文本（落库用，text 是注入需求文档
+    后的提交内容）；None 时回退 text（无注入的普通轮次）。
     """
     try:
         try:
@@ -132,7 +136,7 @@ async def _run_turn_stream(
         except SessionNotFound:
             live = None
         async for frame in sup.stream_turn(
-            sid, text, db=db, permission_mode=permission_mode
+            sid, text, db=db, permission_mode=permission_mode, user_prompt=user_prompt
         ):
             if frame.get("type") == "turn_error":
                 error_msg = frame.get("message", "对话轮次错误")
@@ -248,6 +252,13 @@ async def session_ws(
                     last_recovery_error = exc
                     recovery_attempt += 1
                     await asyncio.sleep(settings.recovery_retry_delay_seconds)
+                except BackendProcessError as exc:
+                    # 恢复启动失败路径（含启动被 teardown 打断）：supervisor
+                    # 已 pop 该 live 并释放槽位、DB 收敛为 COLD 可重试 ——
+                    # 优雅关闭并下发错误帧，而非让异常冒泡成 ASGI 500。
+                    _emit_backend_failed(ws, "backend_crash", f"会话恢复失败: {exc}")
+                    await ws.close(code=3001)
+                    return
                 except LoginQuotaExceeded as exc:
                     # 用户并发配额超限（如多标签页同时 resume）：不重试，
                     # 优雅关闭（supervisor 已收敛该 live 并释放槽位）。
@@ -256,6 +267,19 @@ async def session_ws(
                             "type": "error",
                             "message": f"并发会话配额超限，请先关闭其他会话: {exc}",
                             "code": "QUOTA_EXCEEDED",
+                        }
+                    )
+                    await ws.close(code=3001)
+                    return
+                except (CapacityFullError, QueueFullError, QueueTimeoutError) as exc:
+                    # 节点容量满 / 排队超时（如切换会话时旧容器尚未释放）：
+                    # 不自动重试 —— 前端收到 error 帧后只提示一次、不再自动
+                    # 重连（否则每次重连都会再次撞击准入并反复弹窗）。
+                    await ws.send_json(
+                        {
+                            "type": "error",
+                            "message": f"服务容量已满，请稍后重试: {exc}",
+                            "code": "CAPACITY_FULL",
                         }
                     )
                     await ws.close(code=3001)
@@ -332,6 +356,18 @@ async def session_ws(
                     "type": "error",
                     "message": f"并发会话配额超限，请先关闭其他会话: {exc}",
                     "code": "QUOTA_EXCEEDED",
+                }
+            )
+            await ws.close(code=3001)
+            return
+        except (CapacityFullError, QueueFullError, QueueTimeoutError) as exc:
+            # 与 resume 分支一致：容量满/排队超时不下发错误帧则前端会收到
+            # 1006 异常关闭 → 走指数退避自动重连，反复撞击准入弹窗。
+            await ws.send_json(
+                {
+                    "type": "error",
+                    "message": f"服务容量已满，请稍后重试: {exc}",
+                    "code": "CAPACITY_FULL",
                 }
             )
             await ws.close(code=3001)
@@ -454,12 +490,20 @@ async def session_ws(
                 except SessionNotFound:
                     live = None
                 files = msg.get("files")
+                user_prompt = text
                 if files and live is not None:
                     # 预暖池会话：先把需求文档与对应会话容器双向同步——
                     # pull Agent 解析产物（.md）回 backend，push 源文件到
                     # 容器（仅该会话容器持有副本，其他池容器不可见）。
                     await reconcile_requirement_docs(live)
-                    ctx = build_requirement_context(Path(live.cwd), files)
+                    ctx = build_requirement_context(
+                        Path(live.cwd), files,
+                        session_id=(
+                            getattr(live, "session_id", None)
+                            if getattr(live, "warm_pool_index", None) is not None
+                            else None
+                        ),
+                    )
                     if ctx:
                         text = ctx + "\n\n" + text
                 # ── 关键：轮次流式转发放入独立 task，主循环继续接收客户端
@@ -468,7 +512,9 @@ async def session_ws(
                 #    帧无人读取，回复永远到不了后端，300s 后被自动拒绝
                 #    （approval request timed out; treated as rejected）。──
                 task = asyncio.create_task(
-                    _run_turn_stream(sup, sid, text, permission_mode, db)
+                    _run_turn_stream(
+                        sup, sid, text, permission_mode, db, user_prompt=user_prompt
+                    )
                 )
                 _turn_tasks.add(task)
                 task.add_done_callback(_turn_tasks.discard)

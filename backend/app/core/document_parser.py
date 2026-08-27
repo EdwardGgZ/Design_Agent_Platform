@@ -53,14 +53,19 @@ def is_supported(filename: str) -> bool:
     return Path(filename).suffix.lower() in SUPPORTED_DOC_EXTS
 
 
-def requirement_dir(cwd: Path) -> Path:
+def requirement_dir(cwd: Path, session_id: str | None = None) -> Path:
     """需求文档真实存储目录（工作区外，module 级）。
 
-    cwd 为会话工作区 ``{workspace_root}/{module}/{sid}``；
-    返回 ``{workspace_root}/{module}/requirement-docs/{sid}``。
+    cwd 为会话工作区 ``{workspace_root}/{module}/{sid}``；默认返回
+    ``{workspace_root}/{module}/requirement-docs/{cwd.name}``。预暖池容器内
+    工作区与 backend 的 uuid 路由 cwd 不同名（容器用 derive session_id，见
+    app.pool.agent._start_oh），传入 ``session_id`` 时以它作为目录名，保证
+    backend 权威目录与容器私有副本路径一致（注入给 Agent 的绝对路径在容器
+    内可命中）。
     """
     cwd = Path(cwd)
-    return cwd.parent / REQ_DIR_NAME / cwd.name
+    name = session_id or cwd.name
+    return cwd.parent / REQ_DIR_NAME / name
 
 
 # ── tar 同步工具（backend 权威目录 ↔ 会话容器私有副本） ──────────────────
@@ -167,10 +172,12 @@ def extract_all_tar(req_dir: Path, tar_bytes: bytes) -> None:
             _extract_flat(tf, member, req_dir)
 
 
-def build_requirement_context(cwd: Path, filenames: list[str]) -> str:
+def build_requirement_context(cwd: Path, filenames: list[str], session_id: str | None = None) -> str:
     """把上传需求文档的注入文本拼接为引导 Agent 的说明。
 
     cwd 为会话工作区；filenames 为 ``requirement-docs/`` 目录下的源文件名列表。
+    session_id 为预暖池会话的 derive 快照 id（容器内工作区/需求文档目录名），
+    本地进程模式传 None（同机共享文件系统，目录名取 cwd.name）。
     - html / txt：纯文本，提示 Agent 直接用 read_file 读取源文件内容；
     - 同名 .md 已存在（先前轮次 Agent 已通过 read-document 技能解析）
       → 直接附上解析内容，模型不必重复解析；
@@ -178,7 +185,7 @@ def build_requirement_context(cwd: Path, filenames: list[str]) -> str:
       调用 read-document 技能解析，产物输出到与源文件同目录、同名 .md。
     不存在的源文件静默跳过（用户可能在会话工作区中手动删除）。
     """
-    req_dir = requirement_dir(cwd)
+    req_dir = requirement_dir(cwd, session_id)
     blocks: list[str] = []
     for name in filenames:
         safe_name = Path(name).name

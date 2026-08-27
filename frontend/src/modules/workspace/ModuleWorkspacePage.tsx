@@ -212,8 +212,9 @@ export function ModuleWorkspacePage() {
 
   // ── 退出会话默认释放（归还容器，方便其他用户排队进入）──
   // 触发时机：切换到其他会话 / 返回 StartView / 切换模块 / 返回主页（组件卸载）。
-  // 仅释放「无进行中轮次」的 live 会话：turn 进行中不打断，交由后端空闲宽限期
-  // （idle_grace_seconds）兜底释放。释放即快照存 MinIO（COLD），随时可恢复。
+  // 切走即释放：执行中的轮次由后端 deactivate 按「主动中断」语义终止
+  // （INTERRUPTED + recovered_context 落库，恢复会话时自动续接上下文），
+  // 容器随即归还；不再让任务在后台继续占用容器。
   const prevSidRef = useRef<string | null>(null);
   const releasedRef = useRef<Set<string>>(new Set());
   const providerRef = useRef(sessionProvider);
@@ -225,7 +226,6 @@ export function ModuleWorkspacePage() {
     const st = useSessionStore.getState();
     const s = st.sessions[sid];
     if (!s || s.status !== 'live' || s.read_only) return;
-    if (useConversationStore.getState().conversations[sid]?.turnActive) return;
     if (releasedRef.current.has(sid)) return;
     releasedRef.current.add(sid);
     // 乐观标记 COLD：列表不闪回 live；后端失败时由会话列表刷新纠正

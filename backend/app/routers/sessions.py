@@ -21,7 +21,7 @@ import time
 import uuid
 from datetime import datetime, time as dt_time, timezone
 from pathlib import Path
-from typing import AsyncGenerator
+from typing import Any, AsyncGenerator
 
 log = logging.getLogger(__name__)
 
@@ -500,14 +500,17 @@ async def submit_turn_rest(
         # 解析产物（.md）回 backend，push 源文件到容器（仅该会话容器
         # 持有副本，其他池容器不可见）。
         await reconcile_requirement_docs(live)
-        ctx = build_requirement_context(Path(live.cwd), body.files)
+        ctx = build_requirement_context(
+            Path(live.cwd), body.files,
+            session_id=_runtime_req_session_id(live),
+        )
         if ctx:
             text = ctx + "\n\n" + text
     # 运行对话轮次直至完成（收集最终帧集合）。
     final_turn = None
     has_artifact = False
     async for frame in sup.stream_turn(
-        sid, text, db=db, permission_mode=body.permission_mode
+        sid, text, db=db, permission_mode=body.permission_mode, user_prompt=body.text
     ):
         if frame.get("type") == "turn_complete":
             has_artifact = bool(frame.get("has_artifact", False))
@@ -541,6 +544,19 @@ def _safe_upload_name(name: str) -> str:
     base = Path(name).name.strip()
     base = re.sub(r"[\\/:*?\"<>|\x00-\x1f]", "_", base)
     return base[:200] or "document"
+
+
+def _runtime_req_session_id(live: Any) -> str | None:
+    """返回需求文档目录命名所用的会话标识（预暖池用 derive id，进程模式 None）。
+
+    预暖池容器内工作区/需求文档目录以 derive session_id 命名
+    （app.pool.agent._start_oh / /requirement-docs/sync），backend 权威目录
+    必须同源，否则注入给 Agent 的绝对路径在容器内命中不了；本地进程模式
+    同机共享文件系统，目录名取 cwd.name（uuid 路由 id）即可。
+    """
+    if getattr(live, "warm_pool_index", None) is not None:
+        return getattr(live, "session_id", None)
+    return None
 
 
 @router.post("/{sid}/files", response_model=UploadDocResponse)
@@ -579,7 +595,7 @@ async def upload_doc(
     if len(data) > MAX_UPLOAD_SIZE:
         raise HTTPException(status_code=413, detail="文件过大（上限 20MB）")
 
-    req_dir = requirement_dir(Path(live.cwd))
+    req_dir = requirement_dir(Path(live.cwd), session_id=_runtime_req_session_id(live))
     await run_in_threadpool(req_dir.mkdir, parents=True, exist_ok=True)
     src = req_dir / filename
     # 同名覆盖：先清理旧的解析产物，避免 Agent 读到过期内容
@@ -622,7 +638,7 @@ async def delete_doc(
         raise HTTPException(status_code=409, detail="会话未活跃；请刷新页面后重试")
 
     safe = _safe_upload_name(filename)
-    req_dir = requirement_dir(Path(live.cwd)).resolve()
+    req_dir = requirement_dir(Path(live.cwd), session_id=_runtime_req_session_id(live)).resolve()
     candidates = [
         req_dir / safe,
         req_dir / (Path(safe).stem + ".md"),

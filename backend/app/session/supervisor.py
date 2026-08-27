@@ -614,6 +614,17 @@ class SessionSupervisor(TurnHandler):
                     "backend produced no ready event within startup timeout"
                 )
             if event is None:
+                # 桥接 EOF 可能是 teardown 打断（驱逐/停用/关闭会先发
+                # shutdown 帧再关 WS）而非进程真实启动失败 —— 先区分，
+                # 避免把“启动被打断”误报成“启动失败 (exit=-1)”。
+                if getattr(live.process, "shutting_down", False):
+                    await log_stream.log_event(
+                        str(live.sid), "info",
+                        "[lifecycle] backend startup interrupted by teardown",
+                    )
+                    raise BackendProcessError(
+                        "backend startup interrupted by session teardown"
+                    )
                 # 进程在 ready 之前退出 —— 抛出退出码（覆盖因缺失
                 # credential 而立即非零退出的情况）。
                 code = await live.process.wait(timeout=1.0)
@@ -817,6 +828,15 @@ class SessionSupervisor(TurnHandler):
         REST activate 均走 re-arm（create_session_from_existing）路径重建。
         """
         live = self.get(sid)
+        # 切换即终止：执行中的轮次先按「用户主动中断」语义定格（INTERRUPTED +
+        # recovered_context 落库，恢复会话时自动注入续接上下文），再优雅拆除；
+        # 无进行中轮次时为无操作（interrupt 自带 RUNNING 守卫）。
+        if live.busy:
+            try:
+                await self.interrupt(sid)
+            except SessionNotFound:
+                # 已 COLD（adapter 已拆）：无需中断，_evict 同样为无操作。
+                pass
         await self._evict(live)
         self.remove_live_session(live.sid)
 
@@ -1104,10 +1124,15 @@ class SessionSupervisor(TurnHandler):
             await asyncio.sleep(settings.idle_grace_seconds)
             # 进行中的轮次不打断（与 yield_for_login 语义一致）：turn 结束后
             # stream_turn 会重新调度空闲计时，届时若无连接再驱逐。
+            # ready 未置位（_await_ready 尚未完成）的会话不驱逐：否则
+            # create/re-arm 期间客户端断开会触发驱逐 → teardown 关闭桥接 →
+            # _await_ready 误报 "backend exited during startup"。启动中会话
+            # 交由 _await_ready 的启动超时统一收敛。
             if (
                 not live.ws_connections
                 and live.state == SessionState.WARM
                 and not live.busy
+                and live.ready
             ):
                 await self._evict(live)
         except asyncio.CancelledError:
@@ -1151,6 +1176,7 @@ class SessionSupervisor(TurnHandler):
                 and not live.busy
                 and not live.evicting
                 and live.state in (SessionState.HOT, SessionState.WARM)
+                and live.ready  # 启动中（未 ready）会话不驱逐，见 _idle_evict
                 and time.monotonic() - live.last_activity
                 >= settings.no_activity_evict_seconds
             ):

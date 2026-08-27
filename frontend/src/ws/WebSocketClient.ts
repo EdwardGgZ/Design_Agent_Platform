@@ -6,7 +6,6 @@
 import { buildWsUrl } from './protocol';
 import type { ClientFrame, ServerFrame, SubmitFrame, WsStatus } from '../types/ws';
 import {
-  CAPACITY_MAX_RETRIES,
   CAPACITY_RETRY_DELAY_MS,
   HEARTBEAT_INTERVAL_MS,
   HEARTBEAT_MAX_MISSED,
@@ -41,10 +40,12 @@ export class WebSocketClient {
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private missedPongs = 0;
   private reconnectAttempt = 0;
-  /** 特殊关闭码各自独立的有界重试计数（4429 限流 / 4503 容量满 / 4500 不可用）。 */
+  /** 特殊关闭码各自独立的有界重试计数（4429 限流 / 4500 不可用）。 */
   private rateLimitRetries = 0;
-  private capacityRetries = 0;
   private unavailableRetries = 0;
+  /** 准入拒绝标记（error 帧 QUOTA_EXCEEDED/CAPACITY_FULL 先行后 close(3001)）：
+   *  3001 默认语义是 SESSION_COLD 自动重连，此处记录语义关闭码使 3001 转终结态。 */
+  private admissionRejected: number | null = null;
   private disposed = false;
   /** 终结态（认证失败/会话终态/配额满/重连耗尽）：探测与自动重连不再复活。 */
   private terminal = false;
@@ -131,16 +132,31 @@ export class WebSocketClient {
     return this.send({ type: 'approve', request_id: requestId, allowed, reply, answer });
   }
 
-  /** 手动重试（4430 配额满 / 重连耗尽后由 UI 触发）。 */
+  /** 手动重试（4430 配额满 / 4503 容量满 / 重连耗尽后由 UI 触发）。 */
   retry(): void {
     if (this.disposed) return;
     this.terminal = false;
     this.evicted = false;
     this.reconnectAttempt = 0;
     this.rateLimitRetries = 0;
-    this.capacityRetries = 0;
     this.unavailableRetries = 0;
+    this.admissionRejected = null;
     this.connect();
+  }
+
+  /**
+   * 准入拒绝（error 帧 code=QUOTA_EXCEEDED/CAPACITY_FULL/SESSION_UNAVAILABLE）：
+   * 后端随后以 3001 关闭。先标记终结态，使 close(3001) 只提示一次、不再自动
+   * 向后端发起连接请求（切换会话时旧容器未释放会反复触发该拒绝 → 连续弹窗）。
+   */
+  rejectAdmission(closeCode: number): void {
+    if (this.disposed) return;
+    this.admissionRejected = closeCode;
+    this.terminal = true;
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
   }
 
   /**
@@ -252,6 +268,18 @@ export class WebSocketClient {
         this.opts.onStatus('quota_exceeded', { closeCode: code });
         return;
       case WS_CLOSE_CODES.SESSION_COLD:
+        // 3001 双重语义：SESSION_COLD（resume=false 被拒）→ 自动重连唤醒；
+        // 准入拒绝（error 帧 QUOTA_EXCEEDED/CAPACITY_FULL 先行）→ 终结态，
+        // 只提示一次，不再自动向后端发起连接请求。
+        if (this.admissionRejected !== null) {
+          this.terminal = true;
+          if (this.admissionRejected === WS_CLOSE_CODES.QUOTA_EXCEEDED) {
+            this.opts.onStatus('quota_exceeded', { closeCode: this.admissionRejected });
+          } else {
+            this.opts.onStatus('failed', { closeCode: this.admissionRejected });
+          }
+          return;
+        }
         // 会话冷却中（resume=false 被后端拒绝）：自动重连；重连时 getResume()
         // 返回 true，后端进入 rehydrate（从快照重建容器，可能需要数十秒）。
         this.scheduleReconnect();
@@ -273,14 +301,10 @@ export class WebSocketClient {
         this.scheduleOnce(RATE_LIMIT_RETRY_DELAY_MS);
         return;
       case WS_CLOSE_CODES.CAPACITY_FULL:
-        if (this.capacityRetries >= CAPACITY_MAX_RETRIES) {
-          this.terminal = true;
-          this.opts.onStatus('failed', { closeCode: code });
-          return;
-        }
-        this.capacityRetries += 1;
-        this.opts.onStatus('reconnecting', { attempt: this.capacityRetries });
-        this.scheduleOnce(CAPACITY_RETRY_DELAY_MS);
+        // 4503 节点容量已满：只提示一次、不自动重连（切换会话时旧容器未释放
+        // 会反复命中准入 → 连续弹窗）；用户稍后手动 retry。
+        this.terminal = true;
+        this.opts.onStatus('failed', { closeCode: code });
         return;
       case WS_CLOSE_CODES.SERVER_ERROR:
         if (this.unavailableRetries >= UNAVAILABLE_MAX_RETRIES) {

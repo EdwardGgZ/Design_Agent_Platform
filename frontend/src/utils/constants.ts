@@ -60,7 +60,11 @@ export const WS_CLOSE_MESSAGES: Record<number, string> = {
 export const WS_ADMISSION_MESSAGES: Record<string, string> = {
   TENANT_QUOTA_EXCEEDED:
     '并发配额已满：另一会话正在执行任务或仍被其他窗口连接，请先等待或中断该会话',
-  CAPACITY_FULL: '服务容量已满，将自动重试，请稍候',
+  /** 后端实际下发的 code 为 QUOTA_EXCEEDED（F3.0 契约名为 TENANT_QUOTA_EXCEEDED，兼容两键）。 */
+  QUOTA_EXCEEDED:
+    '并发配额已满：另一会话正在执行任务或仍被其他窗口连接，请先等待或中断该会话',
+  /** 容量满/排队超时（如切换会话时旧容器未释放）：只提示一次，不自动重连。 */
+  CAPACITY_FULL: '服务容量已满：其他会话可能仍占用容器，请稍后重试或等待其任务完成',
   SESSION_UNAVAILABLE: '会话复活失败，可稍后重试或新建会话',
   /** 3001：resume=false 连接 COLD 会话被拒——前端会以 resume=true 自动唤醒，此处仅兜底提示。 */
   SESSION_COLD: '会话已冷却，正在自动唤醒（从快照重建容器，可能需要数十秒）…',
@@ -84,10 +88,8 @@ export const RECONNECT_MAX_ATTEMPTS = 10;
 export const RATE_LIMIT_RETRY_DELAY_MS = 60_000;
 /** 4429 限流最大有界重试次数，超限转 failed。 */
 export const RATE_LIMIT_MAX_RETRIES = 2;
-/** 4503 容量满重试间隔（对齐后端 OH_POOL_QUEUE_TIMEOUT，固定非指数）。 */
+/** 4500 会话不可用重试间隔（固定非指数）。 */
 export const CAPACITY_RETRY_DELAY_MS = 15_000;
-/** 4503 容量满最大有界重试次数，超限转 failed。 */
-export const CAPACITY_MAX_RETRIES = 4;
 /** 4500 会话不可用最大有界重试次数（覆盖 rehydrate 瞬态竞争），超限转 failed。 */
 export const UNAVAILABLE_MAX_RETRIES = 2;
 /** 唤醒等待超过该时长追加「仍在排队/冷启动中」提示（F3.4，纯前端计时）。 */

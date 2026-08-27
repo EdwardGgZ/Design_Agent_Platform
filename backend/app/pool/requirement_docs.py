@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -38,6 +39,14 @@ from app.plugins.registry import get_skill_config
 from app.schemas import SessionType
 
 log = logging.getLogger(__name__)
+
+
+def _migrate_legacy_req_dir(legacy: Path, target: Path) -> None:
+    """把旧版 uuid 命名目录中的文件整体迁入 derive 命名目录（同步调用）。"""
+    target.mkdir(parents=True, exist_ok=True)
+    for p in list(legacy.iterdir()):
+        if p.is_file():
+            shutil.move(str(p), str(target / p.name))
 
 
 def _module_of(live: Any) -> str:
@@ -90,7 +99,10 @@ async def _self_heal_from_minio(live: Any, module: str, req_dir: Path) -> bool:
     入口（仅当目录不存在或为空时触发，避免覆盖既有内容）。
     """
     login = getattr(live, "login_name", None) or getattr(live, "tenant_id", None)
-    sid = str(getattr(live, "sid", ""))
+    # 容器侧会话隔离状态一律以 derive session_id 命名（工作区目录 / MinIO
+    # 存档 key 均如此，见 app.pool.agent._start_oh / _save_to_minio），
+    # 自愈拉回的存档 key 必须同源，uuid 路由 id 读不到存档。
+    sid = getattr(live, "session_id", None) or str(getattr(live, "sid", ""))
     if not login or not sid:
         return False
     try:
@@ -149,10 +161,14 @@ async def reconcile_requirement_docs(live: Any) -> None:
 
         warm = await get_warm_pool()
         slot = warm.get_slot(warm_idx)
+        # 会话匹配以 derive session_id 为准：槽位 session_id 是 activate 时
+        # 写入的 derive id（live.session_id），与 uuid 路由 id（live.sid）
+        # 不同名，用后者比较恒不匹配导致同步被静默跳过（上传文件到不了池）。
+        live_sid = getattr(live, "session_id", None) or str(getattr(live, "sid", ""))
         if (
             slot is None
             or slot.state != PoolSlotState.ACTIVE
-            or slot.session_id != str(getattr(live, "sid", ""))
+            or slot.session_id != live_sid
         ):
             log.warning(
                 "需求文档同步跳过：槽位 %s 状态 %s（需 ACTIVE 且会话匹配）",
@@ -160,13 +176,26 @@ async def reconcile_requirement_docs(live: Any) -> None:
             )
             return
         module = _module_of(live)
-        req_dir = requirement_dir(Path(live.cwd))
+        # 预暖池容器内工作区/需求文档目录以 derive session_id 命名，backend
+        # 权威目录必须同源，否则 push 落点与注入给 Agent 的绝对路径都对不上。
+        req_dir = requirement_dir(Path(live.cwd), session_id=live_sid)
         if not req_dir.is_dir() or not any(req_dir.iterdir()):
+            # 旧版 backend 权威目录以 uuid 路由 id 命名（requirement-docs/{
+            # 路由 sid}），与容器侧 derive 命名不一致；发现旧目录有内容时整体
+            # 迁入 derive 目录，避免已上传文件丢失（仅当新目录为空时迁一次）。
+            legacy = requirement_dir(Path(live.cwd))
+            if legacy != req_dir and legacy.is_dir() and any(legacy.iterdir()):
+                try:
+                    await asyncio.to_thread(_migrate_legacy_req_dir, legacy, req_dir)
+                    log.info(
+                        "需求文档旧目录迁移完成：%s → %s", legacy, req_dir,
+                    )
+                except Exception as exc:
+                    log.warning("需求文档旧目录迁移失败（忽略）: %s", exc)
             # 自愈：backend 权威目录为空（容器重建 / 新 backend），先从 MinIO
-            # 拉回需求文档；拉回失败则说明该会话确实没有需求文档。
+            # 拉回需求文档；拉回失败则说明该会话确实没有需求文档（不提前
+            # 返回——pull 仍会把容器内 Agent 已解析的 .md 回传，避免重复解析）。
             await _self_heal_from_minio(live, module, req_dir)
-            if not req_dir.is_dir():
-                return  # 该会话尚无需求文档
         # 1) pull：容器 .md → backend（Agent 本轮/前轮写的解析产物）
         md_tar = await _pull_md_tar(slot)
         if md_tar is not None:

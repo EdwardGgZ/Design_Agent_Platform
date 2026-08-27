@@ -546,7 +546,9 @@ export const useConversationStore = create<ConversationStoreState>((set) => ({
             lastFailed = { msgId: userMsg.id, prompt: userMsg.text };
           }
         }
-        return { ...conv, messages, hydratedAt: Date.now(), lastFailed };
+        // 历史均为终态轮次：重置 turnActive，避免切走时中断的任务残留
+        // 执行中状态（无终态帧可达），切回后输入栏永久禁用。
+        return { ...conv, messages, hydratedAt: Date.now(), lastFailed, turnActive: false };
       }),
     ),
 
