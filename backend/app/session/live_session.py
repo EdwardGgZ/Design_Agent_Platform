@@ -70,6 +70,12 @@ class LiveSession:
         # 当前活跃轮次 DB 行引用：interrupt 时据此把它定格为 INTERRUPTED
         # 并落库 recovered_context（stream_turn 创建 turn 后写入）。
         self._current_turn: "Any | None" = None
+        # 用户主动中断意向（规划中）：interrupt() 在真正向 oh 下发 SIGINT
+        # 之前置位，使并发跑的 stream_turn 事件泵能以 INTERRUPTED 终态化本轮
+        # （而非被 line_complete/EOF 抢先标成 COMPLETED/FAILED），从而保证
+        # recovered_context 写入、恢复会话时上下文能接回去。stream_turn 终态
+        # 后由 _finalize_turn 清空。
+        self._interrupting: bool = False
         # 中断上下文注入标记：恢复会话时（rehydrate / 新建 live）为 False，
         # 首轮提交前注入一次 recovered_context 后置 True，避免重复注入。
         self._recovery_injected: bool = False

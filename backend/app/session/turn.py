@@ -353,7 +353,23 @@ class TurnHandler:
                             live._recovery_injected = True
                             await live.adapter.submit_line(recovery_ctx)
                             yield {"type": "context_recovered", "message": recovery_ctx}
+                            # 把注入的恢复上下文内容落会话日志，便于排查「是否注入 /
+                            # 注入了什么」。与 [turn] / [oh-assistant] 日志同源。
+                            await log_stream.log_event(
+                                str(live.sid), "info",
+                                f"[recovery] 已注入中断上下文 轮次={turn_index}\n"
+                                f"{recovery_ctx}",
+                            )
                             await asyncio.sleep(0.3)  # 让 oh 先消化上下文指令
+                        else:
+                            # 查不到可恢复的中断轮次（无 INTERRUPTED 行或
+                            # recovered_context 为空/解析失败）：留痕便于排查
+                            # 「为何未注入」，避免静默跳过。
+                            await log_stream.log_event(
+                                str(live.sid), "info",
+                                f"[recovery] 未找到可注入的中断上下文 轮次={turn_index}"
+                                f"（无 INTERRUPTED 轮次或 recovered_context 为空）",
+                            )
                     await live.adapter.submit_line(text)
                     log.info(
                         "轮次已提交 (sid=%s 轮次=%d 字符数=%d)",
@@ -387,7 +403,13 @@ class TurnHandler:
                                 str(live.sid), "error",
                                 f"[turn] 超时 轮次={turn_index} 超过 {settings.turn_timeout_seconds}秒 — 进程组已杀死",
                             )
-                            await self._finalize_turn(live, turn, db, TurnStatus.TIMED_OUT, "turn timed out")
+                            # 主动中断落在本分支（异常收尾）：归为 INTERRUPTED 以保留
+                            # recovered_context 供恢复接回。
+                            if live._interrupting:
+                                live._interrupting = False
+                                await self._finalize_turn(live, turn, db, TurnStatus.INTERRUPTED, None)
+                            else:
+                                await self._finalize_turn(live, turn, db, TurnStatus.TIMED_OUT, "turn timed out")
                             yield {"type": "turn_error", "message": "turn timed out"}
                             return
                         if event is None:
@@ -402,10 +424,18 @@ class TurnHandler:
                             # 产物并推送预览（H6）。_handle_crash 会释放池容器并清空
                             # live.process —— 容器 deactivate 后 /artifacts/upload
                             # 返回 409、slot 也取不到，因此注册必须在释放之前完成。
-                            has_artifact = await self._finalize_turn(
-                                live, turn, db, TurnStatus.FAILED,
-                                "backend process exited unexpectedly",
-                            )
+                            # 主动中断若反常地落到 EOF 分支（SIGINT 后 oh 未正常收尾），
+                            # 归为 INTERRUPTED 以保留 recovered_context。
+                            if live._interrupting:
+                                live._interrupting = False
+                                has_artifact = await self._finalize_turn(
+                                    live, turn, db, TurnStatus.INTERRUPTED, None
+                                )
+                            else:
+                                has_artifact = await self._finalize_turn(
+                                    live, turn, db, TurnStatus.FAILED,
+                                    "backend process exited unexpectedly",
+                                )
                             await self._handle_crash(live)
                             await log_stream.log_event(
                                 str(live.sid), "error",
@@ -486,8 +516,21 @@ class TurnHandler:
                                 str(live.sid), "info",
                                 f"[turn] 已完成 轮次={turn_index}",
                             )
-                            has_artifact = await self._finalize_turn(live, turn, db, TurnStatus.COMPLETED, None)
-                            yield {"type": "turn_complete", "turn_index": turn_index, "has_artifact": has_artifact}
+                            # 用户主动中断：line_complete 实为中断收尾，改以
+                            # INTERRUPTED 终态化（写入 recovered_context，便于恢复
+                            # 会话时接回上下文），而非 COMPLETED。
+                            if live._interrupting:
+                                live._interrupting = False
+                                has_artifact = await self._finalize_turn(
+                                    live, turn, db, TurnStatus.INTERRUPTED, None
+                                )
+                                yield {
+                                    "type": "turn_complete", "turn_index": turn_index,
+                                    "interrupted": True, "has_artifact": has_artifact,
+                                }
+                            else:
+                                has_artifact = await self._finalize_turn(live, turn, db, TurnStatus.COMPLETED, None)
+                                yield {"type": "turn_complete", "turn_index": turn_index, "has_artifact": has_artifact}
                             return
                         frame = self._map_event(live, event, turn_index)
                         if frame is not None:
@@ -729,6 +772,10 @@ class TurnHandler:
             live = self.get(sid)
             if live.adapter is None:
                 raise SessionNotFound(sid)
+            # 先置中断意向：stream_turn 事件泵与 interrupt() 并发执行，置位
+            # 后事件泵在 line_complete/EOF 分支会改以 INTERRUPTED 终态化本轮
+            # （而非 COMPLETED/FAILED），保证 recovered_context 写入。
+            live._interrupting = True
             await live.adapter.interrupt()
             # 被中断的 oh 进程运行时内存含未闭合的 assistant tool_calls，直接继续
             # 会触发 LLM API 400。标记以便下次提交前重建进程丢弃该脏状态。
@@ -739,25 +786,29 @@ class TurnHandler:
             await self._finalize_interrupted_turn(live)
     
         async def _finalize_interrupted_turn(self, live: LiveSession) -> None:
-            """把当前活跃（RUNNING）轮次定格为 INTERRUPTED 并落库 recovered_context。
-    
+            """把当前活跃轮次定格为 INTERRUPTED 并落库 recovered_context。
+
             中断时 oh 取消当前轮次，但 adapter 的 cancel/EOF 会把它错误地标成
-            FAILED/TIMED_OUT，导致 1798 行的 INTERRUPTED 分支永不触发、
-            recovered_context 永不写入。此处在 interrupt 成功后立即把轮次定格，
-            使恢复会话时能从 recovered_context 接回上下文。
+            FAILED/COMPLETED，导致恢复时 INTERRUPTED 行查不到、recovered_context
+            永不写入、上下文丢失。此处在 interrupt 成功后立即把轮次定格。
+
+            并发安全：stream_turn 事件泵（与 interrupt() 并发）可能因 line_complete/
+            EOF 抢先把同一轮次标成 COMPLETED/FAILED 并提交；因此这里不再以内存
+            ``turn.status is RUNNING`` 提前返回，而是直接按 DB 行强制覆盖为
+            INTERRUPTED + 写入 recovered_context（用户主动中断意图优先于被动终态）。
             注意：不要在此时 live._turn_index += 1（索引已由 stream_turn 的
             RUNNING 行占用），否则下一轮跳号违反唯一约束。
             """
             turn = live._current_turn
-            if turn is None or turn.status is not TurnStatus.RUNNING:
+            if turn is None:
                 return
             try:
                 from app import db as _db  # 延迟导入避免循环依赖
-    
+
                 async with _db.SessionLocal() as s:
                     # 重新取托管实例，避免跨 session 的 detached 写。
                     db_turn = await s.get(ConversationTurn, turn.id)
-                    if db_turn is None or db_turn.status is not TurnStatus.RUNNING:
+                    if db_turn is None:
                         return
                     db_turn.status = TurnStatus.INTERRUPTED
                     db_turn.assistant_text = "".join(live._assistant_buf) or None
