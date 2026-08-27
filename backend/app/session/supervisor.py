@@ -530,6 +530,11 @@ class SessionSupervisor(TurnHandler):
         # teardown 会把 process 置 None，若索引只在 process 上，后续
         # _release_warm_pool_if_needed 将无法归还容器（池耗尽根因）。
         live.warm_pool_index = getattr(proc, "warm_pool_index", None)
+        # 登记会话所在池容器：会话日志行据此附加 [pool=容器名] 标识
+        #（仅预暖池模式有 _slot；process/container 模式跳过，日志不带 pool）。
+        _slot = getattr(proc, "_slot", None)
+        if _slot is not None:
+            log_stream.bind_container(str(live.sid), _slot.container_name)
         try:
             await proc.start()
             adapter = ProtocolAdapter(proc)

@@ -856,6 +856,8 @@ class TurnHandler:
             warm_idx = live.warm_pool_index
             if warm_idx is None:
                 return
+            # 容器归还前解绑日志容器标识（幂等；重新 spawn 时会绑定新容器）
+            log_stream.unbind_container(str(live.sid))
             try:
                 await self.pool.release_warm_pool(
                     str(live.sid), warm_idx

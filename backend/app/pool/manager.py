@@ -282,6 +282,9 @@ class WarmPool:
                      slot.container_name, slot.control_port, slot.ws_port)
 
         env_list = [
+            # 容器时区固定为北京（Docker API 的 Env 整体替换镜像 ENV，须显式注入；
+            # /etc/localtime 已随镜像烘焙，无需挂载）
+            f"TZ=Asia/Shanghai",
             f"CONTROL_PORT={slot.control_port}",
             f"WS_PORT={slot.ws_port}",
             f"MINIO_ENDPOINT={settings.minio_endpoint or 'minio:9000'}",

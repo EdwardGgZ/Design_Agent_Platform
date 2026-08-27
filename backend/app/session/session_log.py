@@ -21,6 +21,8 @@ class SessionFileLog:
     def __init__(self, root: Path) -> None:
         self._root = root
         self._handles: dict[str, object] = {}
+        # sid → 池容器名：会话日志行据此附加 [pool=容器名] 标识（非池模式为空）
+        self._pool_bindings: dict[str, str] = {}
 
     def _path(self, sid: str) -> Path:
         return self._root / f"{sid}.log"
@@ -51,7 +53,7 @@ class SessionFileLog:
         return fh
 
     def append(self, sid: str, level: str, message: str) -> None:
-        """追加一行 ``ISO时间 [LEVEL] message`` 到会话日志文件。"""
+        """追加一行 ``ISO时间 [LEVEL] [pool=容器名] message`` 到会话日志文件。"""
         if not _SAFE_SID.match(sid):
             return
         fh = self._get_handle(sid)
@@ -59,12 +61,30 @@ class SessionFileLog:
             return
         ts = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
         try:
-            fh.write(f"{ts} [{level.upper()}] {message}\n")
+            fh.write(f"{ts} [{level.upper()}] {self._pool_tag(sid)}{message}\n")
         except Exception as exc:  # noqa: BLE001 — best-effort
             log.warning("写入会话日志失败 %s: %s", sid, exc)
 
+    def bind_container(self, sid: str, container_name: str) -> None:
+        """登记会话当前所在池容器（日志行据此附加 ``[pool=容器名]``）。
+
+        仅预暖池模式有效：会话换容器时 supervisor 以新容器名重新登记
+        （覆盖旧值）；非池模式不调用，日志保持无 pool 字段。
+        """
+        if container_name and _SAFE_SID.match(sid):
+            self._pool_bindings[sid] = container_name
+
+    def unbind_container(self, sid: str) -> None:
+        """清除会话的容器登记（容器归还/会话终结时调用，幂等）。"""
+        self._pool_bindings.pop(sid, None)
+
+    def _pool_tag(self, sid: str) -> str:
+        name = self._pool_bindings.get(sid)
+        return f"[pool={name}] " if name else ""
+
     def close(self, sid: str) -> None:
         """关闭会话日志文件句柄（会话终结/驱逐时调用）。"""
+        self._pool_bindings.pop(sid, None)
         fh = self._handles.pop(sid, None)
         if fh is None:
             return
@@ -81,6 +101,7 @@ class SessionFileLog:
             except Exception:  # noqa: BLE001
                 pass
         self._handles.clear()
+        self._pool_bindings.clear()
 
 
 # 模块级单例：根目录取 settings.workspace_root/logs
@@ -113,5 +134,21 @@ def close_all_session_logs() -> None:
     """关闭全部句柄（网关关闭）。"""
     try:
         _file_log.close_all()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def bind_container(sid: str, container_name: str) -> None:
+    """登记会话当前所在池容器（supervisor spawn 时调用，best-effort）。"""
+    try:
+        _file_log.bind_container(sid, container_name)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def unbind_container(sid: str) -> None:
+    """清除会话容器登记（容器归还/会话终结时调用，幂等，best-effort）。"""
+    try:
+        _file_log.unbind_container(sid)
     except Exception:  # noqa: BLE001
         pass

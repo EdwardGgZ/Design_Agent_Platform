@@ -25,6 +25,8 @@
 2. **Python 依赖**：仅需 `httpx`（`pip install httpx`）。
 3. **参考音频**：本地 wav/mp3/flac/ogg 文件，时长 **1~30 秒**（服务端硬性校验），
    并准备其**转写文本**（`--ref-text`，ICL 克隆模式必填）。
+   两者均已内置默认值：参考音频 `/skills/hyperframes/assets/tts-ref/bocom.wav`
+   及其转写文本，因此不传 `--ref-audio` / `--ref-text` 也能直接跑通。
 
 ## 快速开始（agent 推荐调用方式）
 
@@ -39,6 +41,18 @@ python qwen3_tts_clone.py \
     --api-base http://localhost:8091 \
     --ref-audio /path/to/reference.wav \
     --ref-text "参考音频的转写文本" \
+    --text "第一句话。" \
+    --text "第二句话。" \
+    --output-dir ./outputs
+```
+
+> 以上 `--ref-audio` 与 `--ref-text` 均可省略：省略时使用内置默认值
+> （参考音频 `/skills/hyperframes/assets/tts-ref/bocom.wav` 及其转写文本），
+> 即以下命令也能直接运行：
+
+```bash
+# 使用内置默认参考音频与转写
+python qwen3_tts_clone.py \
     --text "第一句话。" \
     --text "第二句话。" \
     --output-dir ./outputs
@@ -68,8 +82,8 @@ python qwen3_tts_clone.py \
 | `--api-key` | `EMPTY` | Bearer token，本地部署一般无需修改 |
 | `--model` / `-m` | 不发送 | 默认不带 `model` 字段（服务端跳过模型名校验，**本地挂载部署直接可用**）；如需指定，须与 `curl <api-base>/v1/models` 返回的名字一致（本地挂载部署时通常是挂载路径） |
 | `--mode` | `upload` | 参考提示复用方式，见下节 |
-| `--ref-audio` | （必填） | 本地参考音频路径 |
-| `--ref-text` | 无 | 参考音频转写文本；ICL 模式必填，`--x-vector-only` 时可省略 |
+| `--ref-audio` | `/skills/hyperframes/assets/tts-ref/bocom.wav` | 本地参考音频路径；若不传则使用内置默认参考音频 |
+| `--ref-text` | 内置 `bocom.wav` 转写文本 | 参考音频转写文本；ICL 模式必填（`--x-vector-only` 时可省略），不传则使用内置默认值 |
 | `--x-vector-only` | 关 | 仅用说话人向量克隆，无需 ref_text，但克隆质量下降 |
 | `--voice-name` | 音频内容 hash（`clone_xxxx`） | upload 模式的音色名；同一音频自动得到相同名字，实现跨运行复用 |
 | `--consent` | `local_script_consent` | 上传音色时的 consent 标识 |

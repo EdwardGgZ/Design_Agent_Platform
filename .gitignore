@@ -57,3 +57,4 @@ data
 *.tar
 
 openspec/
+sync_wmd.sh

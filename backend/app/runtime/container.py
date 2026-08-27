@@ -102,7 +102,9 @@ class OhBackendContainer:
         """构建 Docker create 负载。"""
         import os
 
-        env = ["PYTHONUNBUFFERED=1"]
+        # TZ=Asia/Shanghai：容器时区固定为北京（Env 整体替换镜像 ENV，须显式注入；
+        # /etc/localtime 已随镜像烘焙，无需挂载）
+        env = ["PYTHONUNBUFFERED=1", "TZ=Asia/Shanghai"]
         for key, value in os.environ.items():
             if key.startswith(_ENV_PASSTHROUGH_PREFIXES):
                 env.append(f"{key}={value}")
