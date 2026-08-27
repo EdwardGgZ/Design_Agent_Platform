@@ -590,10 +590,9 @@ async def upload_doc(
     # 同步到容器私有副本，使文件上传即到达池容器，不再依赖提交轮次时才同步
     # （否则上传后未提交轮次前，文件只停留在 backend 私有层 /workspaces，
     # 容器内看不到，表现为“上传文件没有到达池容器”）。
-    wpi = getattr(live, "warm_pool_index", None)
-    if wpi is not None:
+    if getattr(live, "warm_pool_index", None) is not None:
         try:
-            await reconcile_requirement_docs(live, wpi, [filename])
+            await reconcile_requirement_docs(live)
         except Exception as exc:
             log.warning("上传后同步需求文档到容器失败（容错，提交时重试）：%s", exc)
 
@@ -742,9 +741,15 @@ async def download_artifact(
         # Content-Length 不匹配」，视频无法播放。切片结果直接透传，
         # Content-Range / Content-Length 取自存储层返回值，保证一致。
         spec = range_header[len("bytes="):].strip()
-        # 先取总大小用于规整 Range 参数（避免非法区间）。
+        # 先取总大小用于规整 Range 参数（避免非法区间）。探测流只读大小，
+        # 用毕立即关闭 —— 否则 local 泄漏文件句柄、S3 泄漏 StreamingBody
+        # 连接（每次 Range 请求漏一个连接，视频拖拽播放会逐渐耗尽连接池）。
         try:
-            _, total = storage.open(art.storage_key)
+            probe, total = storage.open(art.storage_key)
+            try:
+                probe.close()
+            except Exception:  # noqa: BLE001
+                pass
         except FileNotFoundError:
             raise HTTPException(status_code=404, detail="产物文件未找到")
         if not total:
