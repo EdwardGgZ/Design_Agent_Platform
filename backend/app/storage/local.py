@@ -31,6 +31,20 @@ class LocalArtifactStorage:
         size = path.stat().st_size
         return open(path, "rb"), size  # noqa: SIM115
 
+    def open_range(
+        self, key: str, start: int, end: int
+    ) -> tuple[BinaryIO, int, str, int]:
+        """本地文件按字节区间切片（本地句柄支持 seek）。"""
+        path = self._root / key
+        if not path.exists():
+            raise FileNotFoundError(f"产物未找到: {key}")
+        total = path.stat().st_size
+        end = min(end, total - 1)
+        f = open(path, "rb")  # noqa: SIM115
+        f.seek(start)
+        content_range = f"bytes {start}-{end}/{total}"
+        return f, total, content_range, end - start + 1
+
     def delete(self, key: str) -> None:
         path = self._root / key
         if path.exists():

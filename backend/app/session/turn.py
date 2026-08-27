@@ -506,12 +506,22 @@ class TurnHandler:
                                     }
                                 )
                         if event.type == "modal_request" and event.modal:
-                            # full_auto 无值守策略：自动批准，不向客户端发审批帧
-                            # （前端 full_auto 不渲染审批框，后端若在此等待必
-                            # 300s 超时被自动拒绝）。skill 启动等 modal 确认
-                            # 不受容器 settings.json 的 permission.mode 控制
-                            # 仍会触发 —— 此处兜底自动放行，避免轮次卡死。
-                            if live.permission_policy == "full_auto":
+                            modal_kind = (event.modal.get("kind") or "")
+                            if modal_kind == "question":
+                                # 用户询问（ask_user_question / 澄清问题）：无论
+                                # full_auto 还是 default 都必须等待用户回复——前端
+                                # 始终渲染问答卡片，自动空答会让模型拿到无效答案。
+                                # 走 _await_approval 向客户端推送 approval_request
+                                # 帧（kind=question），由用户作答后 respond_approval
+                                # 经适配器回传 answer。
+                                await self._await_approval(live, event)
+                            elif live.permission_policy == "full_auto":
+                                # full_auto 无值守策略：自动批准 permission 类请求，
+                                # 不向客户端发审批帧（前端 full_auto 不渲染审批框，
+                                # 后端若在此等待必 300s 超时被自动拒绝）。skill 启动
+                                # 等 modal 确认不受容器 settings.json 的
+                                # permission.mode 控制仍会触发 —— 此处兜底自动放行，
+                                # 避免轮次卡死。
                                 await self._auto_approve_modal(live, event)
                             else:
                                 await self._await_approval(live, event)
@@ -933,10 +943,25 @@ class TurnHandler:
                 turn.error_message = error
                 turn.assistant_text = "".join(live._assistant_buf) or None
                 turn.finished_at = datetime.now(timezone.utc)
-                # 中断轮次保存点：把平台侧观察到的语义正确事件序列化进
-                # recovered_context，供恢复会话时经提示词注入上下文。
-                # 仅在 INTERRUPTED 时写入；COMPLETED/FAILED 无需。
-                if status is TurnStatus.INTERRUPTED and live._turn_events:
+                # 中断/超时/崩溃轮次保存点：把平台侧观察到的语义正确事件序列化进
+                # recovered_context，供恢复会话时经提示词注入上下文接回进度。
+                #   - INTERRUPTED：用户主动中断（含超时分支带 _interrupting 的）。
+                #   - TIMED_OUT：被动等待超时，oh 仍在跑但未收尾，进度可接回。
+                #   - FAILED：运行中进程崩溃/桥断开/未捕获异常，往往已有实质产物，
+                #     最需接回；但「启动失败」(startup_err) 仅含一条 user 诉求、
+                #     oh 从未就绪、无实质进展，不写（避免只重复用户原话，且恢复时
+                #     环境通常同样不可用）。
+                # 判断「有实质进展」：已产出 assistant 文本，或除首条 user 外还有
+                # 工具调用等事件。空内容写入对恢复无意义，保持与
+                # _build_recovered_context 的「空则返回 None」一致。
+                _has_progress = bool("".join(live._assistant_buf)) or any(
+                    e.get("role") != "user" for e in live._turn_events
+                )
+                if status in (
+                    TurnStatus.INTERRUPTED,
+                    TurnStatus.TIMED_OUT,
+                    TurnStatus.FAILED,
+                ) and _has_progress:
                     try:
                         turn.recovered_context = json.dumps(
                             live._turn_events, ensure_ascii=False

@@ -49,6 +49,24 @@ class S3ArtifactStorage:
         size = int(obj.get("ContentLength", 0))
         return body, size
 
+    def open_range(
+        self, key: str, start: int, end: int
+    ) -> tuple[BinaryIO, int, str, int]:
+        """服务端按字节区间切片（S3 原生 Range 支持）。
+
+        用 get_object(Range=...) 让 S3 返回精确子流，并返回其声明的
+        Content-Range / Content-Length，避免后端自行 seek（S3 StreamingBody
+        不支持 seek）或手算长度导致与响应头不一致。
+        """
+        obj = self._client.get_object(
+            Bucket=self._bucket, Key=key, Range=f"bytes={start}-{end}"
+        )
+        body = obj["Body"]
+        total = int(obj["ContentRange"].split("/")[-1])
+        content_range = obj["ContentRange"]  # 形如 bytes 0-99/1000
+        sent = int(obj.get("ContentLength", end - start + 1))
+        return body, total, content_range, sent
+
     def delete(self, key: str) -> None:
         try:
             self._client.delete_object(Bucket=self._bucket, Key=key)

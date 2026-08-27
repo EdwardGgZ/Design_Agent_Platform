@@ -586,6 +586,17 @@ async def upload_doc(
     (req_dir / (Path(filename).stem + ".md")).unlink(missing_ok=True)
     await run_in_threadpool(src.write_bytes, data)
 
+    # 若会话已绑定预暖池容器（warm_pool_index 有效），立即把新上传的源文件
+    # 同步到容器私有副本，使文件上传即到达池容器，不再依赖提交轮次时才同步
+    # （否则上传后未提交轮次前，文件只停留在 backend 私有层 /workspaces，
+    # 容器内看不到，表现为“上传文件没有到达池容器”）。
+    wpi = getattr(live, "warm_pool_index", None)
+    if wpi is not None:
+        try:
+            await reconcile_requirement_docs(live, wpi, [filename])
+        except Exception as exc:
+            log.warning("上传后同步需求文档到容器失败（容错，提交时重试）：%s", exc)
+
     return UploadDocResponse(
         filename=filename,
         path=f"{REQ_DIR_NAME}/{filename}",
@@ -632,8 +643,18 @@ async def delete_doc(
 
 async def _iterfile(fileobj, start: int = 0, length: int | None = None, chunk: int = 1024 * 1024) -> AsyncGenerator[bytes, None]:
     try:
-        if start:
-            fileobj.seek(start)
+        # 跳过起始偏移：S3 的 StreamingBody 不支持 seek，若直接调用
+        # fileobj.seek(start) 会抛 AttributeError/UnsupportedOperation，使
+        # StreamingResponse 的生成器在发出首帧前就异常 —— 此时
+        # Content-Length 响应头已写入，但实际 body 为空，触发
+        # "响应体长度与 Content-Length 不匹配"。统一用「读取并丢弃」实现跳过，
+        # 对本地文件句柄与 S3 流式体均兼容。
+        skip = start
+        while skip > 0:
+            drop = await run_in_threadpool(fileobj.read, min(chunk, skip))
+            if not drop:
+                break
+            skip -= len(drop)
         remaining = length
         while remaining is None or remaining > 0:
             read_size = min(chunk, remaining) if remaining is not None else chunk
@@ -643,8 +664,16 @@ async def _iterfile(fileobj, start: int = 0, length: int | None = None, chunk: i
             if remaining is not None:
                 remaining -= len(data)
             yield data
+    except Exception as exc:
+        # 兜底：流式发送中任何异常不要向上抛出，否则 Starlette 已写出
+        # Content-Length 头却无法补齐 body，客户端报体长度不匹配。
+        log.warning("流式下载中断（已截断响应）: %s", exc)
+        return
     finally:
-        fileobj.close()
+        try:
+            fileobj.close()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 @router.get("/{sid}/turns/{idx}/artifact")
@@ -689,31 +718,8 @@ async def download_artifact(
     # （minio:9000）浏览器无法解析，且跨域后 <a download> 失效会变成
     # 页面跳转 —— 移除该路径，统一走下方流式（attachment + Range）。
 
-    try:
-        fileobj, size = storage.open(art.storage_key)
-    except FileNotFoundError:
-        raise HTTPException(status_code=404, detail="产物文件未找到")
-
-    start = 0
-    end = size - 1 if size else 0
     range_header = request.headers.get("Range")
-    if range_header and range_header.startswith("bytes="):
-        spec = range_header[len("bytes="):].strip()
-        try:
-            start_str, _, end_str = spec.partition("-")
-            if not start_str:
-                suffix = int(end_str)
-                start = max(0, size - suffix)
-                end = size - 1
-            else:
-                start = int(start_str)
-                end = min(int(end_str), size - 1) if end_str else size - 1
-        except (ValueError, IndexError):
-            start = 0
-            end = size - 1 if size else 0
-    start = max(0, min(start, end)) if size else 0
-    content_length = end - start + 1 if size else 0
-    is_range = range_header is not None and range_header.startswith("bytes=")
+    is_range = bool(range_header) and range_header.startswith("bytes=")
     filename = _sanitize_filename(art.filename or f"{sid}_{idx}.mp4")
     # Content-Type 按扩展名推断：html/svg/png 等非视频产物用 stream 模式
     # 返回时若仍写 video/mp4，HtmlPreview/图片预览会拿到错误 MIME 而失败。
@@ -727,17 +733,72 @@ async def download_artifact(
         if mode == "stream"
         else f'attachment; filename="{filename}"'
     )
+
+    if is_range:
+        # Range 请求：交给存储后端原生切片（S3 走 get_object(Range=...)、
+        # 本地走 file.seek）。关键 —— 绝不能对返回的流再调用 seek：S3 的
+        # StreamingBody 不支持 seek，手动 seek 会抛异常使 StreamingResponse
+        # 已写出 Content-Length 头却 body 为空，触发「响应体长度与
+        # Content-Length 不匹配」，视频无法播放。切片结果直接透传，
+        # Content-Range / Content-Length 取自存储层返回值，保证一致。
+        spec = range_header[len("bytes="):].strip()
+        # 先取总大小用于规整 Range 参数（避免非法区间）。
+        try:
+            _, total = storage.open(art.storage_key)
+        except FileNotFoundError:
+            raise HTTPException(status_code=404, detail="产物文件未找到")
+        if not total:
+            raise HTTPException(status_code=404, detail="产物文件为空")
+        start = 0
+        end = total - 1
+        try:
+            start_str, _, end_str = spec.partition("-")
+            if not start_str:
+                suffix = int(end_str)
+                start = max(0, total - suffix)
+                end = total - 1
+            else:
+                start = int(start_str)
+                end = min(int(end_str), total - 1) if end_str else total - 1
+        except (ValueError, IndexError):
+            start, end = 0, total - 1
+        start = max(0, min(start, end))
+        end = min(max(start, end), total - 1)
+        try:
+            fileobj, total, content_range, sent = storage.open_range(
+                art.storage_key, start, end
+            )
+        except FileNotFoundError:
+            raise HTTPException(status_code=404, detail="产物文件未找到")
+        headers = {
+            "Content-Type": content_type,
+            "Content-Disposition": disposition,
+            "Accept-Ranges": "bytes",
+            "Content-Range": content_range,
+            "Content-Length": str(sent),
+        }
+        return StreamingResponse(
+            _iterfile(fileobj, start=0, length=sent),
+            status_code=206,
+            media_type=content_type,
+            headers=headers,
+        )
+
+    # 全量下载/流式（无 Range）：按原逻辑打开并整段推送。
+    try:
+        fileobj, size = storage.open(art.storage_key)
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="产物文件未找到")
+    content_length = size
     headers = {
         "Content-Type": content_type,
         "Content-Disposition": disposition,
         "Accept-Ranges": "bytes",
         "Content-Length": str(content_length),
     }
-    if is_range:
-        headers["Content-Range"] = f"bytes {start}-{end}/{size}"
     return StreamingResponse(
-        _iterfile(fileobj, start=start, length=content_length),
-        status_code=206 if is_range else 200,
+        _iterfile(fileobj, start=0, length=content_length),
+        status_code=200,
         media_type=content_type,
         headers=headers,
     )

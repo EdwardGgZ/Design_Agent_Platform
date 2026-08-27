@@ -136,8 +136,9 @@ def _build_recovered_context(
     if not events and not assistant_text:
         return None
     lines = [
-        "上下文续接提示（系统内部指令，非用户输入）：上一轮对话在用户手动"
-        "中断前正在进行以下任务，请基于已有工作区产物接着完成，不要从头重做：",
+        "上下文续接提示（系统内部指令，非用户输入）：上一轮对话因中断或异常"
+        "未能正常收尾，当时正在进行以下任务，请基于已有工作区产物接着完成，"
+        "不要从头重做：",
     ]
     for ev in events:
         if ev.get("role") == "user":
@@ -157,11 +158,12 @@ def _build_recovered_context(
 async def _load_recovery_context(
     live: Any, db: Any
 ) -> str | None:
-    """读取最近一个被中断轮次的平台侧保存点，拼成续接上下文。
+    """读取最近一个被中断/超时/崩溃轮次的平台侧保存点，拼成续接上下文。
 
-    只取「最近一轮中断且带恢复上下文」的轮次；若该轮没有
-    任何可复述事件（恢复上下文为空/解析失败）则返回空（不注入）。
-    这样恢复时设计智能体能接上上一个任务，而不依赖 oh 不落盘的中断轮次。
+    只取「最近一轮带恢复上下文」的轮次（状态为 INTERRUPTED / TIMED_OUT /
+    FAILED）；若该轮没有任何可复述事件（恢复上下文为空/解析失败）则返回空
+    （不注入）。这样恢复时设计智能体能接上上一个任务，而不依赖 oh 不落盘
+    的轮次。
     """
     try:
         conv_id = uuid.UUID(str(live.sid))
@@ -173,7 +175,13 @@ async def _load_recovery_context(
                 select(ConversationTurn)
                 .where(
                     ConversationTurn.conversation_id == conv_id,
-                    ConversationTurn.status == TurnStatus.INTERRUPTED,
+                    ConversationTurn.status.in_(  # type: ignore[attr-defined]
+                        [
+                            TurnStatus.INTERRUPTED,
+                            TurnStatus.TIMED_OUT,
+                            TurnStatus.FAILED,
+                        ]
+                    ),
                     ConversationTurn.recovered_context.is_not(None),  # type: ignore[attr-defined]
                 )
                 .order_by(ConversationTurn.turn_index.desc())
