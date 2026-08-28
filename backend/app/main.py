@@ -28,6 +28,35 @@ async def lifespan(app: FastAPI):
     except Exception as exc:
         logger.warning("自动建表跳过: %s", exc)
 
+    # 显式幂等迁移：module_access_log（分模块使用统计的埋点表）。
+    # 项目无 Alembic，本表不依赖 create_all 隐式建表，用幂等 DDL 显式保证
+    # 表与索引存在（可安全重复执行，重启不报错）。
+    try:
+        from sqlalchemy import text as sa_text
+
+        async with db_engine.begin() as conn:
+            await conn.execute(
+                sa_text(
+                    """
+                    CREATE TABLE IF NOT EXISTS module_access_log (
+                        id BIGSERIAL PRIMARY KEY,
+                        session_type VARCHAR(32) NOT NULL,
+                        login_name VARCHAR(128) NOT NULL,
+                        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+                    )
+                    """
+                )
+            )
+            await conn.execute(
+                sa_text(
+                    "CREATE INDEX IF NOT EXISTS ix_module_access_log_session_created "
+                    "ON module_access_log (session_type, created_at)"
+                )
+            )
+        logger.info("module_access_log 迁移就绪")
+    except Exception as exc:
+        logger.warning("module_access_log 迁移跳过: %s", exc)
+
     # 预热 MinIO SessionStore（ensure bucket + ILM）：池容器会话存档与前端
     # artifact 上传均直接写入 MinIO Bucket，服务重启（尤其删除 data 重建）
     # 后必须启动即建桶，否则首个会话停用时 put_object 抛 NoSuchBucket，
@@ -157,12 +186,13 @@ async def user_identity_middleware(request: Request, call_next):
 
 
 # 挂载共用路由
-from app.routers import health, sessions, ws, saved_artifacts  # noqa: E402
+from app.routers import health, sessions, ws, saved_artifacts, stats  # noqa: E402
 
 app.include_router(health.router)
 app.include_router(sessions.router)
 app.include_router(ws.router, prefix="/v1/sessions")
 app.include_router(saved_artifacts.router)
+app.include_router(stats.router)
 
 # 自动发现并注册插件路由（各功能模块独立管理）
 from app.plugins.registry import PLUGIN_REGISTRY  # noqa: E402

@@ -14,6 +14,7 @@ import uuid
 from datetime import datetime
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     DateTime,
     Enum,
@@ -245,6 +246,41 @@ class SavedArtifact(Base):
     storage_kind: Mapped[str] = mapped_column(String(16), nullable=False, default="local")
     filename: Mapped[str | None] = mapped_column(String(256), nullable=True)
     file_size_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class ModuleAccessLog(Base):
+    """模块访问埋点（分模块使用统计 access_count 的数据源）。
+
+    每条记录代表一次"进入模块"（前端埋点上报，每次进入 +1，不做用户去重）。
+    ``session_type`` 存储 ``SessionType`` 枚举的字符串值（与
+    ``Conversation.session_type`` 对齐，如 ``design-taste-frontend``），
+    插入值由 ``routers/stats.py`` 的 Pydantic 白名单校验保证合法。
+
+    建表与索引不依赖 ``Base.metadata.create_all``：由 ``main.py`` 启动路径
+    的显式幂等 DDL 迁移负责（项目无 Alembic，见设计决策）。
+    """
+
+    __tablename__ = "module_access_log"
+    __table_args__ = (
+        Index("ix_module_access_log_session_created", "session_type", "created_at"),
+    )
+
+    # SQLite（测试/内存库）不支持 BIGINT 自增主键，降级为 INTEGER 以保留
+    # autoincrement 语义；PostgreSQL 上仍为 BIGSERIAL。
+    id: Mapped[int] = mapped_column(
+        BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True
+    )
+    session_type: Mapped[str] = mapped_column(
+        String(32),
+        nullable=False,
+        comment="SessionType 枚举值（design-taste-frontend / drawio-skill / hyperframes）",
+    )
+    login_name: Mapped[str] = mapped_column(
+        String(128), nullable=False, comment="GUIP 登录名"
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
