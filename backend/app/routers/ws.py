@@ -235,11 +235,10 @@ async def session_ws(
                 await ws.close(code=3001)
                 return
             # 变更 2：恢复失败时自动重试（带间隔），向客户端暴露专用错误码。
-            from app.session.recovery import (
-                RecoveryFailedError,
-                RECOVERY_FAILED_CODE,
-            )
-
+            # 注意：RecoveryFailedError / RECOVERY_FAILED_CODE 已在模块顶部导入，
+            # 不可在函数内重复 import —— 否则整个函数作用域内该名字被判定为局部
+            # 变量，而本分支（sup.has(sid) 为真）会跳过这里的 import，下方 re-arm
+            # 分支的 except RecoveryFailedError 将抛 UnboundLocalError 导致 WS 崩溃。
             recovery_attempt = 0
             max_recovery_attempts = settings.recovery_max_retries
 
