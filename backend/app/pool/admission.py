@@ -31,6 +31,7 @@ from app.observability.metrics import (
     POOL_QUEUE_WAIT,
     POOL_REJECTED,
 )
+from app.plugins.registry import resolve_skill_names
 from app.runtime.factory import BackendRuntime, make_backend
 
 # 延迟导入预暖池（非预暖池模式不引入 Docker 依赖）
@@ -239,6 +240,13 @@ class ContainerPool:
             self._free_slot(sid)
             raise
         try:
+            # 技能分发：backend 侧按 session_type 注入容器技能目录（池容器
+            # 不挂 /skills 全量源，严格只有当前会话所需技能）。失败仅告警不
+            # 阻断会话启动（与旧容器内复制行为一致，技能缺失时 oh 仍可运行）。
+            await wp.distribute_skills(warm_slot, session_type)
+        except Exception as exc:
+            log.warning("技能分发失败（sid=%s）：%s", sid, exc)
+        try:
             from app.pool.bridge import WarmPoolBackend
 
             # 槽位索引由 WarmPoolBackend 正式属性承载（warm_pool_index），
@@ -271,9 +279,14 @@ class ContainerPool:
     ) -> BackendRuntime:
         """构建 backend（不启动）；失败时归还槽位。"""
         try:
-            # session_type 仅供预暖池 acquire 消费，不传给运行时工厂
-            backend_kwargs.pop("session_type", None)
-            return make_backend(sid=sid, login_name=login_name, **backend_kwargs)
+            # session_type 除供预暖池 acquire 消费外，还需解析为技能注入
+            # 清单（process/container 模式经 oh-wrapper.sh --skill 按需复制）
+            session_type = backend_kwargs.pop("session_type", None)
+            skill_names = resolve_skill_names(session_type) if session_type else None
+            return make_backend(
+                sid=sid, login_name=login_name,
+                skill_names=skill_names, **backend_kwargs,
+            )
         except BaseException:
             self._free_slot(sid)
             raise

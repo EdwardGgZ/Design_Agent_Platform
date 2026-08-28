@@ -41,6 +41,7 @@ class OhBackendProcess:
         extra_args: list[str] | None = None,
         openharness_bin: str | None = None,
         env_overrides: dict[str, str] | None = None,
+        skill_names: list[str] | None = None,
     ) -> None:
         self._cwd = cwd
         self._permission_mode = permission_mode
@@ -48,6 +49,9 @@ class OhBackendProcess:
         self._extra_args = extra_args or []
         self._openharness_bin = openharness_bin or settings.openharness_bin
         self._env_overrides = env_overrides or {}
+        # 技能按需注入清单：经 oh-wrapper.sh --skill 按需复制（read-document
+        # 恒在首位，由 registry.resolve_skill_names 解析）
+        self._skill_names = list(skill_names or [])
         self._proc: asyncio.subprocess.Process | None = None
         self._reader_task: asyncio.Task[None] | None = None
         self.stdout_lines: asyncio.Queue[str | None] = asyncio.Queue()
@@ -81,6 +85,10 @@ class OhBackendProcess:
             # 可精确命中 session-{id}.json，实现会话/快照一对一绑定。
             # 升级前的旧快照（随机 uuid id）由 cli.py 回退 latest.json。
             cmd.extend(["--resume", self._session_id])
+        # 技能按需注入：--skill 是 oh-wrapper.sh 私有参数（按需复制技能目录），
+        # 透传前会被其剔除，不会到达真二进制。
+        for name in self._skill_names:
+            cmd.extend(["--skill", name])
         cmd.extend(self._extra_args)
         return cmd
 

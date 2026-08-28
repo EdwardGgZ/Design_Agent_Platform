@@ -145,57 +145,6 @@ def _session_state_dir(session_id: str, module: str = "workspace") -> Path:
     return get_project_session_dir(WORKSPACE_ROOT / module / session_id)
 
 
-# ── 技能按需分发 ───────────────────────────────────────────────────────
-
-# 所有池容器恒携带的通用技能（跨会话类型能力，如需求文档解析）
-COMMON_SKILLS = ("read-document",)
-
-def _sync_skills(session_type: str) -> None:
-    """把所需技能复制到容器技能目录（按需分发）。
-
-    通用技能（COMMON_SKILLS，如 read-document）恒分发给每个池容器，
-    用于解析用户上传的需求文档；其余按 session_type 从 SkillConfig 解析
-    （含 depends_on 依赖）。技能源 /skills 由宿主机 skills/ 只读挂载
-    （唯一技能挂载点，热更新，无需重建镜像）；目标目录与 oh-wrapper.sh
-    保持一致（技能间无依赖，目前仅分发自身目录）。
-    """
-    try:
-        from app.plugins.registry import get_skill_config
-
-        cfg = get_skill_config(session_type)
-        skill_dirs = [cfg.skill_dir] + list(cfg.depends_on or [])
-    except Exception:
-        skill_dirs = []
-    # 通用技能恒在最前，会话类型技能去重后追加
-    skill_dirs = list(COMMON_SKILLS) + [
-        d for d in skill_dirs if d and d not in COMMON_SKILLS
-    ]
-    if not skill_dirs:
-        logger.info("会话类型 %s 无技能可分发", session_type)
-        return
-
-    source = Path("/skills")
-    targets = [
-        Path("/root/.openharness/skills"),
-        Path("/app/skills"),
-        Path("/workspaces/skills"),
-    ]
-    for target in targets:
-        try:
-            # 清空后只复制指定技能，防容器复用残留
-            target.mkdir(parents=True, exist_ok=True)
-            for leftover in target.iterdir():
-                shutil.rmtree(leftover, ignore_errors=True)
-            for name in skill_dirs:
-                src = source / name
-                if not src.is_dir():
-                    logger.warning("技能源缺失：%s", src)
-                    continue
-                shutil.copytree(src, target / name)
-        except Exception as exc:
-            logger.warning("技能复制失败（%s→%s）: %s", session_type, target, exc)
-    logger.info("已按需分发技能 %s（会话类型=%s）", skill_dirs, session_type)
-
 
 # ── oh 进程管理 ─────────────────────────────────────────────────────────
 
@@ -285,9 +234,9 @@ async def _start_oh(
     # 与本地进程后端（app/runtime/process.py build_command）保持一致：
     # 使用 openharness-ai 提供的 oh CLI（--backend-only），而非 python -m openhands.cli。
     # 直接运行真实二进制（默认 /opt/venv/bin/oh，可由 OPENHARNESS_BIN 覆盖）绕过
-    # oh-wrapper.sh：技能已由 _sync_skills 按需分发（wrapper 会全量复制 + 其
-    # node_modules 兜底在池容器不适用——/app/frontend 不存在）；permission-mode
-    # 由本处注入。manager._create_container 已注入 OPENHARNESS_BIN 环境变量。
+    # oh-wrapper.sh：技能已由 backend 侧分发（pool.skills.put_archive 注入，wrapper
+    # 会全量复制且其 node_modules 兜底在池容器不适用——/app/frontend 不存在）；
+    # permission-mode 由本处注入。manager._create_container 已注入 OPENHARNESS_BIN。
     openharness_bin = os.getenv("OPENHARNESS_BIN", "/opt/venv/bin/oh")
     permission_mode = os.getenv("OPENHARNESS_PERMISSION_MODE", "full_auto")
     args = [
@@ -829,9 +778,6 @@ def _build_control_app() -> FastAPI:
             extra_args = body.get("extra_args") or []
 
             # 第一步：按会话类型恢复存档
-            # 技能按需分发（F1）：启动前确保容器技能目录含目标技能及其依赖，
-            # 否则 oh 无法加载技能执行任务。
-            _sync_skills(session_type)
             module = _workspace_module(session_type)
             # 防御性清理：新会话激活前清空容器内可能残留的上一会话需求文档
             #（异常中断未走 deactivate 的场景）；需求文档权威副本在 backend，

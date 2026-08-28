@@ -180,6 +180,26 @@ discover_plugins()
 
 # ── 查询函数 ────────────────────────────────────────────────────────────
 
+# 所有会话运行时恒注入的通用技能（跨会话类型能力，如需求文档解析）
+COMMON_SKILLS = ("read-document",)
+
+
+def resolve_skill_names(session_type: str) -> list[str]:
+    """解析会话类型需要注入的技能目录名（通用技能恒在最前）。
+
+    与 pool_agent._sync_skills 的按需分发语义一致：返回
+    [COMMON_SKILLS...] + [skill_dir] + [depends_on...]（去重），供
+    process/container 运行时经 oh-wrapper.sh --skill 按需复制。
+    """
+    try:
+        cfg = get_skill_config(session_type)
+        skill_dirs = [cfg.skill_dir] + list(cfg.depends_on or [])
+    except Exception:
+        skill_dirs = []
+    return list(COMMON_SKILLS) + [
+        d for d in skill_dirs if d and d not in COMMON_SKILLS
+    ]
+
 
 def get_skill_config(session_type: str) -> SkillConfig:
     """根据会话类型获取技能运行时配置。

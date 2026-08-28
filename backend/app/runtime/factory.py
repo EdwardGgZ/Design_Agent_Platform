@@ -54,12 +54,14 @@ def make_backend(
     session_id: str | None = None,
     extra_args: list[str] | None = None,
     env_overrides: dict[str, str] | None = None,
+    skill_names: list[str] | None = None,
 ) -> BackendRuntime:
     """根据 SESSION_RUNTIME 构建会话后端运行时。
 
     env_overrides 仅用于 process 运行时。
     容器运行时通过 login_name 获取 env + 挂载。
     预暖池模式不经过此工厂（pool.admission 直接构造 WarmPoolBackend）。
+    skill_names：注入 oh-wrapper.sh --skill 的技能目录名（按需复制）。
     """
     if settings.session_runtime == "container":
         from app.runtime.container import OhBackendContainer
@@ -69,6 +71,7 @@ def make_backend(
             permission_mode=permission_mode,
             session_id=session_id,
             extra_args=extra_args,
+            skill_names=skill_names,
         )
 
     from app.runtime.process import OhBackendProcess
@@ -79,4 +82,5 @@ def make_backend(
         session_id=session_id,
         extra_args=extra_args,
         env_overrides=env_overrides,
+        skill_names=skill_names,
     )

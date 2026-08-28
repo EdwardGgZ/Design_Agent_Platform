@@ -38,6 +38,8 @@ import aiohttp
 import aiodocker  # type: ignore[import-untyped]
 
 from app.config import settings
+from app.plugins.registry import resolve_skill_names
+from app.pool.skills import clear_skills, put_skills
 
 logger = logging.getLogger(__name__)
 
@@ -124,10 +126,11 @@ class WarmPool:
         self._session: Optional[aiohttp.ClientSession] = None
         self._docker: Optional[aiodocker.Docker] = None
         self._initialized = False
-        # 宿主源码 / 技能目录（供池容器 bind 挂载）。.env 显式配置优先；
+        # 宿主源码目录（供池容器 bind 挂载）。.env 显式配置优先；
         # 留空则由 _discover_host_dirs 启动时从自身容器挂载自动反查。
+        # 注意：技能不再挂载进池容器（/skills 全量源），改由 backend 侧
+        # 按 session_type 打包注入（见 distribute_skills）。
         self._host_backend_dir: str = settings.host_backend_dir
-        self._host_skills_dir: str = settings.host_skills_dir
 
     # ── 初始化 / 关闭 ───────────────────────────────────────────────────
 
@@ -200,12 +203,12 @@ class WarmPool:
         绝对路径），因此 inspect 自身容器的 bind 挂载即可拿到与 compose 一致
         的宿主绝对路径 —— 无需在 .env 写死。
 
-        仅当 .env 未显式配置 HOST_BACKEND_DIR / HOST_SKILLS_DIR 时生效
-        （显式配置优先）；容器外（本地 process 运行时）自动跳过。
+        仅当 .env 未显式配置 HOST_BACKEND_DIR 时生效（显式配置优先）；
+        容器外（本地 process 运行时）自动跳过。技能源不再挂载进池容器。
         """
         if self._docker is None:
             return
-        if self._host_backend_dir and self._host_skills_dir:
+        if self._host_backend_dir:
             return
         try:
             info = await self._inspect_own_container()
@@ -214,12 +217,9 @@ class WarmPool:
                 dst = (mnt.get("Destination") or "").rstrip("/")
                 if dst == "/opt/design-agent-backend" and not self._host_backend_dir:
                     self._host_backend_dir = src
-                elif dst == "/skills" and not self._host_skills_dir:
-                    self._host_skills_dir = src
             logger.info(
-                "宿主目录自动发现：backend=%r skills=%r",
+                "宿主目录自动发现：backend=%r",
                 self._host_backend_dir or "（未挂载）",
-                self._host_skills_dir or "（未挂载）",
             )
         except Exception as exc:
             logger.warning(
@@ -361,12 +361,8 @@ class WarmPool:
             source_bind = f"{self._host_backend_dir}:/opt/design-agent-backend:ro"
             if source_bind not in binds:
                 binds.append(source_bind)
-        # 技能热更新：宿主机 skills/ 挂载到池容器 /skills（唯一技能根），
-        # agent._sync_skills 启动时从此源分发到各技能目录（无需重建镜像）。
-        if self._host_skills_dir:
-            skills_bind = f"{self._host_skills_dir}:/skills:ro"
-            if skills_bind not in binds:
-                binds.append(skills_bind)
+        # 技能不再挂载进池容器（严格只有当前会话所需技能）：backend 侧按
+        # session_type 打包注入容器技能目录（见 distribute_skills / pool.skills）。
         # 注意：池容器**不**挂载工作区共享卷 —— 需求文档与工作区产物均位于
         # 容器私有层，仅对应会话容器可见（隔离）；backend 侧权威副本通过
         # 控制端口同步（见 app.pool.requirement_docs）。
@@ -557,6 +553,12 @@ class WarmPool:
             slot.session_id = None
             slot.tenant_id = None
             slot.session_type = None
+            # 技能清理：会话结束清空容器技能目录，空闲池容器不残留任何技能
+            #（下次会话激活由 backend 重新分发；失败不阻断归还流程）。
+            try:
+                await clear_skills(self._docker, slot.container_name)
+            except Exception as exc:
+                logger.warning("槽位 %d 技能清理失败：%s", slot_index, exc)
             if not reset_ok:
                 # 停用与重置均失败：容器内可能仍残留上一会话的 oh 进程
                 # 与数据，绝不能直接回 IDLE 复用 —— 重建容器；仍失败则
@@ -571,6 +573,22 @@ class WarmPool:
             else:
                 slot.state = PoolSlotState.IDLE
                 logger.info("槽位 %d 回到 IDLE", slot_index)
+
+    # ── 技能分发 ────────────────────────────────────────────────────────
+
+    async def distribute_skills(self, slot: PoolSlot, session_type: str) -> None:
+        """按 session_type 把所需技能注入容器技能目录（backend 侧分发）。
+
+        技能清单由技能注册表统一解析（registry.resolve_skill_names：通用
+        技能 read-document 恒注入，其余按 session_type 含 depends_on 依赖）。
+        池容器不挂载 /skills 全量源——由 backend 从自身 /skills 打包注入，
+        容器内严格只有当前会话所需技能。
+        """
+        skill_names = resolve_skill_names(session_type)
+        if not skill_names:
+            logger.info("会话类型 %s 无技能可分发", session_type)
+            return
+        await put_skills(self._docker, slot.container_name, skill_names)
 
     # ── 查询 ────────────────────────────────────────────────────────────
 

@@ -16,6 +16,7 @@ import re
 from pathlib import Path
 
 from app.config import settings
+from app.pool.skills import put_skills
 
 log = logging.getLogger(__name__)
 
@@ -52,6 +53,7 @@ class OhBackendContainer:
         permission_mode: str,
         session_id: str | None = None,
         extra_args: list[str] | None = None,
+        skill_names: list[str] | None = None,
         docker_factory=None,  # 测试接缝
     ) -> None:
         self._sid = sid
@@ -60,6 +62,9 @@ class OhBackendContainer:
         self._permission_mode = permission_mode
         self._session_id = session_id
         self._extra_args = extra_args or []
+        # 技能按需注入清单：经 oh-wrapper.sh --skill 按需复制（read-document
+        # 恒在首位，由 registry.resolve_skill_names 解析）
+        self._skill_names = list(skill_names or [])
         self._docker_factory = docker_factory
 
         self._docker = None
@@ -95,6 +100,10 @@ class OhBackendContainer:
             cmd.extend(["--api-key", settings.agent_api_key.get_secret_value()])
         if self._session_id:
             cmd.extend(["--resume", self._session_id])
+        # 技能按需注入：--skill 是 oh-wrapper.sh 私有参数（按需复制技能目录），
+        # 透传前会被其剔除，不会到达真二进制。
+        for name in self._skill_names:
+            cmd.extend(["--skill", name])
         cmd.extend(self._extra_args)
         return cmd
 
@@ -162,6 +171,13 @@ class OhBackendContainer:
         )
         await self._stream.__aenter__()
         await self._container.start()
+        # 技能分发：会话容器不挂 /skills 全量源（wrapper 复制源缺失时静默
+        # 失败），技能由 backend 侧打包注入，容器内严格只有本会话所需技能。
+        if self._skill_names:
+            try:
+                await put_skills(self._docker, name, self._skill_names)
+            except Exception as exc:
+                log.warning("技能分发失败 (sid=%s): %s", self._sid, exc)
         self._reader_task = asyncio.create_task(self._read_stream())
         self._waiter_task = asyncio.create_task(self._watch_exit())
 
