@@ -39,10 +39,13 @@ RUN sed -i 's|http://deb.debian.org|https://mirrors.tuna.tsinghua.edu.cn|g' /etc
 
 # ── Python 包安装（venv 隔离，COPY 到 runtime，命名冲突由 wrapper 脚本处理）──
 # 技能解析依赖也在此：read-document（PPT→MD 解析）、drawio-skill（图表导入/导出）
+# openharness 从本地源码安装（构建上下文 OpenHarness/ 与 /home/zhenggong/OpenHarness 同步），
+# 依赖（anthropic/openai/rich 等）由 uv 一并解析安装。
+COPY OpenHarness /opt/openharness-src
 RUN python -m venv /opt/venv \
     && /opt/venv/bin/pip install --upgrade pip \
     && uv pip install --python /opt/venv/bin/python \
-        openharness-ai \
+        /opt/openharness-src \
         kokoro-onnx soundfile \
         "fastapi>=0.115.0,<0.116" "uvicorn[standard]>=0.32.0,<0.33" \
         "sqlalchemy[asyncio]>=2.0.0,<3" "asyncpg>=0.30.0,<1" \
@@ -145,7 +148,7 @@ RUN sed -i 's|http://deb.debian.org|https://mirrors.tuna.tsinghua.edu.cn|g' /etc
 
 # ── 从 builder 复制产物 ──
 
-# Python 虚拟环境（含 openharness-ai + FastAPI + Kokoro 等）
+# Python 虚拟环境（含 openharness-ai 本地源码 + FastAPI + Kokoro 等）
 COPY --from=builder /opt/venv /opt/venv
 
 # whisper-cli 二进制
