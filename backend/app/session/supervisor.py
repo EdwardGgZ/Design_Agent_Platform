@@ -705,6 +705,8 @@ class SessionSupervisor(TurnHandler):
         # 的后备通道——确保无 --model 请求时 oh 也能获得凭据并进入 ready。
         # 多网关模式（MODELS）下取注册表首个条目（默认模型）作为容器级后备网关；
         # 平台会话的逐模型精确路由仍由 _apply_model_gateway 按 --model 注入。
+        # 注意：绝不注入 OPENHARNESS_MODEL——oh 的 _apply_env_overrides 会让该
+        # env 无条件覆盖顶层 model，容器内 `/model` 切换会被压回 env 值。
         default = settings.default_model_entry
         if default is not None:
             if default.api_key and "PLACEHOLDER" not in default.api_key:
@@ -713,8 +715,6 @@ class SessionSupervisor(TurnHandler):
                 env["OPENAI_BASE_URL"] = default.base_url
             if default.api_format:
                 env["OPENHARNESS_API_FORMAT"] = default.api_format
-            if default.name:
-                env["OPENHARNESS_MODEL"] = default.name
         return env
 
     async def _evict_longest_idle(self) -> bool:

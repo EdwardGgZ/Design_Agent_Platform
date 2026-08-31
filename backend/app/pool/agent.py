@@ -1030,11 +1030,11 @@ def _ensure_settings_json() -> None:
     """用环境变量生成/修正 oh 的 settings.json（容器无持久卷，重建后自动恢复）。
 
     环境变量由 manager._create_container 注入：OPENAI_API_KEY /
-    OPENHARNESS_BASE_URL / OPENHARNESS_API_FORMAT / OPENHARNESS_MODEL /
-    MODEL_OPTIONS。仅当 env 中网关配置齐全时写入——openai-compatible
-    profile 指向网关（含 allowed_models 多模型列表），使容器内裸 `oh`
+    OPENHARNESS_BASE_URL / OPENHARNESS_API_FORMAT / MODEL_OPTIONS。
+    仅当 env 中网关配置齐全时写入——openai-compatible profile 指向网关
+    （含 default_model + allowed_models 多模型列表），使容器内裸 `oh`
     直接可用（无需手动 --api-key/--base-url，也不会因默认 anthropic
-    配置请求错误端点而 403）。
+    配置请求错误端点而 403），且 `/model` 切换自由生效。
     """
     cfg_path = Path("/root/.openharness/settings.json")
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1046,6 +1046,22 @@ def _ensure_settings_json() -> None:
     api_key = os.getenv("OPENAI_API_KEY", "")
     base_url = os.getenv("OPENHARNESS_BASE_URL", "").rstrip("/")
     api_format = os.getenv("OPENHARNESS_API_FORMAT", "openai")
+
+    # API 超时：oh 默认 30s（Settings.timeout），对内网慢模型不够（skill 加载后
+    # prompt 变大 + thinking 模型首 token 延迟）→ 客户端读超时 → "API error"；
+    # 放宽到 600s。无条件写入（幂等），不依赖网关配置是否齐全。
+    cfg["timeout"] = float(os.getenv("OPENHARNESS_TIMEOUT", "600"))
+
+    # 上下文窗口 / auto-compact 阈值：非 Claude 模型 context_window_tokens=None
+    # 时 oh 回退保守默认 200K，阈值随之算成 ~167K，远超 Qwen 实际 128K 窗口
+    # ——长对话会在 auto-compact 触发前先撞 context length exceeded。显式声明
+    # 窗口 + 提前压缩阈值，让长对话自动压缩而非报错。无条件写入（幂等）；
+    # env 名与 oh 原生 _apply_env_overrides 一致，值由 manager 从 .env 统一透传。
+    cfg["context_window_tokens"] = int(os.getenv("OPENHARNESS_CONTEXT_WINDOW_TOKENS", "128000"))
+    cfg["auto_compact_threshold_tokens"] = int(
+        os.getenv("OPENHARNESS_AUTO_COMPACT_THRESHOLD_TOKENS", "110000")
+    )
+
     if not base_url or not api_key or "PLACEHOLDER" in api_key or "TODO" in base_url:
         return  # 网关未配置：保持 oh 自身默认，不写入
 

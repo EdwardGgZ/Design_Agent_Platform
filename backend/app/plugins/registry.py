@@ -95,8 +95,8 @@ def _register_builtins() -> None:
             display_name="UI 原型设计",
             description="基于设计品味的 UI 原型生成，支持 HTML/CSS/React 前端代码产出",
             default_permission_policy="full_auto",
-            # 模型由前端选择（extra_oh_args 注入）或环境变量
-            # OPENHARNESS_MODEL 兜底，避免与用户选择重复冲突。
+            # 模型由前端选择（extra_oh_args 注入 --model）；平台不注入
+            # OPENHARNESS_MODEL env（会压住容器内 /model 切换）。
             extra_args=[
                 "--append-system-prompt",
                 DESIGN_TASTE_SYSTEM_PROMPT,

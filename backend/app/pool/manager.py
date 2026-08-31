@@ -313,6 +313,8 @@ class WarmPool:
         # --model/--api-key）优先级更高，平台链路不受影响。
         # 多网关模式（MODELS）下以注册表首个条目为容器级后备网关；
         # 各模型的精确路由仍由 supervisor 按 --model 逐模型注入。
+        # 注意：绝不注入 OPENHARNESS_MODEL——oh 的 _apply_env_overrides 会让该
+        # env 无条件覆盖顶层 model，容器内 `/model` 切换会被压回 env 值。
         default_entry = settings.default_model_entry
         if default_entry is not None:
             if default_entry.api_key and "PLACEHOLDER" not in default_entry.api_key:
@@ -321,8 +323,6 @@ class WarmPool:
                 env_list.append(f"OPENHARNESS_BASE_URL={default_entry.base_url}")
             if default_entry.api_format:
                 env_list.append(f"OPENHARNESS_API_FORMAT={default_entry.api_format}")
-            if default_entry.name:
-                env_list.append(f"OPENHARNESS_MODEL={default_entry.name}")
         # 完整模型列表：pool_agent 启动时写入 settings.json 的 allowed_models，
         # 使容器内裸 `oh` 可多模型切换（见 app/pool/agent.py::_ensure_settings_json）
         all_models = ",".join(e.name for e in settings.effective_models)
@@ -335,6 +335,16 @@ class WarmPool:
         for key, value in os.environ.items():
             if key.startswith(("QWENTTS_", "QWENASR_")):
                 env_list.append(f"{key}={value}")
+        # openharness 行为调优透传：pool_agent 启动时写入 settings.json（见
+        # app/pool/agent.py::_ensure_settings_json）。窗口/阈值是 profile（网关）
+        # 级单一值，不做 per-model；留空则用 pool_agent 内置默认。
+        for key in (
+            "OPENHARNESS_TIMEOUT",
+            "OPENHARNESS_CONTEXT_WINDOW_TOKENS",
+            "OPENHARNESS_AUTO_COMPACT_THRESHOLD_TOKENS",
+        ):
+            if os.environ.get(key):
+                env_list.append(f"{key}={os.environ[key]}")
 
         container_config: dict[str, Any] = {
             "Cmd": ["-m", "app.pool.agent"],

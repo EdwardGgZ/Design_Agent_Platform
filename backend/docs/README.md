@@ -195,6 +195,7 @@ pytest -v        # 需要 dev 依赖（pytest-asyncio / aiosqlite / fakeredis）
 | | `TENANT_MAX_CONCURRENT` / `TENANT_MAX_DAILY` | `1` / `200` | 每登录名并发 / 每日会话配额 |
 | | `APPROVAL_TIMEOUT_SECONDS` / `MAX_TURNS_PER_SESSION` | `300` / `200` | 审批超时（默认拒绝）/ 单会话最大轮次 |
 | 模型 | `MODELS` | 空（JSON 数组） | 模型注册表（唯一配置源）：每个模型独立 `base_url`/`api_key`/`api_format`，不同模型可共用同一 URL 也可各自独立（如 DeepSeek 与 GLM 官方 API）；省略 `base_url`/`api_key` 的条目自动继承第一个带 `base_url` 的条目（同网关多模型只需写 `name`）；`name` 即前端下拉/`--model` 取值 |
+| 模型 | `OPENHARNESS_TIMEOUT` / `OPENHARNESS_CONTEXT_WINDOW_TOKENS` / `OPENHARNESS_AUTO_COMPACT_THRESHOLD_TOKENS` | `600` / `128000` / `110000` | openharness 行为调优（经 pool_agent 写入容器 settings.json）：API 超时 / 上下文窗口 / auto-compact 阈值。**统一配置**（非 per-model）——openharness 窗口与阈值为 profile（网关）级单一值，容器内 settings.json 只有一份，无法按模型区分 |
 | oh CLI | `OPENHARNESS_BIN` / `SKILLS_ROOT` / `GLOBAL_SETTINGS_PATH` | — | oh 路径 / 技能根 `/skills` / 全局 settings.json |
 | 池调度 | `POOL_QUEUE_SIZE` / `POOL_QUEUE_TIMEOUT` | `32` / `15` | 准入 FIFO 队列；`0` 关闭排队快速失败 `503` |
 | CORS | `CORS_ORIGINS` | 空 | 逗号分隔；空 = 不允许跨域 |
