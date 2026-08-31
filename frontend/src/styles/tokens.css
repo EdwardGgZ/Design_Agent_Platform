@@ -1,0 +1,51 @@
+/* 设计令牌层：唯一色值源与全局尺度（间距 / 圆角 / 阴影 / 层级 / 动效）。
+   由 src/index.css 最先导入，不含任何组件样式。 */
+:root {
+  /* ====== 颜色 token：派生自 --app-*（定义于 src/index.css :root） ====== */
+  --bg-page: var(--app-bg);
+  --bg-module: var(--app-surface);
+  --bg-input: var(--app-surface-alt);
+  --bg-hover: color-mix(in srgb, var(--app-surface) 92%, var(--app-text) 8%);
+  --border-light: var(--app-border);
+  --border-focus: var(--app-accent);
+  --accent: var(--app-accent);
+  --accent-light: color-mix(in srgb, var(--app-accent) 12%, var(--app-surface));
+  --accent-hover: color-mix(in srgb, var(--app-accent) 88%, #000 12%);
+  --text-primary: var(--app-text);
+  --text-secondary: var(--app-text-muted);
+  --text-tertiary: color-mix(in srgb, var(--app-text-muted) 70%, var(--app-bg) 30%);
+  --text-on-accent: var(--app-accent-fg);
+  /* ====== 静态令牌（与主题无关） ====== */
+  --shadow-card: 0 2px 8px rgba(0,0,0,0.06), 0 0 1px rgba(0,0,0,0.04);
+  --shadow-elevated: 0 4px 16px rgba(0,0,0,0.08), 0 1px 4px rgba(0,0,0,0.04);
+  --shadow-header: 0 1px 4px rgba(0,0,0,0.04);
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-card: 16px;
+  --font-stack: "PingFang SC", "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif;
+  --transition-base: 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  --transition-panel: 0.35s cubic-bezier(0.16, 1, 0.3, 1);
+  /* 间距与行高令牌（change: design-frontend-modal-layout）：供原生 CSS 类与内联场景全局调参 */
+  --space-xs: 4px;
+  --space-sm: 8px;
+  --space-md: 12px;
+  --space-lg: 16px;
+  --space-xl: 24px;
+  --space-2xl: 32px;
+  --leading-body: 1.6;
+  --leading-tight: 1.45;
+  /* ====== 恒深语义令牌（设计意图，不随主题变；D6） ====== */
+  --player-bg: #0d0d12;
+  --player-gradient: linear-gradient(135deg, #1a1a2e 0%, #16213e 50%, #0f3460 100%);
+  --player-wrapper-bg: #000;
+  --code-bg: #1e1e2e;
+  --code-bar-bg: #2d2d3f;
+  /* ====== 布局令牌（change: design-frontend-theme-unify-and-layout-tokens D4） ====== */
+  --header-height: 56px;
+  --z-header: 100;
+  --z-dropdown: 50;
+  --z-modal: 200;
+  --z-toast: 300;
+  --container-page: 1200px;
+}

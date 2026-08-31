@@ -1,6 +1,19 @@
+/* 全局样式入口。
+ *
+ * 导入顺序即层叠顺序，**禁止调整**：
+ *   tailwindcss → tokens → base → components → layout
+ * - tokens：设计令牌（唯一色值源与全局尺度），最先导入
+ * - base：reset、根元素与正文排版、动画关键帧、markdown 排版
+ * - components：具体控件（按钮 / 卡片 / 消息 / 会话项 / 预览与播放器 …）
+ * - layout：顶栏、页面骨架、三栏布局与全部响应式断点
+ *   —— 最后导入，其中的 @media 与高特异性布局规则须能覆盖组件层
+ *   （拆分自原 src/styles/demo.css，详见 docs/frontend-enterprise-ui-plan.md）
+ */
 @import 'tailwindcss';
-/* demo 设计系统（唯一色值源，design D5）：:root 令牌 + 全量组件类 + 响应式断点 */
-@import './styles/demo.css';
+@import './styles/tokens.css';
+@import './styles/base.css';
+@import './styles/components.css';
+@import './styles/layout.css';
 
 /*
  * 设计系统唯一色值源（demo 亮色令牌）：--app-* 静态令牌定义于此，
@@ -36,109 +49,7 @@
   --color-assistant-bubble: var(--app-assistant-bubble);
 }
 
-html,
-body,
-#root {
-  height: 100%;
-}
-
 body {
   @apply bg-base text-fg antialiased;
   font-family: var(--font-stack, ui-sans-serif, system-ui, sans-serif);
-}
-
-/* 流式回复的打字光标动画 */
-@keyframes blink-cursor {
-  0%,
-  49% {
-    opacity: 1;
-  }
-  50%,
-  100% {
-    opacity: 0;
-  }
-}
-
-.typing-cursor::after {
-  content: '▋';
-  margin-left: 2px;
-  color: var(--app-accent);
-  animation: blink-cursor 1s step-end infinite;
-}
-
-/* 通用旋转动画（加载态图标） */
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-.spin {
-  animation: spin 0.8s linear infinite;
-}
-
-/* markdown 正文基础排版（react-markdown 输出） */
-.markdown-body pre {
-  @apply bg-raised border-line overflow-x-auto rounded-md border p-3 text-sm;
-}
-
-.markdown-body code {
-  @apply bg-raised rounded px-1 py-0.5 text-[0.85em];
-}
-
-.markdown-body pre code {
-  @apply bg-transparent p-0;
-}
-
-.markdown-body p,
-.markdown-body ul,
-.markdown-body ol,
-.markdown-body pre,
-.markdown-body blockquote {
-  @apply my-2;
-}
-
-.markdown-body ul {
-  @apply list-disc pl-5;
-}
-
-.markdown-body ol {
-  @apply list-decimal pl-5;
-}
-
-.markdown-body a {
-  @apply text-accent underline;
-}
-
-.markdown-body blockquote {
-  @apply border-line text-muted border-l-2 pl-3;
-}
-
-/* 演示成熟度角标（spec: design-agent-platform §演示成熟度标识） */
-.module-card-icon {
-  position: relative;
-}
-
-.demo-badge {
-  position: absolute;
-  top: 10px;
-  right: 10px;
-  padding: 2px 8px;
-  font-size: 11px;
-  line-height: 1.5;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.22);
-  color: #fff;
-  border: 1px solid rgba(255, 255, 255, 0.45);
-  backdrop-filter: blur(2px);
-}
-
-.demo-badge-inline {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 7px;
-  font-size: 11px;
-  border-radius: 999px;
-  background: var(--accent-light, #e8f0fe);
-  color: var(--accent, #1a56db);
-  border: 1px solid var(--border-light, #e2e6ec);
 }

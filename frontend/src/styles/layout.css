@@ -1,0 +1,450 @@
+/* 布局层：顶栏、主页骨架、工作台三栏、个人空间骨架与全部响应式断点。
+   最后导入 —— 其中的 @media 与高特异性布局规则须能覆盖组件层。 *//* ========== 顶栏 ========== */
+.app-header {
+  background: var(--bg-module);
+  border-bottom: 1px solid var(--border-light);
+  box-shadow: var(--shadow-header);
+  padding: 0 24px;
+  height: var(--header-height);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  position: sticky;
+  top: 0;
+  z-index: var(--z-header);
+}
+/* ========== 主页模块卡片 ========== */
+.page-home {
+  padding: 0 10%;
+  margin: 0 auto;
+  max-width: none;
+  min-height: calc(100vh - var(--header-height));
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+.home-title {
+  font-size: 30px;
+  font-weight: 700;
+  color: var(--text-primary);
+  margin-bottom: 10px;
+  text-align: center;
+  letter-spacing: -0.5px;
+}
+.home-subtitle {
+  font-size: 15px;
+  color: var(--text-secondary);
+  margin-bottom: 44px;
+  text-align: center;
+}
+.module-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  grid-template-rows: repeat(2, 1fr);
+  gap: 24px;
+  flex: 1;
+  max-height: 68vh;
+}
+/* ========== 原型页面设计详情页 ========== */
+.page-detail {
+  display: none;
+  height: calc(100vh - var(--header-height));
+}
+.page-detail.visible { display: flex; }
+/* 空工作区引导：进入模块默认态（不自动建/选会话） */
+.empty-workspace {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  padding: 32px 16px;
+  min-height: 0;
+}
+.empty-hero { text-align: center; }
+.empty-title {
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  margin: 0 0 6px;
+}
+.empty-subtitle {
+  font-size: 13px;
+  margin: 0;
+}
+/* 原型页面设计 & 文本生成视频：历史面板加宽 */
+.page-detail .panel-history {
+  width: 295px;
+  min-width: 295px;
+}
+/* 原型页面设计 & 文本生成视频：对话区内容占比 80%，左右各留 10% 间隙，比例恒定 */
+.page-detail .panel-chat {
+  background: var(--bg-page);
+  border-left: 1px solid var(--border-light);
+  border-right: 1px solid var(--border-light);
+  box-shadow: 0 0 20px rgba(0,0,0,0.04), 0 2px 8px rgba(0,0,0,0.04);
+}
+.page-detail .chat-header, .page-detail .chat-messages, .page-detail .chat-input-area {
+  margin-left: 10%;
+  margin-right: 10%;
+}
+.page-detail .chat-messages { background: var(--bg-module); }
+/* 预览展开时：三栏无留白，margin 归零 */
+.page-detail.preview-open .chat-header, .page-detail.preview-open .chat-messages, .page-detail.preview-open .chat-input-area {
+  margin-left: 0;
+  margin-right: 0;
+}
+.chat-header {
+  background: var(--bg-module);
+  border-bottom: 1px solid var(--border-light);
+  padding: var(--space-md) var(--space-lg);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.chat-messages {
+  flex: 1;
+  overflow-y: auto;
+  padding: var(--space-xl) var(--space-lg);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-lg);
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-light) transparent;
+}
+.chat-messages::-webkit-scrollbar { width: 4px; }
+.chat-messages::-webkit-scrollbar-thumb {
+  background: var(--border-light);
+  border-radius: 2px;
+}
+.chat-input-area {
+  background: var(--bg-module);
+  border-top: 1px solid var(--border-light);
+  padding: var(--space-lg);
+}
+/* ========== 响应式 ========== */
+@media (max-width: 1100px) {
+  .page-home { padding: 0 6%; }
+  .module-grid {
+    gap: 18px;
+    max-height: 64vh;
+  }
+  .module-card-icon { padding: 32px 24px 20px; }
+  .module-card-icon svg {
+    width: 32px;
+    height: 32px;
+    margin-bottom: 10px;
+  }
+  .module-card-icon-title { font-size: 17px; }
+  .module-card-body { padding: 18px 24px; }
+  .module-card-desc {
+    font-size: 13px;
+    margin-bottom: 14px;
+  }
+  .module-card-enter {
+    font-size: 13px;
+    padding: 8px 16px;
+  }
+  .home-title { font-size: 26px; }
+  .panel-preview.expanded {
+    width: 40%;
+    min-width: 280px;
+  }
+  .drawio-preview-header { padding: 10px 12px; }
+  .video-preview-header { padding: 10px 12px; }
+}
+@media (max-width: 900px) {
+  .page-home {
+    padding: 24px 5%;
+    justify-content: flex-start;
+  }
+  .module-grid {
+    gap: 14px;
+    max-height: none;
+    flex: none;
+  }
+  .module-card-icon { padding: 24px 20px 16px; }
+  .module-card-icon svg {
+    width: 28px;
+    height: 28px;
+    margin-bottom: 8px;
+  }
+  .module-card-icon-title { font-size: 16px; }
+  .module-card-icon-desc { font-size: 12px; }
+  .module-card-body { padding: 16px 20px; }
+  .module-card-desc {
+    font-size: 12px;
+    margin-bottom: 12px;
+  }
+  .module-card-enter {
+    font-size: 12px;
+    padding: 7px 14px;
+    border-radius: 8px;
+  }
+  .home-title { font-size: 22px; }
+  .home-subtitle {
+    font-size: 13px;
+    margin-bottom: 28px;
+  }
+  .panel-history {
+    width: 200px;
+    min-width: 200px;
+  }
+  .page-detail .panel-history {
+    width: 235px;
+    min-width: 235px;
+  }
+  .drawio-preview-header { padding: 10px 12px; }
+  .drawio-preview-body { padding: 10px; }
+  .video-preview-header { padding: 10px 12px; }
+  .video-preview-body { padding: 10px; }
+}
+@media (max-width: 640px) {
+  .module-grid {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto;
+    gap: 14px;
+  }
+  .page-home { padding: 20px 16px; }
+  .home-title { font-size: 20px; }
+  .home-subtitle {
+    font-size: 13px;
+    margin-bottom: 24px;
+  }
+  .module-card-icon { padding: 24px 20px 16px; }
+  .module-card-icon svg {
+    width: 28px;
+    height: 28px;
+  }
+  .module-card-body { padding: 16px 20px; }
+  .panel-history { display: none; }
+  .panel-preview.expanded {
+    width: 100%;
+    min-width: 0;
+    position: absolute;
+    right: 0;
+    top: 0;
+    bottom: 0;
+    z-index: 10;
+  }
+  .page-detail .chat-header, .page-detail .chat-messages, .page-detail .chat-input-area {
+    margin-left: 16px;
+    margin-right: 16px;
+  }
+  .drawio-preview-header { padding: 8px 10px; }
+  .drawio-preview-body { padding: 8px; }
+  .drawio-canvas-content { padding: 12px; }
+  .btn-drawio-action .action-text { display: none; }
+  .btn-drawio-action { padding: 0 6px; }
+  .video-preview-header { padding: 8px 10px; }
+  .video-preview-body { padding: 8px; }
+  .btn-video-action .action-text { display: none; }
+  .btn-video-action { padding: 0 6px; }
+  .video-volume-slider { width: 40px; }
+}
+/* ========== 个人空间页面 ========== */
+.page-space {
+  display: none;
+  padding: 40px 32px;
+  max-width: var(--container-page);
+  margin: 0 auto;
+  min-height: calc(100vh - var(--header-height));
+}
+.page-space.visible { display: block; }
+.space-header { margin-bottom: 28px; }
+.space-title {
+  font-size: 24px;
+  font-weight: 700;
+  color: var(--text-primary);
+  margin-bottom: 6px;
+}
+.space-subtitle {
+  font-size: 14px;
+  color: var(--text-secondary);
+}
+.space-tabs {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 32px;
+  border-bottom: 1px solid var(--border-light);
+}
+.space-tab {
+  height: 42px;
+  padding: 0 20px;
+  border: none;
+  border-bottom: 3px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 14px;
+  font-weight: 500;
+  font-family: var(--font-stack);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  transition: all var(--transition-base);
+  margin-bottom: -1px;
+}
+.space-tab:hover { color: var(--text-primary); }
+.space-tab.active {
+  color: var(--text-primary);
+  border-bottom-color: var(--accent);
+}
+.space-tab svg {
+  width: 16px;
+  height: 16px;
+}
+.space-tab .tab-count {
+  font-size: 12px;
+  color: var(--text-tertiary);
+  background: var(--bg-input);
+  border-radius: 10px;
+  padding: 1px 8px;
+  font-weight: 400;
+}
+.space-tab.active .tab-count {
+  background: var(--accent-light);
+  color: var(--accent);
+}
+.space-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 20px;
+  min-height: 300px;
+}
+.space-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 32px;
+  padding-bottom: 20px;
+}
+@media (max-width: 900px) {
+  .page-space { padding: 24px 16px; }
+  .space-grid {
+    grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+    gap: 16px;
+  }
+  .space-tab {
+    padding: 0 14px;
+    font-size: 13px;
+  }
+}
+@media (max-width: 640px) {
+  .page-space { padding: 20px 12px; }
+  .space-grid {
+    grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+    gap: 12px;
+  }
+  .space-tabs {
+    overflow-x: auto;
+    gap: 2px;
+  }
+  .space-tab { padding: 0 12px; }
+  .space-card-download .dl-text { display: none; }
+  .space-card-download { padding: 0 8px; }
+}
+/* ========== 初始「开始会话」页（通用工作台 StartView） ========== */
+.start-view {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 22px;
+  padding: 32px 16px;
+  min-height: 0;
+}
+.page-detail:not(.preview-open) .thinking-row {
+  margin-left: calc(10% + var(--space-lg));
+  margin-right: calc(10% + var(--space-lg));
+}
+/* ── 对话头 ─────────────────────────────────────────────────────────── */
+.chat-header {
+  border-bottom: 1px solid var(--app-border);
+  background: var(--app-surface);
+}
+/* ════════════════════════════════════════════════════════════════════════
+   对话页重设计（2026-08）：居中阅读列 + 悬浮输入卡 + 消息新排版
+   ════════════════════════════════════════════════════════════════════════ *//* ── 骨架：对话主列 ─────────────────────────────────────────────────── */
+.chat-main {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+  background: var(--app-bg);
+}
+.chat-body {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+}
+.chat-hint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  justify-content: center;
+  padding: 10px 16px;
+  font-size: 12px;
+  color: var(--app-text-muted);
+}
+.chat-hint.error { color: var(--app-error); }
+/* 消息滚动区：内容居中限宽（阅读列） */
+.chat-messages { padding: 18px 20px 8px; }
+.chat-messages > div > div {
+  max-width: 800px;
+  margin-inline: auto;
+}
+.chat-col {
+  max-width: 800px;
+  margin-inline: auto;
+  padding: 6px 0;
+}
+/* ── 底部输入卡（悬浮） ─────────────────────────────────────────────── */
+.chat-input-dock {
+  padding: 8px 20px 14px;
+  background: linear-gradient(to top, var(--app-bg) 70%, transparent);
+}
+.chat-input-dock .chat-input-box {
+  max-width: 800px;
+  margin-inline: auto;
+  border: 1px solid var(--app-border);
+  border-radius: 16px;
+  background: var(--app-surface);
+  box-shadow: 0 4px 20px color-mix(in srgb, var(--app-text) 7%, transparent);
+  overflow: hidden;
+}
+.chat-input-dock .chat-input-text {
+  background: transparent;
+  border: none;
+}
+.chat-input-dock .chat-input-bottom { border-top: 1px solid var(--app-border); }
+/* ── 对话栏布局统一（2026-08）：废除旧「白板内缩 10%」，全栏灰底 +
+   头部/消息/输入对齐同一居中阅读列，消除宽屏下的死白与错位 ─────── */
+.page-detail .chat-messages {
+  background: transparent;
+  margin-left: 0;
+  margin-right: 0;
+}
+.page-detail .chat-header {
+  margin-left: 0;
+  margin-right: 0;
+  padding-inline: max(20px, calc((100% - 860px) / 2));
+}
+.page-detail.preview-open .chat-header, .page-detail.preview-open .chat-messages {
+  margin-left: 0;
+  margin-right: 0;
+}
+.chat-messages { padding: 18px max(20px, calc((100% - 860px) / 2)) 8px; }
+.chat-messages > div > div {
+  max-width: 860px;
+  margin-inline: auto;
+}
+.chat-col {
+  max-width: 860px;
+  margin-inline: auto;
+}
+.chat-input-dock { padding: 8px max(20px, calc((100% - 860px) / 2)) 14px; }
