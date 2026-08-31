@@ -74,7 +74,9 @@ export function useConversation(sessionId: string | null): UseConversationResult
 
       // REST 兜底：WS 未就绪时阻塞式提交（design：REST 是兜底通道）
       const conv = useConversationStore.getState();
-      conv.addUserMessage(sessionId, text);
+      if (!text.trim().startsWith('/model ')) {
+        conv.addUserMessage(sessionId, text);
+      }
       conv.pushInputHistory(sessionId, text);
       void submitTurnRest(sessionId, text, permissionMode, files)
         .then((turn) => {

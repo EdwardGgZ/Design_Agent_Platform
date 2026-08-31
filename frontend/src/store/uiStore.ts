@@ -57,6 +57,8 @@ interface UiState {
   modelOptionsLoaded: boolean;
   /** 是否正在加载后端模型列表。 */
   modelOptionsLoading: boolean;
+  /** 运行时模型切换进行中（/model 已提交、进程重建未完成）：禁用切换入口防并发提交。 */
+  modelSwitching: boolean;
   /** 当前显示的瞬时 toast 列表。 */
   toasts: Toast[];
   showBanner: (level: BannerLevel, text: string, closable?: boolean) => void;
@@ -67,6 +69,7 @@ interface UiState {
   setSettingsOpen: (open: boolean) => void;
   setSidebarOpen: (open: boolean) => void;
   setSelectedModel: (model: string | null) => void;
+  setModelSwitching: (switching: boolean) => void;
   setExecutionPolicy: (policy: ExecutionPolicy) => void;
   /** 从后端拉取模型列表（后端读 MODELS 注册表）；失败保留硬编码兜底。 */
   loadModelOptions: () => Promise<void>;
@@ -111,6 +114,7 @@ export const useUiStore = create<UiState>((set, get) => ({
   modelOptions: OH_MODEL_OPTIONS,
   modelOptionsLoaded: false,
   modelOptionsLoading: false,
+  modelSwitching: false,
   showBanner: (level, text, closable = true) => set({ banner: { level, text, closable } }),
   dismissBanner: () => set({ banner: null }),
   showToast: (input) => {
@@ -154,6 +158,7 @@ export const useUiStore = create<UiState>((set, get) => ({
     }
     set({ selectedModel: model });
   },
+  setModelSwitching: (switching) => set({ modelSwitching: switching }),
   setExecutionPolicy: (policy) => {
     try {
       localStorage.setItem(STORAGE_KEYS.executionPolicy, policy);

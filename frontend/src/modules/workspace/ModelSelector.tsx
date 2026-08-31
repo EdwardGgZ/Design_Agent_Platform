@@ -24,6 +24,8 @@ export interface ModelSelectorProps {
 export function ModelSelector({ disabled, onRuntimeSwitch }: ModelSelectorProps) {
   const selectedModel = useUiStore((s) => s.selectedModel);
   const setSelectedModel = useUiStore((s) => s.setSelectedModel);
+  const modelSwitching = useUiStore((s) => s.modelSwitching);
+  const setModelSwitching = useUiStore((s) => s.setModelSwitching);
   const modelOptions = useUiStore((s) => s.modelOptions);
   const modelOptionsLoading = useUiStore((s) => s.modelOptionsLoading);
   const loadModelOptions = useUiStore((s) => s.loadModelOptions);
@@ -34,6 +36,13 @@ export function ModelSelector({ disabled, onRuntimeSwitch }: ModelSelectorProps)
   useEffect(() => {
     void loadModelOptions();
   }, [loadModelOptions]);
+
+  // 切换超时兜底：后端重建超时/网络异常时解除禁用，避免入口永久锁死
+  useEffect(() => {
+    if (!modelSwitching) return;
+    const timer = window.setTimeout(() => setModelSwitching(false), 90_000);
+    return () => window.clearTimeout(timer);
+  }, [modelSwitching, setModelSwitching]);
 
   // 点击外部关闭下拉
   useEffect(() => {
@@ -57,6 +66,8 @@ export function ModelSelector({ disabled, onRuntimeSwitch }: ModelSelectorProps)
     // 切回「默认模型」仅影响后续新建会话（运行中会话无对应命令语义）
     if (value && onRuntimeSwitch && !onRuntimeSwitch(value)) return;
     setSelectedModel(value);
+    // 重建期间禁用入口，防止连续切换并发提交（后端已按 busy 互斥）
+    if (value && onRuntimeSwitch) setModelSwitching(true);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -68,14 +79,20 @@ export function ModelSelector({ disabled, onRuntimeSwitch }: ModelSelectorProps)
       <button
         type="button"
         className={`select-trigger${open ? ' active' : ''}`}
-        disabled={disabled}
+        disabled={disabled || modelSwitching}
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-label="模型切换"
-        title={disabled ? '轮次执行中，暂不可切换模型' : 'OpenHarness 主 agent 模型'}
+        title={
+          modelSwitching
+            ? '模型切换中，请稍候…'
+            : disabled
+              ? '轮次执行中，暂不可切换模型'
+              : 'OpenHarness 主 agent 模型'
+        }
         onClick={() => setOpen((v) => !v)}
         onKeyDown={handleKeyDown}
-        style={disabled ? { opacity: 0.5, cursor: 'not-allowed' } : undefined}
+        style={disabled || modelSwitching ? { opacity: 0.5, cursor: 'not-allowed' } : undefined}
       >
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="select-trigger-icon">
           <path d="M12 2a4 4 0 0 1 4 4v1h1a3 3 0 0 1 3 3v7a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3v-7a3 3 0 0 1 3-3h1V6a4 4 0 0 1 4-4z" />

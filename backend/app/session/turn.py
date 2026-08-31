@@ -97,10 +97,35 @@ class TurnHandler:
             self, live: LiveSession, text: str, *, db: AsyncSession
         ) -> AsyncGenerator[dict[str, Any], None]:
             """处理 ``/model <name>`` 模型切换命令（前端通道②）。
-    
+
             不启动 agent 轮次：校验模型注册表 → 重组 extra_args（--model +
             网关参数按新模型重算）→ 持久化 DB → 热重建 oh 进程（--resume
             恢复会话）→ 回执帧。重建失败时模型配置已保存，下次会话激活生效。
+
+            互斥：切换涉及 teardown + rehydrate 重建进程，必须串行 ——
+            两个 /model 并发执行时，后到者的 teardown 会杀掉前者的新进程
+            （_await_ready 报 "startup interrupted by session teardown"）。
+            切换期间置 busy，前端据此禁用切换入口（turnActive 置位）。
+            """
+            if live.busy:
+                yield {"type": "busy"}
+                return
+            live._busy = True
+            try:
+                async for frame in self._model_switch_body(live, text, db=db):
+                    yield frame
+            finally:
+                live._busy = False
+
+        async def _model_switch_body(
+            self, live: LiveSession, text: str, *, db: AsyncSession
+        ) -> AsyncGenerator[dict[str, Any], None]:
+            """/model 切换主体（互斥保护下执行，见 _handle_model_switch）。
+
+            新旧模型网关（base_url/api_key/api_format）完全一致时走"热切"
+            路径：发容器内 /model 命令改进程 last_model（engine.set_model
+            即时生效），不重建进程 —— 秒切且会话上下文无损。网关任一参数
+            不同（或进程不可用）才走重建（teardown + rehydrate --resume）。
             """
             name = text[len("/model"):].strip()
             if not name or any(ch.isspace() for ch in name):
@@ -110,7 +135,8 @@ class TurnHandler:
                 known = ", ".join(m.name for m in settings.effective_models) or "（注册表无可用模型）"
                 yield {"type": "system", "message": f"未知模型：{name}。可用模型：{known}"}
                 return
-            if name == self._current_model(live):
+            old_name = self._current_model(live)
+            if name == old_name:
                 # 无变化同样静默（用户无感）：仅回投确认帧校正前端下拉显示态。
                 yield {"type": "model_switched", "model": name}
                 return
@@ -134,8 +160,29 @@ class TurnHandler:
                     await db.commit()
             except Exception as exc:
                 log.warning("模型切换持久化失败 (sid=%s): %s", live.sid, exc)
-            # 热重建 oh 进程：沿用 idle 驱逐的停用路径，随后 rehydrate 重注水
-            # （--resume 恢复会话；live 对象复用，WS 连接与广播不受影响）。
+            # 同网关热切：新旧模型网关参数一致（base_url/api_key/api_format
+            # 全同，即同一提供商同一账户下换模型名）时，无需重建进程 ——
+            # 发容器内 /model 命令改 last_model，engine.set_model 即时生效。
+            # 进程不可用（adapter 缺失 / 未 ready）或提交失败时回退重建兜底。
+            if old_name and self._gateway_args(old_name) == self._gateway_args(name):
+                try:
+                    if live.adapter is not None and live.ready:
+                        await live.adapter.submit_line(f"/model {name}")
+                        log.info(
+                            "模型热切成功（同网关，未重建）(sid=%s): %s → %s",
+                            live.sid, old_name, name,
+                        )
+                        # 热切不重建进程：仅回投静默确认帧校正下拉显示态；
+                        # 无 session_ready（会话本就 live），前端据此秒反馈。
+                        yield {"type": "model_switched", "model": name}
+                        return
+                except Exception as exc:
+                    log.warning(
+                        "模型热切提交失败，回退重建 (sid=%s): %s", live.sid, exc,
+                    )
+            # 跨网关（或热切不可用）：热重建 oh 进程 —— 沿用 idle 驱逐的
+            # 停用路径，随后 rehydrate 重注水（--resume 恢复会话；live 对象
+            # 复用，WS 连接与广播不受影响）。
             try:
                 await self._teardown_process(live, graceful=False)
                 try:
@@ -167,6 +214,26 @@ class TurnHandler:
                 if arg == "--model" and i + 1 < len(args):
                     return args[i + 1]
             return None
+    
+        @staticmethod
+        def _gateway_args(model_name: str) -> tuple[str | None, str | None, str | None] | None:
+            """模型实际注入的网关参数签名（与 _apply_model_gateway 注入语义一致）。
+
+            返回 (base_url, api_key, api_format)；None 表示模型不在注册表或
+            网关未配置（base_url 为空/TODO）——此时不注入网关参数，由 oh 回退
+            容器默认。api_key 为占位（PLACEHOLDER）或空、api_format 为空时按
+            "不注入"处理（None）。同网关判定：两模型签名全等。
+            """
+            entry = settings.get_model(model_name) if model_name else None
+            if entry is None:
+                return None
+            if not entry.base_url or "TODO" in entry.base_url:
+                return None
+            return (
+                entry.base_url,
+                entry.api_key if (entry.api_key and "PLACEHOLDER" not in entry.api_key) else None,
+                entry.api_format or None,
+            )
     
         async def stream_turn(
             self,

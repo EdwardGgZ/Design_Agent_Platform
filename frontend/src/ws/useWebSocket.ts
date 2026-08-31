@@ -225,15 +225,19 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
         case 'system':
           // 后端命令回执（/model 用法错误、未知模型等）：消息流展示。
           // 切换成功走 model_switched（静默），不在此处插入消息。
+          // 命令类终态帧同时解除模型切换中的入口禁用（失败路径也在此列）。
+          useUiStore.getState().setModelSwitching(false);
           conv.addSystemMessage(sid, 'info', frame.message);
           break;
         case 'model_switched':
           // 模型切换确认（静默）：仅校正下拉显示态，不进消息流、不打断用户。
+          useUiStore.getState().setModelSwitching(false);
           useUiStore.getState().setSelectedModel(frame.model);
           break;
         case 'busy':
           // 提交被后端拒绝（上一轮 turn_task 尚未收尾）：回滚 submit 时的乐观
           // turnActive，否则输入区会永久停留在「轮次执行中」，只能刷新页面恢复。
+          useUiStore.getState().setModelSwitching(false);
           conv.setTurnActive(sid, false);
           conv.addSystemMessage(sid, 'warning', '当前有轮次正在执行，请等待完成');
           break;
@@ -287,6 +291,8 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
         }
         case 'turn_error': {
           streamBuffer.flush();
+          // 终态帧：解除模型切换中的入口禁用（保险路径，切换失败也走此解除）
+          useUiStore.getState().setModelSwitching(false);
           conv.addSystemMessage(sid, 'error', frame.message);
           conv.setTurnActive(sid, false);
           // 失败轮记录待重试 prompt（输入栏上方出现「编辑重试」）
@@ -444,13 +450,17 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
       if (useWsStore.getState().status[sessionId] === 'evicted') {
         pendingTextRef.current = { text, permissionMode, files };
         clientRef.current?.wake();
-        conv.addUserMessage(sessionId, text);
+        if (!text.trim().startsWith('/model ')) {
+          conv.addUserMessage(sessionId, text);
+        }
         conv.pushInputHistory(sessionId, text);
         return true;
       }
       const ok = clientRef.current?.submit(text, permissionMode, files) ?? false;
       if (ok) {
-        conv.addUserMessage(sessionId, text);
+        if (!text.trim().startsWith('/model ')) {
+          conv.addUserMessage(sessionId, text);
+        }
         conv.pushInputHistory(sessionId, text);
       }
       return ok;
