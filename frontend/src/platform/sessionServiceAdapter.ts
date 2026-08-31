@@ -119,7 +119,8 @@ export function mapServerFrame(frame: ServerFrame): TurnStreamEvent | null {
     case 'event':
     case 'session_evicted':
     case 'system':
-      return null; // 心跳/透传/命令回执帧不进入呈现层事件模型
+    case 'model_switched':
+      return null; // 心跳/透传/命令回执帧/切模确认（静默）不进入呈现层事件模型
   }
 }
 

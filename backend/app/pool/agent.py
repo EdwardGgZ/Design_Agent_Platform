@@ -946,17 +946,24 @@ def _build_control_app() -> FastAPI:
         if body.get("session_id") != _pod_state["session_id"]:
             return JSONResponse({"detail": "会话不匹配"}, status_code=400)
 
-        workspace_dir = WORKSPACE_ROOT / _workspace_module(
-            _pod_state.get("session_type")
-        ) / _pod_state["session_id"]
+        module = _workspace_module(_pod_state.get("session_type"))
+        workspace_dir = WORKSPACE_ROOT / module / _pod_state["session_id"]
         from app.core.artifacts import artifact_exts, locate_output_file, probe_output
 
+        # oh 的实际工作目录是 project session dir（cwd + sha1 后缀，见
+        # _session_state_dir）：产物落在该目录，只扫 workspace_dir 会恒 404。
+        extra_roots: tuple[Path, ...] = ()
+        try:
+            extra_roots = (_session_state_dir(_pod_state["session_id"], module),)
+        except Exception:
+            extra_roots = ()
         try:
             path = await asyncio.to_thread(
                 locate_output_file,
                 body.get("stdout", ""),
                 workspace_dir,
                 artifact_exts(_pod_state.get("session_type")),
+                extra_roots,
             )
         except Exception:
             return JSONResponse({"detail": "未找到输出"}, status_code=404)

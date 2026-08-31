@@ -926,8 +926,15 @@ class SessionSupervisor(TurnHandler):
                 try:
                     from app.core.artifacts import artifact_exts
 
+                    # 产物落在 oh 的 project session dir（cwd + sha1 后缀），
+                    # 与 pool 容器侧定位保持一致（只扫 cwd 会漏掉产物）。
+                    try:
+                        extra_roots = (live.cwd.parent / derive_session_id(live.cwd),)
+                    except Exception:
+                        extra_roots = ()
                     src = locate_output_file(
-                        stdout_blob, live.cwd, artifact_exts(live.session_type.value)
+                        stdout_blob, live.cwd, artifact_exts(live.session_type.value),
+                        extra_roots,
                     )
                 except Exception:
                     return False

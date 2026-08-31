@@ -59,15 +59,24 @@ _PATTERN_BUILDERS = (
 )
 
 
-def locate_output_file(stdout: str, workspace: Path, exts: tuple[str, ...] = ("mp4",)) -> Path:
+def locate_output_file(
+    stdout: str,
+    workspace: Path,
+    exts: tuple[str, ...] = ("mp4",),
+    extra_roots: tuple[Path, ...] = (),
+) -> Path:
     """从 turn stdout 文本中查找输出文件路径（支持多种扩展名）。
+
+    extra_roots 为额外搜索根（如 oh 的 project session dir）：产物实际落在
+    oh 的工作目录（cwd + sha1 后缀，见 runtime/factory.derive_session_id），
+    而非传给 oh 的 --cwd；只扫 workspace 会定位失败（无产物预览）。
 
     优先级：
       1. 输出标记正则匹配（**输出文件** / **Output** / Output file）
-      2. 工作空间下最近修改的匹配扩展名文件
+      2. workspace（含 extra_roots）下最近修改的匹配扩展名文件
     无匹配时抛出 OutputNotFoundError。
     """
-    ws_resolved = workspace.resolve()
+    roots = [workspace.resolve(), *(r.resolve() for r in extra_roots)]
     patterns = [
         builder(ext) for ext in exts for builder in _PATTERN_BUILDERS
     ]
@@ -79,15 +88,16 @@ def locate_output_file(stdout: str, workspace: Path, exts: tuple[str, ...] = ("m
                 candidate = workspace / candidate
             try:
                 resolved = candidate.resolve()
-                resolved.relative_to(ws_resolved)
-            except ValueError:
+                if not any(resolved.is_relative_to(r) for r in roots):
+                    continue
+            except OSError:
                 continue
             if candidate.exists():
                 return candidate
-    # 兜底：按扩展名取最新文件
+    # 兜底：按扩展名取最新文件（含 oh 实际工作目录）
     globs = [f"*.{ext}" for ext in exts]
     matches = sorted(
-        (p for g in globs for p in ws_resolved.rglob(g)),
+        (p for root in roots for g in globs for p in root.rglob(g)),
         key=lambda p: p.stat().st_mtime, reverse=True,
     )
     if matches:

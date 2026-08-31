@@ -223,8 +223,13 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
           break;
         }
         case 'system':
-          // 后端命令回执（/model 模型切换等）：消息流展示。
+          // 后端命令回执（/model 用法错误、未知模型等）：消息流展示。
+          // 切换成功走 model_switched（静默），不在此处插入消息。
           conv.addSystemMessage(sid, 'info', frame.message);
+          break;
+        case 'model_switched':
+          // 模型切换确认（静默）：仅校正下拉显示态，不进消息流、不打断用户。
+          useUiStore.getState().setSelectedModel(frame.model);
           break;
         case 'busy':
           // 提交被后端拒绝（上一轮 turn_task 尚未收尾）：回滚 submit 时的乐观

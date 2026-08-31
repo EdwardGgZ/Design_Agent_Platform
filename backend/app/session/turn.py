@@ -111,7 +111,8 @@ class TurnHandler:
                 yield {"type": "system", "message": f"未知模型：{name}。可用模型：{known}"}
                 return
             if name == self._current_model(live):
-                yield {"type": "system", "message": f"当前已是模型 {name}"}
+                # 无变化同样静默（用户无感）：仅回投确认帧校正前端下拉显示态。
+                yield {"type": "model_switched", "model": name}
                 return
             # 重组 extra_args：剥掉 --model 与旧网关参数，替换后按新模型重算网关。
             args = list(live.extra_args or [])
@@ -146,7 +147,10 @@ class TurnHandler:
                 await self._release_warm_pool_if_needed(live)
                 await self.rehydrate(live, db=db)
                 await self._persist_status(live.sid, SessionStatus.LIVE)
-                yield {"type": "system", "message": f"模型已切换为 {name}，会话已就绪"}
+                # 切换成功对用户无感：不投 system 回执（原实现往消息流插入
+                # "模型已切换…"，而下拉已由前端乐观更新）。仅回投静默确认帧
+                # model_switched，供前端校正显示态；失败路径仍用 system 提示。
+                yield {"type": "model_switched", "model": name}
                 yield {"type": "session_ready"}
             except Exception as exc:
                 log.exception("模型切换重建失败 (sid=%s)", live.sid)

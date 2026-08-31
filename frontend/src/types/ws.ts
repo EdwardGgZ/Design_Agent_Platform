@@ -138,10 +138,19 @@ export interface GenericEventFrame {
   turn_index?: number;
 }
 
-/** 后端命令回执帧（/model 模型切换等）：消息流展示。 */
+/** 后端命令回执帧（/model 用法错误、未知模型等）：消息流展示。 */
 export interface SystemFrame {
   type: 'system';
   message: string;
+}
+
+/**
+ * 模型切换成功确认帧（静默）：切换对用户无感，不进消息流，
+ * 前端仅据此校正下拉显示态（下拉已乐观更新，此处兜底对齐后端实际值）。
+ */
+export interface ModelSwitchedFrame {
+  type: 'model_switched';
+  model: string;
 }
 
 export type ServerFrame =
@@ -158,7 +167,8 @@ export type ServerFrame =
   | TurnErrorFrame
   | SessionEvictedFrame
   | GenericEventFrame
-  | SystemFrame;
+  | SystemFrame
+  | ModelSwitchedFrame;
 
 /** WS 连接状态机。 */
 export type WsStatus =
