@@ -1,13 +1,12 @@
-"""后端运行时抽象 + 工厂函数（WS-C, spec D3）。
+"""后端运行时抽象层：协议 + 工厂 + 公共符号。
 
-BackendRuntime 规范了 supervisor/adapter 对运行时的类型化接口。
-make_backend 工厂函数根据 SESSION_RUNTIME 配置选择实现：
-
-  - ``container``: 一次性 Docker 容器，通过 attach stream 桥接
-  - ``warm_pool``: 预暖容器池中的容器（通过 WS 桥接器连接）
-
-process 子进程运行时已移除：warm_pool 由 pool.admission 直接构造
-WarmPoolBackend（不经工厂），工厂仅服务一次性容器模式。
+- BackendRuntime：supervisor/adapter 对运行时的类型化接口
+- make_backend：按 SESSION_RUNTIME 构建运行时（一次性容器模式）；
+  warm_pool 由 pool.admission 直接构造 WarmPoolBackend，不经工厂
+- BackendProcessError / BACKEND_START_FAILED_CODE：后端启动失败与
+  stdin 写入失败的统一错误协议（routers/ws.py 错误帧依赖 exit code 正则）
+- derive_session_id：平台侧快照 id 推导（spec D8），warm_pool 容器内
+  OH_SESSION_ID / MinIO 存档 key / 快照目录命名与其同源
 
 所有运行时共享同一工作空间路径（/workspaces/{sid}/），
 COLD 会话可在不同运行时模式间恢复。
@@ -15,10 +14,29 @@ COLD 会话可在不同运行时模式间恢复。
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
 from app.config import settings
+
+
+class BackendProcessError(RuntimeError):
+    """后端运行时无法启动、已退出或 stdin 不可用时抛出。"""
+
+
+BACKEND_START_FAILED_CODE = "BACKEND_START_FAILED"
+
+
+def derive_session_id(cwd: Path) -> str:
+    """从 cwd 推导原生快照 ID（spec D8）。
+
+    格式: ``{cwd.name}-{sha1(str(resolve(cwd)))[:12]}``
+    在子进程启动前计算，确保 --resume 可用。
+    """
+    resolved = str(cwd.resolve())
+    digest = hashlib.sha1(resolved.encode("utf-8")).hexdigest()[:12]
+    return f"{cwd.name}-{digest}"
 
 
 @runtime_checkable

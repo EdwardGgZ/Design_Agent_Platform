@@ -71,7 +71,7 @@ from app.pool.admission import (  # noqa: F401
     LoginQuotaExceeded,
     PoolAdmissionError,
 )
-from app.runtime.base import BackendProcessError, derive_session_id
+from app.runtime.factory import BackendProcessError, derive_session_id
 from app.core.protocol import BackendEvent
 from app.runtime.factory import BackendRuntime
 from app.storage.s3 import storage_for_kind
@@ -157,7 +157,7 @@ class SessionSupervisor(TurnHandler):
                     self._sessions.pop(live.sid, None)
                 # 后端启动失败（C3）/恢复失败（C4）收敛为 COLD 行供可重试；
                 # 调用方的 `db` 可能已失效，因此使用全新会话。
-                from app.runtime.base import BackendProcessError
+                from app.runtime.factory import BackendProcessError
                 from app.session.recovery import RecoveryFailedError
 
                 if isinstance(exc, (BackendProcessError, RecoveryFailedError)):
@@ -412,7 +412,7 @@ class SessionSupervisor(TurnHandler):
         # 有已完成对话轮次但无快照时，此处抛出 RecoveryFailedError，
         # 不会静默以全新对话 spawn。
         import app.session.recovery as recovery
-        from app.runtime.base import BackendProcessError
+        from app.runtime.factory import BackendProcessError
 
         try:
             decision = await recovery.resolve_for_conversation(
@@ -507,8 +507,9 @@ class SessionSupervisor(TurnHandler):
             # 值）——warm_pool 模式下容器内 OH_SESSION_ID / MinIO 存档 key /
             # --resume 均以此为准（admission 优先取 backend_kwargs 的
             # session_id），与 create 路径保持一致，避免存档 key 错位。
-            # process 模式仅在 resume 时携带 --resume（build_command 依据
-            # session_id 非 None 注入），因此非 resume 不传。
+            # 容器运行时仅在 resume 时携带 --resume（build_command 依据
+            # session_id 非 None 注入），全新会话传 --resume 会因
+            # "Session not found" 启动失败，因此非 resume 不传。
             resume_session_id = live.session_id if (
                 resume or settings.session_runtime == "warm_pool"
             ) else None

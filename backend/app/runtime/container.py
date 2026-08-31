@@ -16,7 +16,7 @@ import re
 from pathlib import Path
 
 from app.config import settings
-from app.runtime.base import BackendProcessError
+from app.runtime.factory import BackendProcessError
 from app.pool.skills import put_skills
 
 log = logging.getLogger(__name__)
@@ -93,7 +93,7 @@ class OhBackendContainer:
         return self._exited
 
     def build_command(self) -> list[str]:
-        """同进程模式的 oh 调用命令（容器内真二进制，绕过 wrapper）。"""
+        """构建 oh 调用命令（容器内真二进制）。"""
         cmd = [
             settings.session_container_oh_bin, "--backend-only",
             "--cwd", str(self._cwd),
@@ -228,9 +228,8 @@ class OhBackendContainer:
     async def write_line(self, payload: str) -> None:
         """写入一行裸 JSON 到容器 stdin；失败上抛 BackendProcessError。
 
-        与进程后端（app/runtime/base.py 错误协议）语义一致：静默吞掉写入异常会让
-        上层误以为提交成功，turn 永远等不到响应；上层已有对该异常的
-        统一处理（错误帧 / COLD 收敛）。
+        静默吞掉写入异常会让上层误以为提交成功，turn 永远等不到响应；
+        上层已有对该异常的统一处理（错误帧 / COLD 收敛）。
         """
         if self._stream is None:
             raise BackendProcessError("容器 stdin 不可用")

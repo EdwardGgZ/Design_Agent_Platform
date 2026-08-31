@@ -211,11 +211,10 @@ RUN mkdir -p /root/.cache/hyperframes/tts/models /root/.cache/hyperframes/tts/vo
     && ln -sf /opt/models/tts/voices-v1.0.bin /root/.cache/hyperframes/tts/voices/voices-v1.0.bin \
     && ln -sf /opt/models/whisper/ggml-small.en.bin /root/.cache/hyperframes/whisper/models/ggml-small.en.bin
 
-# ── oh CLI 命令直连 ──
-# 原 oh-wrapper.sh 技能隔离层已移除：技能统一由 backend 侧打包注入
-#（pool.skills put_archive，容器 start() 前），process 进程模式已下线，
-# wrapper 不再有自动化消费者。symlink 保证 ENTRYPOINT ["oh"] 与人工
-# 调试均直接解析到真二进制。
+# ── oh CLI 命令 ──
+# 技能由 backend 打包经 put_archive 注入容器技能目录（pool.skills），
+# oh 二进制直接运行；symlink 保证 ENTRYPOINT ["oh"] 与人工调试均解析
+# 到真二进制。
 RUN ln -sf /opt/venv/bin/oh /usr/local/bin/oh \
     && ln -sf /opt/venv/bin/ohmo /usr/local/bin/ohmo \
     && ln -sf /opt/venv/bin/openharness /usr/local/bin/openharness

@@ -3,10 +3,9 @@
 唯一技能注入机制：目标容器（预暖池容器 / 一次性会话容器）不挂载
 /skills 全量源，由 backend 从自身 /skills（compose 已挂载，ro）读取
 所需技能目录，tar 打包后经 aiodocker put_archive 注入 —— 容器内严格
-只有当前会话所需技能。（原容器内 oh-wrapper.sh 复制机制已随 process
-模式一并移除。）
+只有当前会话所需技能。
 
-主目录为 oh 实际加载点（镜像已烘焙空目录）。
+注入目标为 oh 实际加载点（镜像已烘焙空目录）。
 """
 
 from __future__ import annotations

@@ -23,8 +23,8 @@ from app.core.artifacts import (  # noqa: F401
 from app.core.credentials import resolve_provider_credential  # noqa: F401
 
 # ── 运行时（重导出自 app.runtime）─────────────────────────────────
-from app.runtime.factory import BackendRuntime, make_backend  # noqa: F401
-from app.runtime.base import (  # noqa: F401
+from app.runtime.factory import (  # noqa: F401
+    BackendRuntime, make_backend,
     BackendProcessError, BACKEND_START_FAILED_CODE, derive_session_id,
 )
 from app.runtime.container import OhBackendContainer, reclaim_orphan_containers  # noqa: F401

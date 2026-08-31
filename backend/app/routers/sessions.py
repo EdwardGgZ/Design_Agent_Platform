@@ -67,7 +67,7 @@ from app.schemas import (
 )
 from app.pool.admission import PoolAdmissionError, LoginQuotaExceeded
 from app.session.supervisor import CapacityFullError, SessionNotFound, get_supervisor
-from app.runtime.base import BackendProcessError
+from app.runtime.factory import BackendProcessError
 from app.storage.s3 import storage_for_kind
 
 router = APIRouter(prefix="/v1/sessions", tags=["sessions"])
@@ -404,7 +404,7 @@ async def delete_session(
             session_type=conv.session_type.value if conv.session_type else None,
         )
     except RuntimeError:
-        pass  # MinIO 未配置（process 模式）：无归档可清理
+        pass  # MinIO 未配置：无归档可清理
     except Exception:  # noqa: BLE001
         log.warning("删除会话 %s 归档失败", sid)
     # 4) 软删除：仅标记 deleted，保留对话与文件元数据（仍可按 id 回看）。

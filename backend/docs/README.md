@@ -91,7 +91,7 @@ backend/
 │   │   └── bridge.py        # WarmPoolBackend — WS stdin/stdout 桥接
 │   ├── runtime/             # 后端运行时抽象
 │   │   ├── factory.py       # BackendRuntime 协议 + make_backend 工厂
-│   │   ├── base.py          # 公共符号 — BackendProcessError / derive_session_id
+│   │   ├── factory.py       # BackendRuntime 协议 + make_backend 工厂 + 公共符号
 │   │   └── container.py     # OhBackendContainer — 一次性 Docker 容器模式
 │   ├── plugins/             # 技能插件（模块化架构）
 │   │   ├── registry.py      # 技能注册表（配置 + 归档器 + 路由映射）

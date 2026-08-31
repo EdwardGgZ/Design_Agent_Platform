@@ -127,9 +127,8 @@ class Settings(BaseSettings):
     minio_secure: bool = False
 
     # ── 后端运行时 ──
-    # 会话运行时模式：warm_pool（默认）/ container
-    # （process 子进程模式已移除；warm_pool 由 pool.admission 直接构造，
-    # 工厂仅服务 container 模式）
+    # 会话运行时模式：warm_pool（默认，pool.admission 直接构造）/
+    # container（工厂构建的一次性容器）
     session_runtime: str = "warm_pool"
     # 会话容器镜像
     session_image: str = "design-agent-platform:latest"

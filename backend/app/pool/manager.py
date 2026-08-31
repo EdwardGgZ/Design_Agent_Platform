@@ -210,7 +210,7 @@ class WarmPool:
         的宿主绝对路径 —— 无需在 .env 写死。
 
         仅当 .env 未显式配置 HOST_BACKEND_DIR 时生效（显式配置优先）；
-        容器外（本地 process 运行时）自动跳过。技能源不再挂载进池容器。
+        backend 进程不在容器内（本地直连 daemon）时自动跳过。技能源不再挂载进池容器。
         """
         if self._docker is None:
             return
