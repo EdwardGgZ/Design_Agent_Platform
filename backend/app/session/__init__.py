@@ -2,7 +2,7 @@
 
 为兼容旧导入路径，此处重导出新架构下的公共接口:
     协议/适配器/产物/凭证 → app.core
-    运行时（进程/容器/工厂）→ app.runtime
+    运行时（容器/工厂/公共符号）→ app.runtime
     预暖池（管理器/准入/代理/桥接）→ app.pool
     持久化（会话/租户/工作空间）→ app.store
     技能（注册/前端/流程图/视频）→ app.plugins
@@ -24,9 +24,8 @@ from app.core.credentials import resolve_provider_credential  # noqa: F401
 
 # ── 运行时（重导出自 app.runtime）─────────────────────────────────
 from app.runtime.factory import BackendRuntime, make_backend  # noqa: F401
-from app.runtime.process import (  # noqa: F401
-    OhBackendProcess, BackendProcessError,
-    BACKEND_START_FAILED_CODE, derive_session_id,
+from app.runtime.base import (  # noqa: F401
+    BackendProcessError, BACKEND_START_FAILED_CODE, derive_session_id,
 )
 from app.runtime.container import OhBackendContainer, reclaim_orphan_containers  # noqa: F401
 

@@ -16,6 +16,7 @@ import re
 from pathlib import Path
 
 from app.config import settings
+from app.runtime.base import BackendProcessError
 from app.pool.skills import put_skills
 
 log = logging.getLogger(__name__)
@@ -62,8 +63,9 @@ class OhBackendContainer:
         self._permission_mode = permission_mode
         self._session_id = session_id
         self._extra_args = extra_args or []
-        # 技能按需注入清单：经 oh-wrapper.sh --skill 按需复制（read-document
-        # 恒在首位，由 registry.resolve_skill_names 解析）
+        # 技能注入清单：由 backend 在容器 start() 之前 put_archive 注入
+        # （read-document 恒在首位，由 registry.resolve_skill_names 解析）。
+        # 会话容器不挂 /skills 全量源，容器内严格只有本会话所需技能。
         self._skill_names = list(skill_names or [])
         self._docker_factory = docker_factory
 
@@ -75,6 +77,7 @@ class OhBackendContainer:
         self.stdout_lines: asyncio.Queue[str | None] = asyncio.Queue()
         self._shutting_down = False
         self._exited = False
+        self._eof_sent = False
         self._exit_code: int | None = None
 
     @property
@@ -90,9 +93,9 @@ class OhBackendContainer:
         return self._exited
 
     def build_command(self) -> list[str]:
-        """同进程模式的 oh 调用命令。"""
+        """同进程模式的 oh 调用命令（容器内真二进制，绕过 wrapper）。"""
         cmd = [
-            settings.openharness_bin, "--backend-only",
+            settings.session_container_oh_bin, "--backend-only",
             "--cwd", str(self._cwd),
             "--permission-mode", self._permission_mode,
         ]
@@ -100,10 +103,8 @@ class OhBackendContainer:
             cmd.extend(["--api-key", settings.agent_api_key.get_secret_value()])
         if self._session_id:
             cmd.extend(["--resume", self._session_id])
-        # 技能按需注入：--skill 是 oh-wrapper.sh 私有参数（按需复制技能目录），
-        # 透传前会被其剔除，不会到达真二进制。
-        for name in self._skill_names:
-            cmd.extend(["--skill", name])
+        # 技能不经命令行：由 backend 在 start() 之前 put_archive 注入容器
+        # 技能目录（见 start），oh 启动扫描时即已就绪。
         cmd.extend(self._extra_args)
         return cmd
 
@@ -166,18 +167,19 @@ class OhBackendContainer:
         self._container = await self._docker.containers.create(
             config=self.build_container_config(), name=name,
         )
+        # 技能分发：容器 start() 之前注入（真二进制启动即扫描技能目录，
+        # 激活后注入会竞态导致首轮无技能）。此时无法 exec 清理（容器未
+        # 运行），但镜像已烘焙技能空目录，天然无残留。
+        if self._skill_names:
+            try:
+                await put_skills(self._docker, name, self._skill_names, clean=False)
+            except Exception as exc:
+                log.warning("技能分发失败 (sid=%s): %s", self._sid, exc)
         self._stream = self._container.attach(
             stdin=True, stdout=True, stderr=True, logs=True,
         )
         await self._stream.__aenter__()
         await self._container.start()
-        # 技能分发：会话容器不挂 /skills 全量源（wrapper 复制源缺失时静默
-        # 失败），技能由 backend 侧打包注入，容器内严格只有本会话所需技能。
-        if self._skill_names:
-            try:
-                await put_skills(self._docker, name, self._skill_names)
-            except Exception as exc:
-                log.warning("技能分发失败 (sid=%s): %s", self._sid, exc)
         self._reader_task = asyncio.create_task(self._read_stream())
         self._waiter_task = asyncio.create_task(self._watch_exit())
 
@@ -201,8 +203,7 @@ class OhBackendContainer:
         finally:
             if buf:
                 await self.stdout_lines.put(buf.decode("utf-8", errors="replace").rstrip("\r"))
-            self._exited = True
-            await self.stdout_lines.put(None)
+            await self._put_eof()
 
     async def _watch_exit(self) -> None:
         """第二 EOF 保险（D4）：容器退出 → 哨兵，即使 attach 流卡死。"""
@@ -213,17 +214,31 @@ class OhBackendContainer:
             raise
         except Exception:
             return
-        if not self._exited:
-            self._exited = True
-            await self.stdout_lines.put(None)
+        await self._put_eof()
+
+    async def _put_eof(self) -> None:
+        """幂等 EOF 哨兵：_read_stream 与 _watch_exit 双通道只入队一个
+        None，避免消费方收到重复 EOF（此前可能连续入队两个哨兵）。"""
+        if self._eof_sent:
+            return
+        self._eof_sent = True
+        self._exited = True
+        await self.stdout_lines.put(None)
 
     async def write_line(self, payload: str) -> None:
+        """写入一行裸 JSON 到容器 stdin；失败上抛 BackendProcessError。
+
+        与进程后端（app/runtime/base.py 错误协议）语义一致：静默吞掉写入异常会让
+        上层误以为提交成功，turn 永远等不到响应；上层已有对该异常的
+        统一处理（错误帧 / COLD 收敛）。
+        """
         if self._stream is None:
-            raise RuntimeError("容器 stdin 不可用")
+            raise BackendProcessError("容器 stdin 不可用")
         try:
             await self._stream.write_in((payload + "\n").encode("utf-8"))
-        except Exception:
-            log.warning("容器 stdin 写入失败 (sid=%s)", self._sid)
+        except Exception as exc:
+            log.warning("容器 stdin 写入失败 (sid=%s): %s", self._sid, exc)
+            raise BackendProcessError(f"容器 stdin 写入失败: {exc}") from exc
 
     async def wait(self, timeout: float | None = None) -> int:
         if self._container is None:
@@ -291,9 +306,7 @@ class OhBackendContainer:
             except Exception:
                 pass
             self._docker = None
-        if not self._exited:
-            self._exited = True
-            await self.stdout_lines.put(None)
+        await self._put_eof()
 
 
 async def reclaim_orphan_containers(

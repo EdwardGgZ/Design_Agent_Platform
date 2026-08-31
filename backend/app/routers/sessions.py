@@ -67,7 +67,7 @@ from app.schemas import (
 )
 from app.pool.admission import PoolAdmissionError, LoginQuotaExceeded
 from app.session.supervisor import CapacityFullError, SessionNotFound, get_supervisor
-from app.runtime.process import BackendProcessError
+from app.runtime.base import BackendProcessError
 from app.storage.s3 import storage_for_kind
 
 router = APIRouter(prefix="/v1/sessions", tags=["sessions"])

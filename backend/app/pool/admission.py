@@ -225,6 +225,10 @@ class ContainerPool:
         # H4：容器内 OH_SESSION_ID / MinIO 存档 key 与 create 路径一致——
         # 优先使用 supervisor 传入的 derive session_id，缺失时才回退路由 sid。
         session_id = backend_kwargs.get("session_id") or sid
+        # 技能清单：backend 侧按 session_type 解析，随 acquire 在 /activate
+        # （启动 oh）之前注入容器技能目录（oh 启动即扫描技能，激活后再注入
+        # 会竞态导致首轮无技能）。
+        skill_names = resolve_skill_names(session_type)
         try:
             warm_slot = await wp.acquire(
                 session_id=session_id,
@@ -232,6 +236,7 @@ class ContainerPool:
                 session_type=session_type,
                 extra_args=extra_args,
                 env_vars=env_overrides,
+                skill_names=skill_names,
             )
         except BaseException:
             # 槽位已在本方法入口（或队列授予时）占上 —— warm pool 获取
@@ -239,13 +244,6 @@ class ContainerPool:
             # max_live_sessions（首次准入与队列授予两条路径共用此兜底）。
             self._free_slot(sid)
             raise
-        try:
-            # 技能分发：backend 侧按 session_type 注入容器技能目录（池容器
-            # 不挂 /skills 全量源，严格只有当前会话所需技能）。失败仅告警不
-            # 阻断会话启动（与旧容器内复制行为一致，技能缺失时 oh 仍可运行）。
-            await wp.distribute_skills(warm_slot, session_type)
-        except Exception as exc:
-            log.warning("技能分发失败（sid=%s）：%s", sid, exc)
         try:
             from app.pool.bridge import WarmPoolBackend
 
@@ -279,10 +277,13 @@ class ContainerPool:
     ) -> BackendRuntime:
         """构建 backend（不启动）；失败时归还槽位。"""
         try:
-            # session_type 除供预暖池 acquire 消费外，还需解析为技能注入
-            # 清单（process/container 模式经 oh-wrapper.sh --skill 按需复制）
+            # session_type 解析为技能注入清单（backend 侧 put_archive 在
+            # 容器 start() 之前注入，见 app/runtime/container.py）。
             session_type = backend_kwargs.pop("session_type", None)
             skill_names = resolve_skill_names(session_type) if session_type else None
+            # env_overrides 仅由 warm_pool 消费（经 /activate 注入容器
+            # env_vars）；一次性容器模式从 backend 自身 environ 派生环境。
+            backend_kwargs.pop("env_overrides", None)
             return make_backend(
                 sid=sid, login_name=login_name,
                 skill_names=skill_names, **backend_kwargs,

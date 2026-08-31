@@ -189,7 +189,8 @@ def resolve_skill_names(session_type: str) -> list[str]:
 
     与 pool_agent._sync_skills 的按需分发语义一致：返回
     [COMMON_SKILLS...] + [skill_dir] + [depends_on...]（去重），供
-    process/container 运行时经 oh-wrapper.sh --skill 按需复制。
+    运行时经 backend 侧 put_archive 注入容器技能目录
+    （见 app/pool/skills.py，warm_pool 激活前 / 容器 start 前注入）。
     """
     try:
         cfg = get_skill_config(session_type)

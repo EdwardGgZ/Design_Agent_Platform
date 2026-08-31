@@ -233,10 +233,9 @@ async def _start_oh(
 
     # 与本地进程后端（app/runtime/process.py build_command）保持一致：
     # 使用 openharness-ai 提供的 oh CLI（--backend-only），而非 python -m openhands.cli。
-    # 直接运行真实二进制（默认 /opt/venv/bin/oh，可由 OPENHARNESS_BIN 覆盖）绕过
-    # oh-wrapper.sh：技能已由 backend 侧分发（pool.skills.put_archive 注入，wrapper
-    # 会全量复制且其 node_modules 兜底在池容器不适用——/app/frontend 不存在）；
-    # permission-mode 由本处注入。manager._create_container 已注入 OPENHARNESS_BIN。
+    # 直接运行真实二进制（默认 /opt/venv/bin/oh，可由 OPENHARNESS_BIN 覆盖）：
+    # 技能由 backend 侧分发（pool.skills.put_archive 在 /activate 前注入），
+    # permission-mode 由本处注入。
     openharness_bin = os.getenv("OPENHARNESS_BIN", "/opt/venv/bin/oh")
     permission_mode = os.getenv("OPENHARNESS_PERMISSION_MODE", "full_auto")
     args = [

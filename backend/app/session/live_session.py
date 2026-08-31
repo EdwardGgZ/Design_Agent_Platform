@@ -52,7 +52,7 @@ class LiveSession:
         self.state: SessionState = SessionState.CREATING
         self._turn_index: int = 0
 
-        # 后端运行时：OhBackendProcess 或 OhBackendContainer（WS-C、D3）。
+        # 后端运行时：WarmPoolBackend 或 OhBackendContainer（WS-C、D3）。
         self.process: BackendRuntime | None = None
         self.adapter: ProtocolAdapter | None = None
         # 容器就绪标志：收到 oh 的 ready 事件后置 True。就绪前不向 oh

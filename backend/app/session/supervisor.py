@@ -71,7 +71,7 @@ from app.pool.admission import (  # noqa: F401
     LoginQuotaExceeded,
     PoolAdmissionError,
 )
-from app.runtime.process import BackendProcessError, derive_session_id
+from app.runtime.base import BackendProcessError, derive_session_id
 from app.core.protocol import BackendEvent
 from app.runtime.factory import BackendRuntime
 from app.storage.s3 import storage_for_kind
@@ -157,7 +157,7 @@ class SessionSupervisor(TurnHandler):
                     self._sessions.pop(live.sid, None)
                 # 后端启动失败（C3）/恢复失败（C4）收敛为 COLD 行供可重试；
                 # 调用方的 `db` 可能已失效，因此使用全新会话。
-                from app.runtime.process import BackendProcessError
+                from app.runtime.base import BackendProcessError
                 from app.session.recovery import RecoveryFailedError
 
                 if isinstance(exc, (BackendProcessError, RecoveryFailedError)):
@@ -248,9 +248,9 @@ class SessionSupervisor(TurnHandler):
             permission_mode=permission_policy,
             # 统一传递 derive 快照 id（H4）：warm_pool 容器内 OH_SESSION_ID /
             # MinIO 存档 key 均以此为准，与 rehydrate 路径（live.session_id）
-            # 一致，避免同一会话两套存档前缀。process/container 模式非
-            # resume 时不携带——build_command 依据 session_id 非 None 注入
-            # --resume，全新会话会因 "Session not found" 启动失败。
+            # 一致，避免同一会话两套存档前缀。container 模式非 resume 时不
+            # 携带——build_command 依据 session_id 非 None 注入 --resume，
+            # 全新会话会因 "Session not found" 启动失败。
             session_id=session_id if settings.session_runtime == "warm_pool" else None,
             # merged_extra_args 含 --model 及网关注入的 --base-url/--api-key/
             # --api-format，池子 oh 需要它们才能拿到凭据并路由模型
@@ -412,7 +412,7 @@ class SessionSupervisor(TurnHandler):
         # 有已完成对话轮次但无快照时，此处抛出 RecoveryFailedError，
         # 不会静默以全新对话 spawn。
         import app.session.recovery as recovery
-        from app.runtime.process import BackendProcessError
+        from app.runtime.base import BackendProcessError
 
         try:
             decision = await recovery.resolve_for_conversation(
@@ -513,8 +513,10 @@ class SessionSupervisor(TurnHandler):
                 resume or settings.session_runtime == "warm_pool"
             ) else None
             # 运行时工厂（WS-C、D3）位于池之后：SESSION_RUNTIME
-            # 选择 process（默认）或每会话一个一次性容器。
-            # env_overrides 仅对进程运行时生效 —— 容器从挂载中派生环境。
+            # 选择 warm_pool（默认，admission 直接构造 WarmPoolBackend）
+            # 或每会话一个一次性容器。
+            # env_overrides 由 warm_pool 消费（经 /activate 注入容器
+            # env_vars）；一次性容器从 backend 自身 environ 派生环境。
             proc = await self.pool.acquire(
                 live.login_name,
                 live.sid,

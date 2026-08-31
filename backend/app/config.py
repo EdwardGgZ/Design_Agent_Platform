@@ -54,7 +54,9 @@ class Settings(BaseSettings):
     s3_secret_key: str | None = None
 
     # ── oh CLI ──
-    openharness_bin: str = "/root/.local/bin/oh"
+    # 一次性会话容器内的 oh 真二进制：技能统一由 backend 在容器 start()
+    # 之前打包注入（见 app/runtime/container.py / app/pool/skills.py）。
+    session_container_oh_bin: str = "/opt/venv/bin/oh"
     skills_root: str = "/skills"
     # 注入 oh 子进程的 API Key（服务端固定注入，非用户控制）
     agent_api_key: SecretStr | None = None
@@ -125,7 +127,9 @@ class Settings(BaseSettings):
     minio_secure: bool = False
 
     # ── 后端运行时 ──
-    # 会话运行时模式：process（默认）/ container / warm_pool
+    # 会话运行时模式：warm_pool（默认）/ container
+    # （process 子进程模式已移除；warm_pool 由 pool.admission 直接构造，
+    # 工厂仅服务 container 模式）
     session_runtime: str = "warm_pool"
     # 会话容器镜像
     session_image: str = "design-agent-platform:latest"
@@ -165,9 +169,8 @@ class Settings(BaseSettings):
     docker_host: str | None = None
     # 宿主机技能目录（可选，可留空）。留空时后端启动自动从自身容器的
     # bind 挂载反查 compose 解析出的宿主绝对路径（见 WarmPool._discover_host_dirs），
-    # 无需在 .env 写绝对路径。非空时挂载到池容器 /skills:ro 覆盖镜像内置快照，
-    # 更新宿主机 skills/ 即时生效（oh-wrapper.sh / pool_agent 每次启动从此源
-    # 分发到各技能目录）。
+    # 无需在 .env 写绝对路径。非空时挂载到池容器 /skills:ro（保留向后兼容；
+    # 当前技能分发已统一由 backend 侧 put_archive 注入，见 app/pool/skills.py）。
     host_skills_dir: str = ""
     # 宿主机后端源码目录（可选，可留空）。留空时同样自动发现；非空时以只读
     # 方式挂载到池容器 /opt/design-agent-backend:ro，覆盖镜像内可能过期的代码。

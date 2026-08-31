@@ -139,8 +139,8 @@ services:
       - ./data/logs:/workspaces/logs
       # docker.sock：预暖池创建 oh 会话容器所需（内网部署）
       - /var/run/docker.sock:/var/run/docker.sock
-      # 技能目录（唯一技能挂载点：平台 /skills 读取；oh-wrapper 与池容器
-      # 分发同源，热更新）
+      # 技能目录（唯一技能挂载点：平台 /skills 读取，backend 打包注入
+      # 容器技能目录，热更新）
       - ./skills:/skills:ro
       # QwenTTS 参考音频（只读，可选覆盖）：默认即 skills/hyperframes/assets/tts-ref
       # （随 /skills 挂载，容器内可直接用 /skills/hyperframes/assets/tts-ref/... 路径，

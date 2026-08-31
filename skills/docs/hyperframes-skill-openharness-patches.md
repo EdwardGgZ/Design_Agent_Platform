@@ -38,11 +38,8 @@
 ```
 宿主机 ./skills ──compose 只读挂载──▶ backend 容器 /skills
                                         │
-                          pool manager 创建会话/池容器时 bind ──▶ 会话容器 /skills:ro
-                                        │
-                     agent._sync_skills / oh-wrapper.sh 按需复制 ──▶ /root/.openharness/skills/
-                                                                        /app/skills/
-                                                                        /workspaces/skills/
+                     backend 按会话类型 tar 打包（pool.skills）──▶ put_archive 注入
+                                        │                          /root/.openharness/skills/
 ```
 
 > 技能是**热更新**的：改 `skills/` 下的文件即生效（新会话取新内容），无需重建镜像。重建镜像仅在改 Dockerfile / backend 代码时需要。这与原项目「COPY 进镜像 → Dockerfile.fix 补丁层重建」的模式完全不同。
@@ -547,7 +544,7 @@ pptx-to-html 不是 HyperFrames skill，但是 hyperframes 的技能依赖（`oh
 | 上游快照 + 同步脚本 | `hyperframes_github_skills_latest/` + `sync_hyperframes_skills.sh` | 无（手动拉取，§2） |
 | Qwen3 脚本目录 | `hyperframes_github_skills/Qwen3-{TTS,ASR}-Script/`（与 skill 同级；.dockerignore 排除 + 单独 COPY） | `skills/hyperframes/qwen3-{tts,asr}/`（hyperframes 技能目录**内部**，随 `/skills` 挂载自动进容器，无需 COPY/.dockerignore） |
 | 克隆脚本容器内路径 | `/opt/qwen3-tts-script/qwen3_tts_clone.py`（Dockerfile.fix COPY） | `/skills/hyperframes/qwen3-tts/qwen3_tts_clone.py`（挂载即得） |
-| 技能进容器 | Docker COPY → `/opt/oh-skills-builtin/` → wrapper 先删后拷 → `/root/.openharness/skills/` | 不 bake：compose 挂载 `./skills:/skills:ro` → 池容器 bind `/skills:ro` → `_sync_skills` / `oh-wrapper.sh` 按需复制 |
+| 技能进容器 | Docker COPY → `/opt/oh-skills-builtin/` → wrapper 先删后拷 → `/root/.openharness/skills/` | 不 bake：compose 挂载 `./skills:/skills:ro` → backend 打包 put_archive 注入容器技能目录（pool.skills，激活前分发） |
 | 镜像构建 | 主 Dockerfile + `Dockerfile.fix` 增量层，四段式 tag | 单多阶段 Dockerfile，`design-agent-platform:latest` |
 | 技能热更新 | 需补丁层重建 | 改 `skills/` 即生效 |
 | httpx 安装 | `Dockerfile.fix` 装进 venv | 已在 `/opt/venv`（Dockerfile builder） |

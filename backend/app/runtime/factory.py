@@ -3,9 +3,11 @@
 BackendRuntime 规范了 supervisor/adapter 对运行时的类型化接口。
 make_backend 工厂函数根据 SESSION_RUNTIME 配置选择实现：
 
-  - ``process``（默认）: 现有 oh --backend-only 子进程
-  - ``container``: 一次性 Docker 容器（spec D4），通过 attach stream 桥接
+  - ``container``: 一次性 Docker 容器，通过 attach stream 桥接
   - ``warm_pool``: 预暖容器池中的容器（通过 WS 桥接器连接）
+
+process 子进程运行时已移除：warm_pool 由 pool.admission 直接构造
+WarmPoolBackend（不经工厂），工厂仅服务一次性容器模式。
 
 所有运行时共享同一工作空间路径（/workspaces/{sid}/），
 COLD 会话可在不同运行时模式间恢复。
@@ -53,34 +55,26 @@ def make_backend(
     permission_mode: str,
     session_id: str | None = None,
     extra_args: list[str] | None = None,
-    env_overrides: dict[str, str] | None = None,
     skill_names: list[str] | None = None,
 ) -> BackendRuntime:
-    """根据 SESSION_RUNTIME 构建会话后端运行时。
+    """根据 SESSION_RUNTIME 构建会话后端运行时（一次性容器模式）。
 
-    env_overrides 仅用于 process 运行时。
-    容器运行时通过 login_name 获取 env + 挂载。
-    预暖池模式不经过此工厂（pool.admission 直接构造 WarmPoolBackend）。
-    skill_names：注入 oh-wrapper.sh --skill 的技能目录名（按需复制）。
+    skill_names：backend 侧 put_archive 在 start() 前注入技能目录。
+    预暖池模式不经过此工厂（pool.admission 直接构造 WarmPoolBackend）；
+    未知运行时配置启动即失败（fail-fast），而非静默回退。
     """
-    if settings.session_runtime == "container":
-        from app.runtime.container import OhBackendContainer
-
-        return OhBackendContainer(
-            sid=sid, login_name=login_name, cwd=cwd,
-            permission_mode=permission_mode,
-            session_id=session_id,
-            extra_args=extra_args,
-            skill_names=skill_names,
+    if settings.session_runtime != "container":
+        raise RuntimeError(
+            f"make_backend 仅支持 SESSION_RUNTIME=container（当前为 "
+            f"{settings.session_runtime!r}；warm_pool 由 pool.admission 直接构造）"
         )
 
-    from app.runtime.process import OhBackendProcess
+    from app.runtime.container import OhBackendContainer
 
-    return OhBackendProcess(
-        cwd=cwd,
+    return OhBackendContainer(
+        sid=sid, login_name=login_name, cwd=cwd,
         permission_mode=permission_mode,
         session_id=session_id,
         extra_args=extra_args,
-        env_overrides=env_overrides,
         skill_names=skill_names,
     )

@@ -79,7 +79,8 @@ class SessionStore:
         if not ep:
             raise RuntimeError(
                 "SessionStore 需要 MINIO_ENDPOINT；"
-                "请设置环境变量或使用 session_runtime=process"
+                "MinIO 是会话存档唯一权威源（warm_pool / container 均依赖），"
+                "请设置该环境变量"
             )
         self._bucket = settings.session_minio_bucket
         self._prefix = settings.session_minio_prefix

@@ -26,7 +26,7 @@
         │  └── /v1/**            收藏 / 统计（个人空间、分模块使用统计）
         ▼
         WarmPool（预暖容器池，默认 3 个 oh-pool 容器，镜像 design-agent-platform:latest）
-        │  容器内 pool_agent 管理 oh 子进程（oh-wrapper.sh 按 --skill 加载技能）
+        │  容器内 pool_agent 管理 oh 子进程（backend 按 session_type 打包注入技能）
         ▼
    ┌────────────┬─────────────┬──────────────┐
    │ MinIO      │ PostgreSQL  │ Docker sock  │
@@ -70,7 +70,7 @@ Design_Agent_Platform/
 │   ├── design-taste-frontend/  # UI 原型设计技能（含 Vite 前端模板）
 │   ├── drawio-skill/           # DrawIO 图表设计技能
 │   └── hyperframes/            # 视频生成技能（含 21 个子技能：slideshow / faceless-explainer / qwen3-tts 等）
-├── docker/                     # oh-wrapper.sh（技能隔离包装）、chrome
+├── docker/                     # chrome（构建辅助资源）
 ├── nginx/gateway.conf          # 平台网关（/design_agent/ 前缀 → 前端 :5175）
 ├── Dockerfile                  # 主镜像（多阶段：whisper.cpp / Kokoro TTS / drawio CLI / Chrome）
 ├── docker-compose.yml          # postgres + minio + backend + design-frontend
@@ -211,7 +211,7 @@ curl -s -X POST -H "X-User-Login-Name: <login>" -H "Content-Type: application/js
 
 ## 说明
 
-- 技能目录不 bake 进主镜像：`docker-compose.yml` 将 `./skills` 只读挂载为 `/skills`（唯一技能挂载点：平台读取 + `oh-wrapper.sh`/池容器按需分发），更新 `skills/` 即时生效。
+- 技能目录不 bake 进主镜像：`docker-compose.yml` 将 `./skills` 只读挂载为 `/skills`（唯一技能挂载点：平台读取，按 `session_type` 打包经 put_archive 注入容器技能目录），更新 `skills/` 即时生效。
 - 池容器挂载 `/var/run/docker.sock`（仅 backend 容器）：预暖池创建 oh 会话容器所需。**docker.sock 等同于 root 权限**，请确保 backend 容器仅在内网可信网络可达，或经 docker-socket-proxy 收紧权限。
 - 会话产物登记强制走 S3 兼容存储（同一 MinIO，`STORAGE_KIND=s3`）：容器内工作区/视频目录均为可丢弃运行态，重启不丢数据。
 - 用户身份：后端信任 `X-User-Login-Name` / `X-User-Name` 头（GUIP SDK 或 URL `?User=xxx` 传递），数据按 `login_name` 隔离；头缺失返回 401。

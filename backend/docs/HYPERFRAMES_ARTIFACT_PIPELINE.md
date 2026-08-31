@@ -251,7 +251,7 @@ client.put_object(MINIO_BUCKET, key, buf, length=...)
 | 预暖池基础设施 | `app/pool/manager.py`、`app/pool/agent.py`、`app/pool/bridge.py` | 容器生命周期、WS 桥接、`/activate` `/deactivate` `/reset` `/artifacts/upload`、`_sync_skills` 按需分发 |
 | 产物定位/探测 | `app/core/artifacts.py` | `locate_output_file`（正则+rglob+mtime）、`probe_output`（ffprobe） |
 | 插件框架 | `app/plugins/base.py`、`app/plugins/registry.py`、`app/plugins/identity.py` | `SkillConfig`/`ArchiverProtocol`/`SkillInfo`、注册表、身份护栏模板 |
-| 运行时选择 | `app/runtime/factory.py` | `SESSION_RUNTIME` → process / container / warm_pool |
+| 运行时选择 | `app/runtime/factory.py` | `SESSION_RUNTIME` → container / warm_pool |
 | 存储抽象 | `app/storage/s3.py` | `storage_for_kind`（local / minio） |
 
 ### 5.2 frontend vs hyperframes：后端差异对照（frontend 为参照系）

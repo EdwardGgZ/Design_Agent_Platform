@@ -211,15 +211,14 @@ RUN mkdir -p /root/.cache/hyperframes/tts/models /root/.cache/hyperframes/tts/vo
     && ln -sf /opt/models/tts/voices-v1.0.bin /root/.cache/hyperframes/tts/voices/voices-v1.0.bin \
     && ln -sf /opt/models/whisper/ggml-small.en.bin /root/.cache/hyperframes/whisper/models/ggml-small.en.bin
 
-# ── 技能隔离包装脚本（oh-wrapper.sh 解析 --skill，按需复制技能目录）──
-COPY docker/oh-wrapper.sh /usr/local/bin/oh-wrapper.sh
-
-# 命名策略：真实二进制在 /opt/venv/bin/{oh,ohmo,openharness}，
-# 包装脚本在 /root/.local/bin/（PATH 中优先于 /opt/venv/bin）
-RUN printf '#!/bin/bash\nREAL_BIN=/opt/venv/bin/oh exec /usr/local/bin/oh-wrapper.sh "$@"\n' > /root/.local/bin/oh \
-    && printf '#!/bin/bash\nREAL_BIN=/opt/venv/bin/ohmo exec /usr/local/bin/oh-wrapper.sh "$@"\n' > /root/.local/bin/ohmo \
-    && printf '#!/bin/bash\nREAL_BIN=/opt/venv/bin/openharness exec /usr/local/bin/oh-wrapper.sh "$@"\n' > /root/.local/bin/openharness \
-    && chmod +x /usr/local/bin/oh-wrapper.sh /root/.local/bin/oh /root/.local/bin/ohmo /root/.local/bin/openharness
+# ── oh CLI 命令直连 ──
+# 原 oh-wrapper.sh 技能隔离层已移除：技能统一由 backend 侧打包注入
+#（pool.skills put_archive，容器 start() 前），process 进程模式已下线，
+# wrapper 不再有自动化消费者。symlink 保证 ENTRYPOINT ["oh"] 与人工
+# 调试均直接解析到真二进制。
+RUN ln -sf /opt/venv/bin/oh /usr/local/bin/oh \
+    && ln -sf /opt/venv/bin/ohmo /usr/local/bin/ohmo \
+    && ln -sf /opt/venv/bin/openharness /usr/local/bin/openharness
 
 # ── 后端服务代码 ──
 COPY backend /opt/design-agent-backend

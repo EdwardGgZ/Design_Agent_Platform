@@ -1,11 +1,12 @@
 """技能分发（backend 侧）：把所需技能注入目标容器的技能目录。
 
-替代旧机制（宿主机 /skills 全量挂载进容器 + 容器内 cp）：目标容器
-（预暖池容器 / 一次性会话容器）不再挂载 /skills 全量源，由 backend
-从自身 /skills（compose 已挂载，ro）读取所需技能目录，tar 打包后经
-aiodocker put_archive 注入 —— 容器内严格只有当前会话所需技能。
+唯一技能注入机制：目标容器（预暖池容器 / 一次性会话容器）不挂载
+/skills 全量源，由 backend 从自身 /skills（compose 已挂载，ro）读取
+所需技能目录，tar 打包后经 aiodocker put_archive 注入 —— 容器内严格
+只有当前会话所需技能。（原容器内 oh-wrapper.sh 复制机制已随 process
+模式一并移除。）
 
-目标目录与 oh-wrapper.sh 保持一致（oh 实际加载点 + 历史冗余目标）。
+主目录为 oh 实际加载点（镜像已烘焙空目录）。
 """
 
 from __future__ import annotations
@@ -19,13 +20,14 @@ from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
 
-# 容器内技能目录（与 oh-wrapper.sh sync_skills_to 一致）
-SKILL_TARGET_DIRS = ("/root/.openharness/skills", "/app/skills", "/workspaces/skills")
+# 容器内技能目录：oh 实际加载点（镜像已烘焙空目录），允许在容器
+# "已创建未启动"时直接 put_archive（此时无法 exec mkdir/清空）。
+SKILL_PRIMARY_DIR = "/root/.openharness/skills"
 
 # 一次性 exec：确保目标目录存在并清空旧技能（-f 容忍空 glob）
 _CLEANUP_CMD = (
-    "mkdir -p /root/.openharness/skills /app/skills /workspaces/skills && "
-    "rm -rf /root/.openharness/skills/* /app/skills/* /workspaces/skills/*"
+    "mkdir -p /root/.openharness/skills && "
+    "rm -rf /root/.openharness/skills/*"
 )
 
 
@@ -74,19 +76,33 @@ async def clear_skills(docker: Optional[Any], container_name: str) -> None:
 
 
 async def put_skills(
-    docker: Optional[Any], container_name: str, skill_names: list[str]
+    docker: Optional[Any],
+    container_name: str,
+    skill_names: list[str],
+    *,
+    clean: bool = True,
+    targets: Optional[list[str]] = None,
 ) -> None:
-    """清空目标容器技能目录后注入所需技能（无技能时仅清空）。"""
+    """注入所需技能到容器技能目录（oh 加载点 SKILL_PRIMARY_DIR）。
+
+    clean=True（默认）：先 exec 清空技能目录再注入——适用于运行中的容器
+    （预暖池激活 / 会话结束清理）。
+    clean=False：跳过清空直接 put_archive——适用于"已创建未启动"的容器
+    （exec 尚不可用；镜像已烘焙空目录，天然无残留），通常在
+    container.start() 之前调用，保证 oh 启动扫描技能时目录已就绪。
+    targets：覆盖注入目录（默认仅 SKILL_PRIMARY_DIR）。
+    """
     if docker is None:
         logger.warning("技能分发：docker 客户端不可用，跳过")
         return
-    await _clear_skills(docker, container_name)
+    if clean:
+        await _clear_skills(docker, container_name)
     if not skill_names:
         return
     data, packed = build_skill_tarball(skill_names)
     if not packed:
         return
-    for target in SKILL_TARGET_DIRS:
+    for target in (targets if targets is not None else [SKILL_PRIMARY_DIR]):
         try:
             container = await docker.containers.get(container_name)
             await container.put_archive(target, data)

@@ -91,7 +91,7 @@ backend/
 │   │   └── bridge.py        # WarmPoolBackend — WS stdin/stdout 桥接
 │   ├── runtime/             # 后端运行时抽象
 │   │   ├── factory.py       # BackendRuntime 协议 + make_backend 工厂
-│   │   ├── process.py       # OhBackendProcess — 子进程模式
+│   │   ├── base.py          # 公共符号 — BackendProcessError / derive_session_id
 │   │   └── container.py     # OhBackendContainer — 一次性 Docker 容器模式
 │   ├── plugins/             # 技能插件（模块化架构）
 │   │   ├── registry.py      # 技能注册表（配置 + 归档器 + 路由映射）
@@ -185,7 +185,7 @@ pytest -v        # 需要 dev 依赖（pytest-asyncio / aiosqlite / fakeredis）
 | 存储 | `STORAGE_KIND` | `local` | 产物存储：`s3`（compose 内强制）或 `local` |
 | | `S3_ENDPOINT` / `S3_BUCKET` / `S3_ACCESS_KEY` / `S3_SECRET_KEY` | — | S3 兼容存储凭据 |
 | | `MINIO_ENDPOINT` / `MINIO_ACCESS_KEY` / `MINIO_SECRET_KEY` | — | 会话存档权威源（Bucket 固定 `design-agent`） |
-| 运行时 | `SESSION_RUNTIME` | `warm_pool` | `warm_pool` / `process` / `container` |
+| 运行时 | `SESSION_RUNTIME` | `warm_pool` | `warm_pool` / `container` |
 | | `SESSION_IMAGE` | `design-agent-platform:latest` | 池容器 / container 模式镜像（绝不重建） |
 | 预暖池 | `WARM_POOL_SIZE` / `WARM_POOL_NETWORK` / `WARM_POOL_CONTAINER_PREFIX` | `3` / `design-agent-platform_default` / `oh-pool` | 池大小即最大并发；容器资源限额见 `CONTAINER_MEM_LIMIT` 等 |
 | | `HOST_SKILLS_DIR` / `HOST_BACKEND_DIR` | 空（自动发现） | 可选覆盖项；留空时后端启动从自身容器 bind 挂载自动反查 compose 解析出的宿主绝对路径，无需写死路径（热更新） |

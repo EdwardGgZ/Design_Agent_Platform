@@ -45,7 +45,7 @@ from app.pool.admission import (
 from app.pool.requirement_docs import reconcile_requirement_docs
 from app.session.supervisor import CapacityFullError, SessionNotFound, get_supervisor
 from app.session.lifecycle import SessionState
-from app.runtime.process import BackendProcessError, BACKEND_START_FAILED_CODE
+from app.runtime.base import BackendProcessError, BACKEND_START_FAILED_CODE
 from app.session.recovery import RecoveryFailedError, RECOVERY_FAILED_CODE
 from app.observability import metrics as obs_metrics
 

@@ -79,7 +79,7 @@ async def health_check() -> HealthResponse:
         status=overall,
         db=db_status,
         version=_SERVICE_VERSION,
-        openharness_bin=settings.openharness_bin,
+        openharness_bin=settings.session_container_oh_bin,
         runtime=settings.session_runtime,
     )
 

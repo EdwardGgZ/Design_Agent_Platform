@@ -38,7 +38,6 @@ import aiohttp
 import aiodocker  # type: ignore[import-untyped]
 
 from app.config import settings
-from app.plugins.registry import resolve_skill_names
 from app.pool.skills import clear_skills, put_skills
 
 logger = logging.getLogger(__name__)
@@ -175,21 +174,28 @@ class WarmPool:
             self._initialized = True
 
     async def _cleanup_stale_containers(self) -> None:
-        """删除之前遗留的同名容器（运行或已退出），避免创建时报 409 冲突。"""
+        """删除之前遗留的同名容器（运行或已退出），避免创建时报 409 冲突。
+
+        按 oh.pool=warm 标签过滤（本平台创建的池容器独有标识），再叠加
+        名称前缀校验 —— 避免同宿主机上其他项目恰好有同名前缀容器时误删。
+        """
         try:
-            existing = await self._docker.containers.list(all=True)
+            existing = await self._docker.containers.list(
+                all=True, filters={"label": ["oh.pool=warm"]},
+            )
         except Exception as exc:
             logger.warning("清理旧容器时列举失败，跳过：%s", exc)
             return
         prefix = f"{self._prefix}-"
         for c in existing:
             name = c._container.get("Names", [""])[0].lstrip("/")
-            if name.startswith(prefix):
-                try:
-                    await c.delete(force=True)
-                    logger.info("已清理残留预热容器：%s", name)
-                except Exception as exc:
-                    logger.warning("清理容器 %s 失败：%s", name, exc)
+            if not name.startswith(prefix):
+                continue
+            try:
+                await c.delete(force=True)
+                logger.info("已清理残留预热容器：%s", name)
+            except Exception as exc:
+                logger.warning("清理容器 %s 失败：%s", name, exc)
         # 等待 daemon 释放容器名，避免后续 create 立即 409 竞态
         await asyncio.sleep(1.0)
 
@@ -259,14 +265,17 @@ class WarmPool:
         return None
 
     async def shutdown(self) -> None:
-        """优雅关闭：停用活跃会话 → 移除全部容器。"""
+        """优雅关闭：停用活跃会话 → 移除全部容器。
+
+        ACTIVE 槽先尽力 deactivate（存档到 MinIO + 停 oh），随后与
+        其余槽位一并移除容器 —— 与本方法文档语义一致（此前 ACTIVE 槽
+        只 reset 不 remove，会在宿主机残留池容器）。
+        """
         logger.info("正在关闭预暖池...")
-        tasks = []
         for slot in self._slots:
             if slot.state == PoolSlotState.ACTIVE:
-                tasks.append(self._force_reset_slot(slot))
-            else:
-                tasks.append(self._remove_container(slot))
+                await self._force_reset_slot(slot)
+        tasks = [self._remove_container(slot) for slot in self._slots]
         await asyncio.gather(*tasks, return_exceptions=True)
         if self._session:
             await self._session.close()
@@ -284,7 +293,7 @@ class WarmPool:
         env_list = [
             # 容器时区固定为北京（Docker API 的 Env 整体替换镜像 ENV，须显式注入；
             # /etc/localtime 已随镜像烘焙，无需挂载）
-            f"TZ=Asia/Shanghai",
+            "TZ=Asia/Shanghai",
             f"CONTROL_PORT={slot.control_port}",
             f"WS_PORT={slot.ws_port}",
             f"MINIO_ENDPOINT={settings.minio_endpoint or 'minio:9000'}",
@@ -293,8 +302,8 @@ class WarmPool:
             f"SESSION_MINIO_BUCKET={settings.session_minio_bucket}",
             f"SESSION_MINIO_PREFIX={settings.session_minio_prefix}",
             f"MINIO_SECURE={'true' if settings.minio_secure else 'false'}",
-            # 不注入 OPENHARNESS_BIN：pool_agent 回退真二进制 /opt/venv/bin/oh，
-            # 绕过 oh-wrapper（无 --skill 时全量复制技能）
+            # 不注入 OPENHARNESS_BIN：pool_agent 直接运行真二进制
+            # /opt/venv/bin/oh（技能由 backend 侧 put_archive 注入）
             f"SKILLS_ROOT={self._skills_root}",
             f"WORKSPACE_ROOT={settings.workspace_root}",
             f"WORKSPACE_SYNC_IGNORE={settings.workspace_sync_ignore}",
@@ -441,11 +450,15 @@ class WarmPool:
         session_type: str,
         extra_args: Optional[list[str]] = None,
         env_vars: Optional[dict[str, str]] = None,
+        skill_names: Optional[list[str]] = None,
         timeout: float = 30.0,
     ) -> PoolSlot:
         """获取一个 IDLE 容器用于新会话。
 
         返回分配的槽位。调用方应将客户端 WS 路由到 slot.ws_url。
+        skill_names：在 POST /activate（启动 oh）**之前**注入容器技能目录
+        的技能清单——oh 启动时即扫描技能目录，激活后再注入会竞态
+        （首轮拿不到技能，清空步骤还可能与 oh 读取并发冲突）。
         """
         deadline = asyncio.get_event_loop().time() + timeout
         last_error: Optional[Exception] = None
@@ -475,6 +488,17 @@ class WarmPool:
                 slot.index, slot.container_name, session_id, tenant_id, session_type,
             )
 
+            # 技能分发：必须在 /activate 之前完成（oh 启动即扫描技能目录）。
+            # 池容器不挂 /skills 全量源，由 backend 打包注入；失败仅告警不
+            # 阻断激活（技能缺失时 oh 仍可运行，与既有行为一致）。
+            if skill_names:
+                try:
+                    await put_skills(self._docker, slot.container_name, skill_names)
+                except Exception as exc:
+                    logger.warning(
+                        "技能分发失败（槽位 %d，sid=%s）：%s", slot.index, session_id, exc,
+                    )
+
             try:
                 body = {
                     "session_id": session_id,
@@ -500,15 +524,17 @@ class WarmPool:
                 slot.state = PoolSlotState.ACTIVE
                 return slot
 
-            except BaseException:
-                # 认领后（ASSIGNING）到成功前的任何退出路径（含客户端
-                # 请求取消触发的 CancelledError）都必须归还槽位，
+            except asyncio.CancelledError:
+                # 认领后（ASSIGNING）到成功前的取消路径必须归还槽位，
                 # 否则槽位永久卡在 ASSIGNING，既不可 acquire 也不可 release。
                 slot.state = PoolSlotState.IDLE
                 raise
             except Exception as exc:
                 # L6：激活失败槽位归还 IDLE，超时前继续尝试其他空闲槽位，
                 # 而不是立即抛错让会话创建失败。
+                # 注意：此分支必须位于 CancelledError 之后——若用
+                # except BaseException 兜底会把 Exception 一并吞掉，
+                # 本重试逻辑成为死代码（异常直接上抛，会话创建失败）。
                 slot.state = PoolSlotState.IDLE
                 last_error = exc
                 logger.error("获取槽位 %d 失败，继续尝试其他槽位", slot.index, exc_info=True)
@@ -573,22 +599,6 @@ class WarmPool:
             else:
                 slot.state = PoolSlotState.IDLE
                 logger.info("槽位 %d 回到 IDLE", slot_index)
-
-    # ── 技能分发 ────────────────────────────────────────────────────────
-
-    async def distribute_skills(self, slot: PoolSlot, session_type: str) -> None:
-        """按 session_type 把所需技能注入容器技能目录（backend 侧分发）。
-
-        技能清单由技能注册表统一解析（registry.resolve_skill_names：通用
-        技能 read-document 恒注入，其余按 session_type 含 depends_on 依赖）。
-        池容器不挂载 /skills 全量源——由 backend 从自身 /skills 打包注入，
-        容器内严格只有当前会话所需技能。
-        """
-        skill_names = resolve_skill_names(session_type)
-        if not skill_names:
-            logger.info("会话类型 %s 无技能可分发", session_type)
-            return
-        await put_skills(self._docker, slot.container_name, skill_names)
 
     # ── 查询 ────────────────────────────────────────────────────────────
 
