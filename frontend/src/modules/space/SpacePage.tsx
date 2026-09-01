@@ -1,48 +1,78 @@
 // 个人空间（spec design-agent-space）：tab 派生自 AgentRegistry，
 // 数据一律经 ArtifactProvider.aggregate 聚合，按能力域展示产物卡片。
-//
-// 改版要点（change: redesign-frontend-space）：
-// - 缩略图由「能力域渐变块」升级为产物真实内容（SVG 直渲 / HTML 快照 / 视频首帧）
-// - 新增检索与排序（前端对已加载列表执行，不新增后端参数）
-// - 加载态 Skeleton、空态 EmptyState（区分无数据 / 搜索无结果 / 加载失败）
-// - 分页改 ellipsis（≤7 个页码按钮）；网格回到纯 CSS auto-fill（删除 JS 测量）
 
 import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
+  type CSSProperties,
 } from 'react';
 import { HtmlPreview } from '../../components/Artifact/HtmlPreview';
 import { ModalShell } from '../../components/Common/ModalShell';
-import {
-  Badge,
-  Button,
-  EmptyState,
-  SearchInput,
-  Select,
-  Skeleton,
-} from '../../components/ui';
 import { listAgents } from '../../platform/registry';
 import type { AgentDescriptor, ArtifactRef } from '../../platform/types';
 import { moduleIconFor } from '../../shared/moduleIcon';
 import { formatSessionTime } from '../../utils/format';
 import { MediaPlayer } from '../workspace/MediaPlayer';
-import { AssetThumb } from './AssetThumb';
 import { pageCount, pageSlice } from './paging';
 import { thumbTypeLabel } from './spaceLabels';
 import { useAgentAssets } from './useVideoAssets';
 
-/** 记住用户上次访问的 tab（localStorage 持久化）。 */
+/** agent.id → 缩略图渐变类（thumb-ui/thumb-drawio/thumb-video）。 */
+const THUMB_CLASS: Record<string, string> = {
+  'ui-prototype': 'thumb-ui',
+  'drawio-diagram': 'thumb-drawio',
+  'video-generation': 'thumb-video',
+};
+
+/** 个人空间记住用户上次访问的 tab（localStorage 持久化）。 */
 const SPACE_TAB_KEY = 'design-agent.space.active-tab';
 
-/** 排序方式。 */
-type SortKey = 'recent' | 'name';
+/**
+ * 自适应网格列数：callback ref 在网格元素挂载时（无论数据何时加载完）即测量一次，
+ * 再用 ResizeObserver 跟随容器宽度变化重排，结果写 inline style 覆盖 CSS auto-fill。
+ * 相比 useLayoutEffect + 固定 ref：网格元素晚于 effect 挂载时（loading 先行），
+ * 后者会因 deps 不变而永不重跑、列数永远停在初始 1，导致全部单列。
+ */
+function useGridColumns<T extends HTMLElement>(minCardWidth: number, gap: number) {
+  const [cols, setCols] = useState(1);
+  const roRef = useRef<ResizeObserver | null>(null);
 
-const SORT_OPTIONS = [
-  { value: 'recent', label: '最近完成' },
-  { value: 'name', label: '名称 A-Z' },
-];
+  const gridRef = useCallback(
+    (el: T | null) => {
+      // 元素卸载或 ref 重绑时，先断开旧的观察器
+      roRef.current?.disconnect();
+      roRef.current = null;
+      if (!el) return;
+      const update = () => {
+        const width = el.clientWidth;
+        const n = Math.max(1, Math.floor((width + gap) / (minCardWidth + gap)));
+        setCols((prev) => (prev === n ? prev : n));
+      };
+      update();
+      const ro = new ResizeObserver(update);
+      ro.observe(el);
+      roRef.current = ro;
+    },
+    [minCardWidth, gap],
+  );
+
+  // 组件卸载时断开观察，避免泄漏
+  useEffect(
+    () => () => {
+      roRef.current?.disconnect();
+      roRef.current = null;
+    },
+    [],
+  );
+
+  return {
+    ref: gridRef,
+    gridStyle: { gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` } as CSSProperties,
+  };
+}
 
 const DownloadGlyph = (
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -51,22 +81,6 @@ const DownloadGlyph = (
     <line x1="12" y1="15" x2="12" y2="3" />
   </svg>
 );
-
-/**
- * ellipsis 分页序列：最多 7 项，首末页常驻，间隔 >1 用 '…' 占位。
- * 不导出（避免 react-refresh/only-export-components 告警；仅本文件使用）。
- */
-function pageItems(current: number, total: number): Array<number | '…'> {
-  if (total <= 7) return Array.from({ length: total }, (_, i) => i + 1);
-  const items: Array<number | '…'> = [1];
-  const start = Math.max(2, current - 1);
-  const end = Math.min(total - 1, current + 1);
-  if (start > 2) items.push('…');
-  for (let i = start; i <= end; i += 1) items.push(i);
-  if (end < total - 1) items.push('…');
-  items.push(total);
-  return items;
-}
 
 function AssetCard({
   agent,
@@ -81,13 +95,15 @@ function AssetCard({
 }) {
   const downloadUrl = agent.providers.artifacts.downloadUrl(refItem);
   const streamUrl = agent.providers.artifacts.streamUrl(refItem);
+  const ThumbIcon = moduleIconFor(agent.id);
 
   return (
     <div className="space-card view-fade-in" style={{ animationDelay: `${index * 0.05}s` }}>
       <div
-        className="space-card-thumb-wrap"
+        className={`space-card-thumb ${THUMB_CLASS[agent.id] ?? 'thumb-video'}`}
         role={streamUrl ? 'button' : undefined}
         tabIndex={streamUrl ? 0 : undefined}
+        style={streamUrl ? { cursor: 'pointer' } : undefined}
         onClick={() => {
           if (streamUrl) onPreview(refItem);
         }}
@@ -98,7 +114,9 @@ function AssetCard({
           }
         }}
       >
-        <AssetThumb agent={agent} refItem={refItem} />
+        <div className="thumb-deco" />
+        <div className="thumb-deco2" />
+        <ThumbIcon />
         <span className="thumb-type">{thumbTypeLabel(refItem.mediaType)}</span>
       </div>
       <div className="space-card-body">
@@ -159,15 +177,10 @@ function AssetPreviewBody({
     return <HtmlPreview key={turnIndex} sid={sid} turnIndex={turnIndex} compact />;
   }
   return (
-    <EmptyState
-      title="该产物类型暂不支持内嵌预览"
-      description="请使用「下载」按钮获取文件"
-      action={
-        <Button variant="secondary" size="sm" onClick={onDownload}>
-          下载
-        </Button>
-      }
-    />
+    <div className="video-placeholder">
+      <div className="video-placeholder-title">该产物类型暂不支持内嵌预览</div>
+      <div className="video-placeholder-text">请使用「下载」按钮获取文件</div>
+    </div>
   );
 }
 
@@ -180,159 +193,105 @@ function AgentAssetsTab({
 }) {
   const { refs, loading, error } = useAgentAssets(agent);
   const [page, setPage] = useState(1);
-  const [keyword, setKeyword] = useState('');
-  const [sort, setSort] = useState<SortKey>('recent');
   const [previewRef, setPreviewRef] = useState<ArtifactRef | null>(null);
+  const { ref: gridRef, gridStyle } = useGridColumns<HTMLDivElement>(160, 12);
 
   // 聚合完成后回填 tab 计数徽章
   useEffect(() => {
     if (!loading && !error) onCount?.(refs.length);
   }, [loading, error, refs.length, onCount]);
 
-  // 检索 + 排序（前端对已加载列表执行；后端列表接口不支持关键词）
-  const visible = useMemo(() => {
-    const kw = keyword.trim().toLowerCase();
-    const list = kw
-      ? refs.filter((r) => (r.name ?? '').toLowerCase().includes(kw))
-      : [...refs];
-    if (sort === 'name') {
-      list.sort((a, b) => (a.name ?? '').localeCompare(b.name ?? '', 'zh-Hans-CN'));
-    } else {
-      list.sort((a, b) => +new Date(b.finishedAt ?? 0) - +new Date(a.finishedAt ?? 0));
-    }
-    return list;
-  }, [refs, keyword, sort]);
-
-  // 过滤/排序变化后页码回到第 1 页
-  useEffect(() => {
-    setPage(1);
-  }, [keyword, sort, agent.id]);
-
-  const totalPages = pageCount(visible.length);
-  const safePage = Math.min(Math.max(1, page), Math.max(1, totalPages));
-  const pageRefs = useMemo(() => pageSlice(visible, safePage), [visible, safePage]);
+  const totalPages = pageCount(refs.length);
+  const safePage = Math.min(page, totalPages);
+  const pageRefs = useMemo(() => pageSlice(refs, safePage), [refs, safePage]);
   const previewSrc = previewRef ? agent.providers.artifacts.streamUrl(previewRef) : null;
 
   if (loading) {
     return (
-      <div className="space-skeletons" role="status" aria-label="加载产物列表">
-        {Array.from({ length: 8 }, (_, i) => (
-          <div className="space-card" key={i}>
-            <Skeleton variant="rect" height={150} />
-            <div className="space-card-body">
-              <Skeleton variant="text" />
-              <Skeleton variant="text" width="40%" />
-            </div>
-          </div>
-        ))}
+      <div className="space-empty" role="status">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
+          <circle cx="12" cy="12" r="10" />
+          <polyline points="12 6 12 12 16 14" />
+        </svg>
+        <div className="space-empty-text">正在加载{agent.spaceTabLabel}历史记录…</div>
       </div>
     );
   }
 
   if (error) {
     return (
-      <EmptyState
-        role="alert"
-        title={`加载失败：${error}`}
-        description="请稍后重试，或切换其他分类"
-      />
+      <div className="space-empty" role="alert">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
+          <circle cx="12" cy="12" r="10" />
+          <line x1="12" y1="8" x2="12" y2="12" />
+          <line x1="12" y1="16" x2="12.01" y2="16" />
+        </svg>
+        <div className="space-empty-text">加载失败：{error}</div>
+      </div>
+    );
+  }
+
+  if (refs.length === 0) {
+    return (
+      <div className="space-empty">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
+          <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
+        </svg>
+        <div className="space-empty-text">暂无{agent.spaceTabLabel}历史记录</div>
+      </div>
     );
   }
 
   return (
     <>
-      <div className="space-toolbar">
-        <SearchInput
-          size="sm"
-          value={keyword}
-          ariaLabel="在当前分类内搜索"
-          placeholder="在当前分类内搜索"
-          onChange={(e) => setKeyword(e.target.value)}
-          onClear={() => setKeyword('')}
-        />
-        <Select
-          value={sort}
-          onChange={(v) => setSort(v as SortKey)}
-          options={SORT_OPTIONS}
-          ariaLabel="排序方式"
-          minWidth={140}
-        />
-        <Badge tone="neutral" size="sm">
-          共 {visible.length} 条
-        </Badge>
+      <div className="space-grid" ref={gridRef} style={gridStyle}>
+        {pageRefs.map((ref, i) => (
+          <AssetCard
+            key={`${ref.sessionId}-${ref.turnIndex}`}
+            agent={agent}
+            refItem={ref}
+            index={i}
+            onPreview={setPreviewRef}
+          />
+        ))}
       </div>
-
-      {visible.length === 0 ? (
-        keyword.trim() ? (
-          <EmptyState
-            title={`未找到匹配「${keyword.trim()}」的产物`}
-            description="可尝试其他关键词，或切换分类"
-            action={
-              <Button variant="secondary" size="sm" onClick={() => setKeyword('')}>
-                清除搜索
-              </Button>
-            }
-          />
-        ) : (
-          <EmptyState
-            title={`暂无${agent.spaceTabLabel}历史记录`}
-            description="在对应模块中完成一轮对话并产出作品后，会出现在这里"
-          />
-        )
-      ) : (
-        <div className="space-grid">
-          {pageRefs.map((ref, i) => (
-            <AssetCard
-              key={`${ref.sessionId}-${ref.turnIndex}`}
-              agent={agent}
-              refItem={ref}
-              index={i}
-              onPreview={setPreviewRef}
-            />
-          ))}
-        </div>
-      )}
 
       {totalPages > 1 && (
         <div className="space-pagination">
-          <Button
-            variant="secondary"
-            size="sm"
+          <button
+            type="button"
+            className="space-page-btn"
             aria-label="上一页"
             disabled={safePage <= 1}
             onClick={() => setPage(safePage - 1)}
           >
-            上一页
-          </Button>
-          {pageItems(safePage, totalPages).map((item, idx) =>
-            item === '…' ? (
-              <span key={`gap-${idx}`} className="space-page-gap" aria-hidden="true">
-                …
-              </span>
-            ) : (
-              <Button
-                key={item}
-                variant={item === safePage ? 'primary' : 'secondary'}
-                size="sm"
-                aria-label={`第 ${item} 页`}
-                aria-current={item === safePage ? 'page' : undefined}
-                onClick={() => setPage(item)}
-              >
-                {item}
-              </Button>
-            ),
-          )}
-          <Button
-            variant="secondary"
-            size="sm"
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <polyline points="15 18 9 12 15 6" />
+            </svg>
+          </button>
+          {Array.from({ length: totalPages }, (_, i) => i + 1).map((p) => (
+            <button
+              key={p}
+              type="button"
+              className={`space-page-btn${p === safePage ? ' active' : ''}`}
+              onClick={() => setPage(p)}
+            >
+              {p}
+            </button>
+          ))}
+          <button
+            type="button"
+            className="space-page-btn"
             aria-label="下一页"
             disabled={safePage >= totalPages}
             onClick={() => setPage(safePage + 1)}
           >
-            下一页
-          </Button>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <polyline points="9 18 15 12 9 6" />
+            </svg>
+          </button>
           <span className="space-page-info">
-            第 {safePage}/{totalPages} 页
+            共 {refs.length} 条记录，第 {safePage}/{totalPages} 页
           </span>
         </div>
       )}
@@ -348,14 +307,6 @@ function AgentAssetsTab({
           containerStyle={{ width: 'min(960px, 100%)' }}
           closeOnOverlayClick
         >
-          <div className="preview-modal-header">
-            <span className="preview-modal-title" title={previewRef.name}>
-              {previewRef.name}
-            </span>
-            <Badge tone="neutral" size="sm">
-              {thumbTypeLabel(previewRef.mediaType)}
-            </Badge>
-          </div>
           <AssetPreviewBody
             src={previewSrc}
             mediaType={previewRef.mediaType}
@@ -368,20 +319,25 @@ function AgentAssetsTab({
           />
           <div className="mt-3 flex items-center justify-center gap-3">
             {!previewRef.mediaType.startsWith('video/') && (
-              <Button
-                variant="secondary"
-                size="sm"
+              <button
+                type="button"
                 onClick={() => {
                   const url = agent.providers.artifacts.downloadUrl(previewRef);
                   if (url) window.open(url, '_blank', 'noopener');
                 }}
+                className="preview-modal-close rounded-lg border border-white/40 px-4 py-1.5 text-sm text-white hover:bg-white/10"
               >
                 下载
-              </Button>
+              </button>
             )}
-            <Button variant="ghost" size="sm" onClick={() => setPreviewRef(null)}>
+            <button
+              type="button"
+              aria-label="关闭预览"
+              onClick={() => setPreviewRef(null)}
+              className="preview-modal-close rounded-lg border border-white/40 px-4 py-1.5 text-sm text-white hover:bg-white/10"
+            >
               关闭
-            </Button>
+            </button>
           </div>
         </ModalShell>
       )}
@@ -391,7 +347,7 @@ function AgentAssetsTab({
 
 export function SpacePage() {
   const agents = listAgents();
-  // 默认激活第一个能力域 tab，并记住用户上次访问的 tab
+  // 默认激活第一个能力域 tab（原型页面设计），并记住用户上次访问的 tab
   const [activeId, setActiveId] = useState<string>(() => {
     const saved = localStorage.getItem(SPACE_TAB_KEY);
     return saved && agents.some((a) => a.id === saved) ? saved : agents[0].id;
@@ -402,9 +358,7 @@ export function SpacePage() {
   const activeAgentId = activeAgent.id;
   const handleCount = useCallback(
     (count: number) =>
-      setCounts((prev) =>
-        prev[activeAgentId] === count ? prev : { ...prev, [activeAgentId]: count },
-      ),
+      setCounts((prev) => (prev[activeAgentId] === count ? prev : { ...prev, [activeAgentId]: count })),
     [activeAgentId],
   );
 

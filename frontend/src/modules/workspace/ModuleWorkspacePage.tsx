@@ -15,7 +15,6 @@ import { deleteSessionFile, getSession, uploadSessionFile } from '../../api/sess
 import { recordModuleAccess } from '../../api/stats';
 import { ChatView } from '../../components/Chat/ChatView';
 import { PolicySelector } from '../../components/Chat/PolicySelector';
-import { Badge, Tooltip } from '../../components/ui';
 import { WorkspaceFilesPanel } from '../../components/Session/WorkspaceFilesPanel';
 import { useConversation } from '../../hooks/useConversation';
 import { requestSessionListRefresh, useSessionList } from '../../hooks/useSessionList';
@@ -40,27 +39,6 @@ import { extractArtifactTurns, resolveActiveTurn } from './artifactTurns';
 /** 终态提示文案：closed 仅可回看历史。 */
 const TERMINAL_NOTICE: Partial<Record<SessionStatus, string>> = {
   closed: '会话已关闭，不可再对话；历史消息与文件仍可回看',
-};
-
-/** 执行策略展示名（与 openharness 一一对应）。 */
-const POLICY_LABEL: Record<string, string> = {
-  full_auto: '全自动',
-  default: '交互审批',
-};
-
-/** WS 连接状态 → 徽标语义（对话头部元信息行）。 */
-const WS_META: Record<string, { tone: 'success' | 'warning' | 'error' | 'neutral'; text: string }> = {
-  ready: { tone: 'success', text: '已连接' },
-  connecting: { tone: 'warning', text: '连接中' },
-  reconnecting: { tone: 'warning', text: '连接中' },
-  failed: { tone: 'error', text: '连接异常' },
-  auth_failed: { tone: 'error', text: '连接异常' },
-  session_closed: { tone: 'error', text: '连接异常' },
-  session_not_found: { tone: 'error', text: '连接异常' },
-  rate_limited: { tone: 'error', text: '连接异常' },
-  quota_exceeded: { tone: 'error', text: '连接异常' },
-  evicted: { tone: 'neutral', text: '已释放' },
-  closed: { tone: 'neutral', text: '未连接' },
 };
 
 /** 功能性生命周期提示（不展示内部状态值，只说明当前可交互性）。
@@ -515,37 +493,8 @@ export function ModuleWorkspacePage() {
         {session && currentId ? (
           <>
             <div className="chat-header">
-              <div className="chat-header-main">
-                <div
-                  className="chat-header-title"
-                  style={{ display: 'flex', alignItems: 'center', gap: 10 }}
-                >
-                  {sessionDisplayTitle(session.title, agent)}
-                </div>
-                {/* 元信息行：模型为偏好值（随下次提交生效），策略需 detail 就绪后才展示 */}
-                <div className="chat-header-meta">
-                  <Tooltip content="模型为选择偏好，将在下次提交时生效">
-                    <Badge tone="neutral" size="sm">
-                      模型：{selectedModel ?? '后端默认'}
-                    </Badge>
-                  </Tooltip>
-                  {session.permission_policy && (
-                    <Badge tone="neutral" size="sm">
-                      策略：{POLICY_LABEL[session.permission_policy] ?? session.permission_policy}
-                    </Badge>
-                  )}
-                  <Badge tone="neutral" size="sm">
-                    {session.turn_count} 轮
-                  </Badge>
-                  {(() => {
-                    const meta = WS_META[wsStatus] ?? { tone: 'neutral' as const, text: wsStatus };
-                    return (
-                      <Badge tone={meta.tone} size="sm" dot>
-                        {meta.text}
-                      </Badge>
-                    );
-                  })()}
-                </div>
+              <div className="chat-header-title" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                {sessionDisplayTitle(session.title, agent)}
               </div>
               <div className="chat-header-right">
                 {agent?.providers.workspace && (

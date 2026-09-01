@@ -3,8 +3,8 @@
 // - 助手：无气泡、通栏排版，头像 + 名称引导阅读
 // - 系统：居中轻提示；工具：状态条（ToolCallCard）
 
-import { memo, useState } from 'react';
-import { AlertTriangle, Check, Copy, Info, Pencil, XCircle } from 'lucide-react';
+import { memo } from 'react';
+import { AlertTriangle, Info, Pencil, XCircle } from 'lucide-react';
 import { useLocation } from 'react-router-dom';
 import { getAgentByRoute } from '../../platform/registry';
 import { useConversationStore } from '../../store/conversationStore';
@@ -15,21 +15,6 @@ import { AssistantStream } from './AssistantStream';
 import { HIDDEN_TOOLS, ToolCallCard } from './ToolCallCard';
 import { QuestionCard } from './QuestionCard';
 import { ApprovalCard } from './ApprovalCard';
-
-/** HH:mm 时钟时间（消息头时间戳）。 */
-function clockTime(ts: number): string {
-  const d = new Date(ts);
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-}
-
-/** 复制到剪贴板，失败静默（非安全上下文不可用）。 */
-async function copyText(text: string): Promise<void> {
-  try {
-    await navigator.clipboard.writeText(text);
-  } catch {
-    // ignore
-  }
-}
 
 const SYSTEM_META = {
   info: { Icon: Info, className: 'text-accent' },
@@ -56,8 +41,6 @@ export const MessageBubble = memo(function MessageBubble({
   const failedMsgId = useConversationStore(
     (s) => s.conversations[sid]?.lastFailed?.msgId ?? null,
   );
-  /** 复制成功态（1.5s 后复位，仅作轻量反馈）。 */
-  const [copied, setCopied] = useState(false);
 
   if (message.kind === 'tool') {
     // 只读类内部操作（read_file/grep/glob 等）不进入对话流：
@@ -146,26 +129,6 @@ export const MessageBubble = memo(function MessageBubble({
           设
         </span>
         <span className="msg-agent-name">设计智能体</span>
-        <time
-          className="msg-agent-time"
-          dateTime={new Date(message.createdAt).toISOString()}
-        >
-          {clockTime(message.createdAt)}
-        </time>
-        <button
-          type="button"
-          className="msg-agent-copy"
-          aria-label="复制助手回复"
-          title="复制"
-          onClick={() => {
-            void copyText(message.text).then(() => {
-              setCopied(true);
-              window.setTimeout(() => setCopied(false), 1500);
-            });
-          }}
-        >
-          {copied ? <Check size={12} /> : <Copy size={12} />}
-        </button>
       </div>
       <div className="msg-agent-body">
         <AssistantStream text={message.text} streaming={message.streaming} />
