@@ -1,6 +1,6 @@
 ---
 name: media-use
-description: Agent Media OS, the single skill for every media need in a HyperFrames project. Resolve BGM, SFX, image, icon, brand logo, voice, color grade, or LUT into a frozen local file or paste-ready block + ledger record (one verb, `resolve`); generate via TTS / music / image models when the catalog misses; produce voiceover, transcription, captions, and background removal through one shared audio engine; operate on media (cut / reframe / transform); and reuse assets across projects. Also use for vague feedback that real footage looks dark, flat, boring, should feel retro/camcorder/print/ASCII, needs privacy, or needs a media reveal.
+description: Agent Media OS, the single skill for every media need in a HyperFrames project. Resolve BGM, SFX, image, icon, brand logo, voice, color grade, or LUT into a frozen local file or paste-ready block + ledger record (one verb, `resolve`); generate via TTS / music / image models when the catalog misses; produce voiceover (local QwenTTS when `$QWENTTS_URL` set, highest priority), transcription (remote QwenASR first when `$QWENASR_URL` set), captions, and background removal through one shared audio engine; operate on media (cut / reframe / transform); and reuse assets across projects. Also use for vague feedback that real footage looks dark, flat, boring, should feel retro/camcorder/print/ASCII, needs privacy, or needs a media reveal.
 ---
 
 # media-use
@@ -24,7 +24,7 @@ Returns one line: `resolved <id> → <path> (<type>, <metadata>)`. All search no
 | `image` | photos, backgrounds (HeyGen asset search, 75k+ vectors)                             |
 | `icon`  | icons, symbols (transparent)                                                        |
 | `logo`  | official brand marks (svgl → simple-icons → GitHub avatar → favicon; never redrawn) |
-| `voice` | TTS voiceover (HeyGen free-usage path; optional local Kokoro)                       |
+| `voice` | TTS voiceover (local **QwenTTS** when `$QWENTTS_URL` set, highest priority; HeyGen free-usage path; optional local Kokoro) |
 | `grade` | measured correction candidate; broad polish/stylization follows Media Treatments    |
 | `lut`   | user-provided or explicitly chosen reusable validated `.cube` file                  |
 
