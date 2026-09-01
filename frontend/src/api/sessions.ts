@@ -16,7 +16,6 @@ import type {
   TurnResponse,
   UploadDocResponse,
   UserStats,
-  WorkspaceFileListResponse,
 } from '../types/api';
 
 export async function createSession(body: SessionCreateRequest): Promise<SessionResponse> {
@@ -87,30 +86,6 @@ export async function getSessionMinioHistory(sid: string): Promise<Record<string
 /** List all archived sessions for the current tenant directly from MinIO. */
 export async function listMinioSessions(): Promise<Record<string, unknown>[]> {
   return api.get(`${API_BASE_PATH}/v1/sessions/minio-sessions`).json<Record<string, unknown>[]>();
-}
-
-/** 工作区文件列表（§2.8，page_token 游标分页 + prefix 前缀过滤，F5.2）。 */
-export async function listWorkspaceFiles(
-  sid: string,
-  params?: { limit?: number; page_token?: string; prefix?: string },
-): Promise<WorkspaceFileListResponse> {
-  const searchParams = new URLSearchParams();
-  if (params?.limit !== undefined) searchParams.set('limit', String(params.limit));
-  if (params?.page_token) searchParams.set('page_token', params.page_token);
-  if (params?.prefix) searchParams.set('prefix', params.prefix);
-  return api
-    .get(`${API_BASE_PATH}/v1/sessions/${sid}/workspace/files`, { searchParams })
-    .json<WorkspaceFileListResponse>();
-}
-
-/**
- * 工作区单文件下载直链（F5.4）：path 逐段 encode、
- * 保留 / 分隔；<a download> 导航由浏览器跟随后端 presigned 302。
- * API Key 认证已移除——不再需要 ?api_key= 查询参数。
- */
-export function workspaceFileUrl(sid: string, path: string): string {
-  const encodedPath = path.split('/').map(encodeURIComponent).join('/');
-  return `${API_BASE_PATH}/v1/sessions/${sid}/workspace/files/${encodedPath}`;
 }
 
 /** 上传需求说明文档（pdf/docx/pptx/html）：后端保存源文件，Agent 在对话中调用 read-document 技能解析。 */

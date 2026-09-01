@@ -64,28 +64,6 @@ export interface TurnListResponse {
   total: number;
 }
 
-/** 工作区文件条目（§2.8）。 */
-export interface WorkspaceFileEntry {
-  path: string;
-  size: number;
-  mtime: string;
-  /** 仅 archive 源。 */
-  etag?: string | null;
-}
-
-export type WorkspaceFileSource = 'live' | 'archive' | 'none';
-
-export interface WorkspaceFileListResponse {
-  source: WorkspaceFileSource;
-  /** 会话 LIVE/IDLE 但走了 archive 源（跨节点）：快照至多落后一个 turn。 */
-  stale: boolean;
-  sync_seq: number | null;
-  last_synced_at: string | null;
-  total: number;
-  files: WorkspaceFileEntry[];
-  next_page_token: string | null;
-}
-
 export interface DeleteResponse {
   session_id: string;
   status: SessionStatus;

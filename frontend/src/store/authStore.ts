@@ -51,11 +51,26 @@ export interface GuipUserInfo {
   loginName: string;
   linkedOrgName: string;
   linkedOrgId: number;
+  /** 头像图片地址；GUIP 未下发时为空串，UI 回退为文字徽标「用户」。 */
+  avatarUrl: string;
 }
+
+/** 头像字段候选键：各 GUIP 版本下发字段名不一，逐个探测取首个字符串值。 */
+const AVATAR_KEYS = ['avatarUrl', 'avatar', 'photo', 'photoUrl', 'headImg', 'headIcon'] as const;
 
 /** 从 GUIP globalInfo 或降级默认值提取用户信息。 */
 export function extractUserInfo(info: GuipGlobalInfo | null | undefined): Omit<GuipUserInfo, never> {
   const u = info?.userInfo;
+  let avatarUrl = '';
+  if (u) {
+    for (const key of AVATAR_KEYS) {
+      const v = u[key];
+      if (typeof v === 'string' && v.trim()) {
+        avatarUrl = v;
+        break;
+      }
+    }
+  }
   return {
     userId: u?.userId ?? 0,
     userCode: u?.userCode ?? '',
@@ -63,6 +78,7 @@ export function extractUserInfo(info: GuipGlobalInfo | null | undefined): Omit<G
     loginName: u?.loginName ?? '',
     linkedOrgName: u?.linkedOrgName ?? '',
     linkedOrgId: u?.linkedOrgId ?? 0,
+    avatarUrl,
   };
 }
 

@@ -1,18 +1,19 @@
 // 消息气泡（对话页重设计 2026-08）：
-// - 用户：右侧紧凑气泡，失败轮悬停出现「编辑」按钮（原文回填输入栏，改后重提）
-// - 助手：无气泡、通栏排版，头像 + 名称引导阅读
-// - 系统：居中轻提示；工具：状态条（ToolCallCard）
+// - 用户：右侧紧凑气泡 + 头像，失败轮出现「编辑」按钮（原文回填输入栏，改后重提）
+// - 助手：左侧头像 + 名称，正文同样包进气泡（与用户消息对称）
+// - 系统：居中轻提示；工具调用由 MessageList 聚合为可折叠的「执行过程」组
 
 import { memo } from 'react';
 import { AlertTriangle, Info, Pencil, XCircle } from 'lucide-react';
 import { useLocation } from 'react-router-dom';
 import { getAgentByRoute } from '../../platform/registry';
+import { useAuthStore } from '../../store/authStore';
 import { useConversationStore } from '../../store/conversationStore';
 import type { Message } from '../../types/conversation';
 import type { ApprovalReply } from '../../types/ws';
 import { ArtifactCard } from '../Artifact/ArtifactCard';
 import { AssistantStream } from './AssistantStream';
-import { HIDDEN_TOOLS, ToolCallCard } from './ToolCallCard';
+import { Avatar } from './Avatar';
 import { QuestionCard } from './QuestionCard';
 import { ApprovalCard } from './ApprovalCard';
 
@@ -37,23 +38,14 @@ export const MessageBubble = memo(function MessageBubble({
 }) {
   // 消息内嵌产物按能力域媒体类型渲染（video / image / html）
   const mediaType = getAgentByRoute(useLocation().pathname)?.artifactMediaTypes[0] ?? 'video/mp4';
+  /** 智能体头像（能力域可配置；未配置时 Avatar 回退为文字徽标「设计」）。 */
+  const agentAvatar = getAgentByRoute(useLocation().pathname)?.avatar || undefined;
+  /** 用户头像（GUIP 下发；未下发时回退为文字徽标「用户」）。 */
+  const userAvatar = useAuthStore((s) => s.guipUser?.avatarUrl || undefined);
   // 失败轮的用户消息（编辑按钮定位）
   const failedMsgId = useConversationStore(
     (s) => s.conversations[sid]?.lastFailed?.msgId ?? null,
   );
-
-  if (message.kind === 'tool') {
-    // 只读类内部操作（read_file/grep/glob 等）不进入对话流：
-    // 内部路径与探索过程属实现细节，对用户只有噪音。
-    if (HIDDEN_TOOLS.has(message.toolCall.toolName)) {
-      return null;
-    }
-    return (
-      <div className="chat-col">
-        <ToolCallCard toolCall={message.toolCall} />
-      </div>
-    );
-  }
 
   if (message.kind === 'question') {
     return (
@@ -111,35 +103,35 @@ export const MessageBubble = memo(function MessageBubble({
           <div className="msg-user-bubble">
             <p>{message.text}</p>
           </div>
+          <Avatar variant="user" fallback="用户" src={userAvatar} />
         </div>
       </div>
     );
   }
 
-  // assistant：无气泡通栏排版；已完结的空消息（无正文）不渲染——
+  // assistant：左侧头像 + 气泡排版；已完结的空消息（无正文）不渲染——
   // 避免历史数据/异常帧产生的空消息渲染出孤立头像（兜底，正常路径
   // 已由 store 层过滤空增量）。
+  if (message.kind !== 'assistant') return null;
   if (!message.text && !message.streaming) {
     return null;
   }
   return (
-    <div className="chat-col">
-      <div className="msg-agent-head">
-        <span className="msg-agent-avatar" aria-hidden>
-          设
-        </span>
+    <div className="chat-col msg-agent-row">
+      <Avatar variant="agent" fallback="设计" src={agentAvatar} />
+      <div className="msg-agent-wrap">
         <span className="msg-agent-name">设计智能体</span>
-      </div>
-      <div className="msg-agent-body">
-        <AssistantStream text={message.text} streaming={message.streaming} />
-        {message.hasArtifact && message.turnIndex >= 0 && (
-          <ArtifactCard
-            sid={sid}
-            turnIndex={message.turnIndex}
-            mediaType={mediaType}
-            onOpen={onOpenArtifact}
-          />
-        )}
+        <div className="msg-agent-bubble">
+          <AssistantStream text={message.text} streaming={message.streaming} />
+          {message.hasArtifact && message.turnIndex >= 0 && (
+            <ArtifactCard
+              sid={sid}
+              turnIndex={message.turnIndex}
+              mediaType={mediaType}
+              onOpen={onOpenArtifact}
+            />
+          )}
+        </div>
       </div>
     </div>
   );

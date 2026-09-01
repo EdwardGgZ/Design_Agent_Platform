@@ -49,7 +49,7 @@ export async function loadMoreSessions(sessionType?: string): Promise<void> {
     useSessionStore
       .getState()
       .applyListPage(resp.items, { total: resp.total, offset }, 'append');
-  } catch (err) {
+  } catch {
     useUiStore.getState().showBanner('error', '加载更多会话失败，请重试');
   } finally {
     useSessionStore.getState().setLoadingMore(false);

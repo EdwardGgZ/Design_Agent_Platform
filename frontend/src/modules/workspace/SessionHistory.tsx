@@ -14,7 +14,7 @@ import { useSessionStore } from '../../store/sessionStore';
 import { formatRelativeTime } from '../../utils/format';
 
 /** 列表项展示名：后端未提供标题时回退「新会话」。 */
-export function sessionDisplayName(title: string | null | undefined): string {
+function sessionDisplayName(title: string | null | undefined): string {
   return (title ?? '').trim() || '新会话';
 }
 

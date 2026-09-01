@@ -98,9 +98,14 @@ export function ArtifactPreview({
 }: ArtifactPreviewProps) {
   const playable = open && sid !== null && activeTurn !== null;
   const isVideo = mediaType.startsWith('video/');
+  // html 产物：面板加宽（wide），让等比缩放后的网页预览卡片更大
+  const isHtml = mediaType.startsWith('text/html');
 
   return (
-    <aside className={`panel-preview${open ? ' expanded' : ''}`} aria-label="产物预览面板">
+    <aside
+      className={`panel-preview${open ? ' expanded' : ''}${isHtml ? ' wide' : ''}`}
+      aria-label="产物预览面板"
+    >
       <div className="video-preview">
         <div className="video-preview-header">
           <div className="video-preview-title">

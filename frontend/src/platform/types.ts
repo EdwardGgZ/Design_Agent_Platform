@@ -180,28 +180,6 @@ export interface ArtifactProvider {
   downloadUrl(ref: ArtifactRef): string | null;
 }
 
-// ---- 工作区域 ----
-
-export interface WorkspaceFile {
-  path: string;
-  size: number;
-  modified_at?: string | null;
-}
-
-export interface WorkspaceFilePage {
-  files: WorkspaceFile[];
-  next_page_token?: string | null;
-}
-
-/** 工作区域 provider：listFiles/fileUrl。 */
-export interface WorkspaceProvider {
-  listFiles(
-    sessionId: string,
-    params?: { limit?: number; page_token?: string; prefix?: string },
-  ): Promise<WorkspaceFilePage>;
-  fileUrl(sessionId: string, path: string): string | null;
-}
-
 // ---- 能力域描述符（AgentRegistry）----
 
 export type AgentMaturity = 'ga' | 'demo' | 'stub';
@@ -226,7 +204,6 @@ export interface AgentCapabilities {
 export interface AgentProviders {
   session: SessionProvider;
   artifacts: ArtifactProvider;
-  workspace?: WorkspaceProvider;
 }
 
 export interface AgentDescriptor {
@@ -252,6 +229,8 @@ export interface AgentDescriptor {
   page: ComponentType;
   /** 个人空间 tab 图标（可选，SpacePage 派生用）。 */
   spaceTabLabel?: string;
+  /** 智能体头像图片地址（可选，对话区助手头像用；未配置回退为文字徽标「设计」）。 */
+  avatar?: string;
   /** 初始「开始会话」页示例提示词（可选，点击填充输入框）。 */
   examples?: string[];
 }

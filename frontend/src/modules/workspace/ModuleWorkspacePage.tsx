@@ -15,7 +15,6 @@ import { deleteSessionFile, getSession, uploadSessionFile } from '../../api/sess
 import { recordModuleAccess } from '../../api/stats';
 import { ChatView } from '../../components/Chat/ChatView';
 import { PolicySelector } from '../../components/Chat/PolicySelector';
-import { WorkspaceFilesPanel } from '../../components/Session/WorkspaceFilesPanel';
 import { useConversation } from '../../hooks/useConversation';
 import { requestSessionListRefresh, useSessionList } from '../../hooks/useSessionList';
 import { useTurnHistory } from '../../hooks/useTurnHistory';
@@ -385,7 +384,6 @@ export function ModuleWorkspacePage() {
     });
   };
 
-  const [filesOpen, setFilesOpen] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [activeTurn, setActiveTurn] = useState<number | null>(null);
   // 用户主动钉选某历史轮（在「当前 artifact 集合」下保持；新产物轮到达后由下方 effect 解除）
@@ -393,9 +391,8 @@ export function ModuleWorkspacePage() {
   // 上次已知 latestArtifact，用于检测「新产物轮到达」并解除钉选、自动跟随最新
   const lastLatestRef = useRef<number | null>(null);
 
-  // 切会话：关闭文件抽屉与预览面板、清空预览轮次与钉选态，并复位首条消息创建态
+  // 切会话：关闭预览面板、清空预览轮次与钉选态，并复位首条消息创建态
   useEffect(() => {
-    setFilesOpen(false);
     setPreviewOpen(false);
     setActiveTurn(null);
     setCreating(false);
@@ -497,15 +494,6 @@ export function ModuleWorkspacePage() {
                 {sessionDisplayTitle(session.title, agent)}
               </div>
               <div className="chat-header-right">
-                {agent?.providers.workspace && (
-                  <button
-                    type="button"
-                    className="btn-preview-toggle"
-                    onClick={() => setFilesOpen(true)}
-                  >
-                    文件
-                  </button>
-                )}
                 <button
                   type="button"
                   className={`btn-preview-toggle${previewOpen ? ' active' : ''}`}
@@ -533,10 +521,6 @@ export function ModuleWorkspacePage() {
               inputTools={inputTools}
               onOpenArtifact={openArtifact}
             />
-
-            {agent?.providers.workspace && filesOpen && (
-              <WorkspaceFilesPanel session={session} onClose={() => setFilesOpen(false)} />
-            )}
           </>
         ) : (
           agent && <StartView agent={agent} onFirstMessage={handleFirstMessage} disabled={creating} />

@@ -174,7 +174,12 @@ function AssetPreviewBody({
     );
   }
   if (mediaType.startsWith('text/html')) {
-    return <HtmlPreview key={turnIndex} sid={sid} turnIndex={turnIndex} compact />;
+    // 网页预览按内容等比伸缩，弹窗内需限高并允许滚动
+    return (
+      <div className="max-h-[70vh] w-full overflow-auto">
+        <HtmlPreview key={turnIndex} sid={sid} turnIndex={turnIndex} compact />
+      </div>
+    );
   }
   return (
     <div className="video-placeholder">

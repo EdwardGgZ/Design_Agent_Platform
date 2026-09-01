@@ -3,6 +3,8 @@
 
 import { Loader2 } from 'lucide-react';
 import type { ReactNode } from 'react';
+import { useLocation } from 'react-router-dom';
+import { getAgentByRoute } from '../../platform/registry';
 import { useConversationStore } from '../../store/conversationStore';
 import { useWsStore } from '../../store/wsStore';
 import type { Session } from '../../types/session';
@@ -11,6 +13,7 @@ import { dispatchSlashCommand } from '../../utils/slashCommands';
 import type { UseConversationResult } from '../../hooks/useConversation';
 import { useCloseSession } from '../../hooks/useCloseSession';
 import { ConfirmDialog } from '../Common/ConfirmDialog';
+import { Avatar } from './Avatar';
 import { InputBar } from './InputBar';
 import { MessageList } from './MessageList';
 import { TodoPanel } from './TodoPanel';
@@ -29,21 +32,20 @@ export interface ChatViewProps {
   onOpenArtifact?: (turnIndex: number) => void;
 }
 
-/** 「思考中」占位：轻量行内指示（非气泡），与居中列对齐。 */
+/** 「思考中」占位：头像 + 跳动指示（非气泡），与居中列对齐。 */
 function ThinkingRow({ text }: { text: string }) {
+  const agentAvatar = getAgentByRoute(useLocation().pathname)?.avatar || undefined;
   return (
-    <div className="chat-col" role="status">
-      <div className="msg-agent-head">
-        <span className="msg-agent-avatar thinking" aria-hidden>
-          设
-        </span>
+    <div className="chat-col msg-agent-row" role="status">
+      <Avatar variant="agent" fallback="设计" src={agentAvatar} className="thinking" />
+      <div className="msg-agent-wrap">
         <span className="msg-agent-name">设计智能体</span>
-      </div>
-      <div className="msg-thinking">
-        <span className="msg-thinking-dot" />
-        <span className="msg-thinking-dot" />
-        <span className="msg-thinking-dot" />
-        <span className="msg-thinking-text">{text}</span>
+        <div className="msg-thinking">
+          <span className="msg-thinking-dot" />
+          <span className="msg-thinking-dot" />
+          <span className="msg-thinking-dot" />
+          <span className="msg-thinking-text">{text}</span>
+        </div>
       </div>
     </div>
   );

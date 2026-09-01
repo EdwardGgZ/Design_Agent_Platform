@@ -720,6 +720,12 @@ body { font-family: var(--font-stack); background: var(--bg-page); color: var(--
   width: 50%;
   min-width: 360px;
 }
+/* html 产物（原型页面设计）：网页按 1440 基准等比缩小到面板宽度，面板过窄会把
+   缩放比压得过低；单独加宽以抬升缩放比、放大预览卡片（视频/图片域不受影响）。 */
+.panel-preview.expanded.wide {
+  width: 58%;
+  min-width: 480px;
+}
 .preview-header {
   padding: 12px 16px;
   border-bottom: 1px solid var(--border-light);
@@ -999,8 +1005,15 @@ body { font-family: var(--font-stack); background: var(--bg-page); color: var(--
   flex: 1;
   background: var(--player-bg);
   display: flex; align-items: center; justify-content: center;
-  padding: 16px;
-  overflow: hidden;
+  /* 收窄留白，把宽度让给预览卡片本身 */
+  padding: 12px;
+  /* 网页预览卡片按内容等比伸缩，超高时需在面板内滚动；
+     safe center 在溢出时退化为 flex-start，避免 flex 居中裁剪顶部内容。 */
+  align-items: safe center;
+  justify-content: safe center;
+  overflow: auto;
+  /* 预留滚动条槽位：避免滚动条出现/消失导致画布宽度抖动、缩放比反复重算 */
+  scrollbar-gutter: stable;
 }
 
 .video-player-wrapper {
@@ -1196,6 +1209,7 @@ body { font-family: var(--font-stack); background: var(--bg-page); color: var(--
   .module-card-enter { font-size: 13px; padding: 8px 16px; }
   .home-title { font-size: 26px; }
   .panel-preview.expanded { width: 40%; min-width: 280px; }
+  .panel-preview.expanded.wide { width: 48%; min-width: 400px; }
   .page-detail.drawio-layout .panel-preview { min-width: 280px; }
   .drawio-preview-header { padding: 10px 12px; }
   .video-preview-header { padding: 10px 12px; }
@@ -1230,6 +1244,8 @@ body { font-family: var(--font-stack); background: var(--bg-page); color: var(--
   .module-card-body { padding: 16px 20px; }
   .panel-history { display: none; }
   .panel-preview.expanded { width: 100%; min-width: 0; position: absolute; right: 0; top: 0; bottom: 0; z-index: 10; }
+  /* 窄屏全屏兜底：取消加宽，避免与 absolute 铺满规则冲突 */
+  .panel-preview.expanded.wide { width: 100%; min-width: 0; }
   .page-detail:not(.drawio-layout) .chat-header,
   .page-detail:not(.drawio-layout) .chat-messages,
   .page-detail:not(.drawio-layout) .chat-input-area {
@@ -1806,22 +1822,73 @@ body { font-family: var(--font-stack); background: var(--bg-page); color: var(--
 }
 .msg-edit-btn:hover { background: color-mix(in srgb, var(--app-error) 14%, var(--app-surface)); }
 
-/* ── 助手消息：无气泡通栏 ──────────────────────────────────────────── */
-.msg-agent-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
-.msg-agent-avatar {
-  width: 24px; height: 24px; border-radius: 8px;
+/* ── 对话头像：图片优先，缺失/加载失败回退文字徽标（用户 / 设计）───── */
+.msg-avatar {
+  width: 26px; height: 26px; border-radius: 9px;
+  flex: none;
   display: inline-flex; align-items: center; justify-content: center;
+  overflow: hidden;
+  font-size: 10px; font-weight: 700; line-height: 1;
+  letter-spacing: -0.02em;
+  user-select: none;
+}
+.msg-avatar-img { width: 100%; height: 100%; object-fit: cover; }
+.msg-avatar-agent {
   background: linear-gradient(135deg, var(--app-accent), color-mix(in srgb, var(--app-accent) 55%, #7c3aed));
   color: var(--app-accent-fg);
-  font-size: 11px; font-weight: 700;
 }
-.msg-agent-avatar.thinking { animation: avatar-breathe 1.8s ease-in-out infinite; }
+.msg-avatar-user {
+  background: color-mix(in srgb, var(--app-accent) 12%, var(--app-surface));
+  border: 1px solid color-mix(in srgb, var(--app-accent) 24%, var(--app-border));
+  color: var(--app-accent);
+}
+.msg-avatar.thinking { animation: avatar-breathe 1.8s ease-in-out infinite; }
 @keyframes avatar-breathe { 0%, 100% { opacity: 1; } 50% { opacity: 0.55; } }
+
+/* ── 助手消息：左侧头像 + 气泡（与用户消息对称） ────────────────────── */
+.msg-agent-row { display: flex; align-items: flex-start; gap: 10px; }
+.msg-agent-wrap { min-width: 0; max-width: 82%; display: flex; flex-direction: column; gap: 4px; }
 .msg-agent-name { font-size: 12px; font-weight: 600; color: var(--app-text); }
-.msg-agent-body { font-size: 14px; line-height: 1.75; color: var(--app-text); }
+.msg-agent-bubble {
+  background: var(--app-surface);
+  border: 1px solid var(--app-border);
+  border-radius: 14px 14px 14px 4px;
+  padding: 10px 14px;
+  font-size: 13.5px; line-height: 1.75; color: var(--app-text);
+  word-break: break-word;
+}
+/* 气泡内 markdown 首尾元素去外边距，避免与气泡内边距叠加 */
+.msg-agent-bubble .markdown-body > :first-child { margin-top: 0; }
+.msg-agent-bubble .markdown-body > :last-child { margin-bottom: 0; }
+
+/* ── 执行过程折叠（连续工具调用聚合） ───────────────────────────────── */
+.msg-process {
+  border: 1px solid var(--app-border);
+  border-radius: 12px;
+  background: var(--app-surface);
+  overflow: hidden;
+}
+.msg-process-head {
+  display: flex; align-items: center; gap: 6px;
+  width: 100%;
+  padding: 7px 12px;
+  font-size: 12px; color: var(--app-text-muted);
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+.msg-process-head:hover { background: color-mix(in srgb, var(--app-text) 5%, transparent); }
+.msg-process-caret { transition: transform 0.15s ease; }
+.msg-process-caret.open { transform: rotate(90deg); }
+.msg-process-spin { color: var(--app-accent); animation: spin 1s linear infinite; }
+.msg-process-label { font-weight: 600; }
+.msg-process-body {
+  border-top: 1px solid var(--app-border);
+  padding: 6px 8px;
+  display: flex; flex-direction: column; gap: 2px;
+}
 
 /* ── 思考中指示 ─────────────────────────────────────────────────────── */
-.msg-thinking { display: flex; align-items: center; gap: 4px; padding: 4px 0 10px; }
+.msg-thinking { display: flex; align-items: center; gap: 4px; padding: 2px 0; }
 .msg-thinking-dot {
   width: 5px; height: 5px; border-radius: 50%;
   background: var(--app-text-muted);
@@ -1851,16 +1918,23 @@ body { font-family: var(--font-stack); background: var(--bg-page); color: var(--
   padding: 8px 20px 14px;
   background: linear-gradient(to top, var(--app-bg) 70%, transparent);
 }
+/* 输入区与消息列同宽（860px），去掉方形卡片包裹：常态无边框淡底，
+   聚焦时给出白底 + 淡边框提示输入区范围。 */
 .chat-input-dock .chat-input-box {
-  max-width: 800px; margin-inline: auto;
-  border: 1px solid var(--app-border);
+  max-width: 860px; margin-inline: auto;
+  border: 1px solid transparent;
   border-radius: 16px;
-  background: var(--app-surface);
-  box-shadow: 0 4px 20px color-mix(in srgb, var(--app-text) 7%, transparent);
+  background: var(--app-surface-alt);
   overflow: hidden;
+  transition: background 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.chat-input-dock .chat-input-box:focus-within {
+  background: var(--app-surface);
+  border-color: var(--app-border);
+  box-shadow: 0 1px 6px color-mix(in srgb, var(--app-text) 6%, transparent);
 }
 .chat-input-dock .chat-input-text { background: transparent; border: none; }
-.chat-input-dock .chat-input-bottom { border-top: 1px solid var(--app-border); }
+.chat-input-dock .chat-input-bottom { border-top: none; }
 
 /* ── 预览面板内容可见性修复（2026-08）─────────────────────────────────
    旧规则 .video-preview { display:none } 仅在 .page-detail.video-layout
@@ -1876,14 +1950,8 @@ body { font-family: var(--font-stack); background: var(--bg-page); color: var(--
 }
 
 /* ── 预览面板：设备画布与源码视图（2026-08）─────────────────────────── */
-/* 手机/平板窄画布：居中 + 描边投影，避免大留白读作"空白 bug" */
-.html-frame-narrow {
-  background: var(--app-surface);
-  border: 1px solid var(--app-border);
-  border-radius: 12px;
-  box-shadow: 0 2px 12px color-mix(in srgb, var(--app-text) 8%, transparent);
-  overflow: hidden;
-}
+/* 预览画布里的网页卡片（居中 + 描边投影，避免大留白读作"空白 bug"）由
+   Tailwind 描边/投影类承担；此处保留画布与源码视图的配色。 */
 .video-preview-body { background: var(--app-surface-alt); }
 /* 源码独占视图：深色代码块，占满面板 */
 .html-source-code {

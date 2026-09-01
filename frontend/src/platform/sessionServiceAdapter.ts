@@ -16,8 +16,6 @@ import {
   listMinioSessions,
   listSessions,
   listTurns,
-  listWorkspaceFiles,
-  workspaceFileUrl,
 } from '../api/sessions';
 import { useAuthStore } from '../store/authStore';
 import type { ServerFrame, WsStatus } from '../types/ws';
@@ -35,8 +33,6 @@ import type {
   TurnPage,
   TurnStream,
   TurnStreamEvent,
-  WorkspaceFilePage,
-  WorkspaceProvider,
 } from './types';
 
 /** 个人空间聚合默认并发（design D4）。 */
@@ -390,27 +386,9 @@ class RealArtifactProvider implements ArtifactProvider {
   }
 }
 
-class RealWorkspaceProvider implements WorkspaceProvider {
-  async listFiles(
-    sessionId: string,
-    params?: { limit?: number; page_token?: string; prefix?: string },
-  ): Promise<WorkspaceFilePage> {
-    const res = await listWorkspaceFiles(sessionId, params);
-    return {
-      files: res.files.map((f) => ({ path: f.path, size: f.size, modified_at: f.mtime })),
-      next_page_token: res.next_page_token,
-    };
-  }
-
-  fileUrl(sessionId: string, path: string): string {
-    return workspaceFileUrl(sessionId, path);
-  }
-}
-
 export interface SessionServiceAdapter {
   session: SessionProvider;
   artifacts: ArtifactProvider;
-  workspace: WorkspaceProvider;
 }
 
 export function createSessionServiceAdapter(
@@ -419,6 +397,5 @@ export function createSessionServiceAdapter(
   return {
     session: new RealSessionProvider(opts.sessionType),
     artifacts: new RealArtifactProvider(opts.artifactMediaType ?? 'video/mp4', opts.sessionType),
-    workspace: new RealWorkspaceProvider(),
   };
 }
