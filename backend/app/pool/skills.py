@@ -36,7 +36,14 @@ def _skill_source_root() -> Path:
 
 
 def build_skill_tarball(skill_names: list[str]) -> tuple[bytes, list[str]]:
-    """把所需技能目录打包为 tar 字节流；返回 (tar_bytes, 实际打包的技能名)。"""
+    """把所需技能目录打包为 tar 字节流；返回 (tar_bytes, 实际打包的技能名)。
+
+    bundle 目录（无顶层 SKILL.md 的技能集合，如 skills/hyperframes/）会展开：
+    其一级子项各自作为技能根下的顶层条目打包。oh 的 skill 工具只扫描
+    <root>/<skill>/SKILL.md 一层目录，展开后 bundle 内的每个技能（含入口
+    hyperframes/ 及其 references/）都能被注册，同时保留 bundle 内部的
+    ../ 相对引用关系。
+    """
     source = _skill_source_root()
     packed: list[str] = []
     buf = io.BytesIO()
@@ -46,8 +53,20 @@ def build_skill_tarball(skill_names: list[str]) -> tuple[bytes, list[str]]:
             if not src.is_dir():
                 logger.warning("技能源缺失：%s（跳过）", src)
                 continue
-            tf.add(src, arcname=name)
+            if (src / "SKILL.md").is_file():
+                # 标准技能：整个目录即一个技能
+                tf.add(src, arcname=name)
+                packed.append(name)
+                continue
+            # 技能 bundle：展开一级子项（目录/文件各自作为顶层条目）
+            children = sorted(src.iterdir())
+            for child in children:
+                tf.add(child, arcname=child.name)
             packed.append(name)
+            logger.info(
+                "技能 bundle 展开：%s → %s",
+                name, ", ".join(c.name for c in children),
+            )
     return buf.getvalue(), packed
 
 
