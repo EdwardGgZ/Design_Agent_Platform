@@ -1,9 +1,16 @@
 // 通用产物预览面板（三技能共用）：video → MediaPlayer / image → 图片 / html → HtmlPreview。
-// 默认收起（宽 0）、展开至 50%（min 360px），新产物轮到达由上层 ModuleWorkspacePage
-// 自动展开；一个会话多轮产物时提供轮次切换条。
+// 默认收起（宽 0）、展开至 50%（min 360px）；一个会话多轮产物时提供轮次切换条。
+//
+// 改版要点（change: redesign-frontend-workspace）：
+// - 头部「预览 / 源码」视图分区（SegmentedControl），源码复用 artifactSourceUrl
+// - 多轮切换由按钮拼装改为 Tabs（pill），移除内联 color-mix 选中态
+// - 空态改用 EmptyState；操作按钮改用 IconButton + Tooltip
 
-import { artifactStreamUrl, downloadArtifact } from '../../api/sessions';
+import { useEffect, useState } from 'react';
+import { Download, X } from 'lucide-react';
+import { artifactSourceUrl, artifactStreamUrl, downloadArtifact } from '../../api/sessions';
 import { HtmlPreview } from '../../components/Artifact/HtmlPreview';
+import { EmptyState, IconButton, SegmentedControl, Skeleton, Tabs, Tooltip } from '../../components/ui';
 import { VideoModuleIcon } from '../../shared/icons';
 import { MediaPlayer } from './MediaPlayer';
 
@@ -20,20 +27,6 @@ export interface ArtifactPreviewProps {
   mediaType: string;
   /** 是否展示多轮产物切换条（false → 仅播放当前/最新轮）。默认 true。 */
   showTurnSwitcher?: boolean;
-}
-
-function Placeholder({ label }: { label: string }) {
-  return (
-    <div className="video-placeholder">
-      <div className="video-placeholder-icon">
-        <VideoModuleIcon />
-      </div>
-      <div className="video-placeholder-title">暂无产物</div>
-      <div className="video-placeholder-text">
-        在左侧对话中描述你的需求，轮次完成且携带产物时会自动在此{label}
-      </div>
-    </div>
-  );
 }
 
 /** 按媒体类型渲染产物内容（video 播放器 / image 图片 / html 三端预览 / 其余下载占位）。 */
@@ -66,10 +59,11 @@ function ArtifactView({
     return <HtmlPreview key={turnIndex} sid={sid} turnIndex={turnIndex} compact />;
   }
   return (
-    <div className="video-placeholder">
-      <div className="video-placeholder-title">该产物类型暂不支持内嵌预览</div>
-      <div className="video-placeholder-text">请使用右上角「下载」按钮获取文件</div>
-    </div>
+    <EmptyState
+      compact
+      title="该产物类型暂不支持内嵌预览"
+      description="请使用头部「下载」按钮获取文件"
+    />
   );
 }
 
@@ -97,7 +91,33 @@ export function ArtifactPreview({
   showTurnSwitcher = true,
 }: ArtifactPreviewProps) {
   const playable = open && sid !== null && activeTurn !== null;
-  const isVideo = mediaType.startsWith('video/');
+  const sourceSupported = mediaType.startsWith('text/html');
+  const [view, setView] = useState<'preview' | 'source'>('preview');
+  const [sourceText, setSourceText] = useState<string | null>(null);
+  const [sourceLoading, setSourceLoading] = useState(false);
+
+  // 源码视图：仅 html 产物可用（mode=source 返回文本）
+  useEffect(() => {
+    if (view !== 'source' || !playable || !sourceSupported || sid === null || activeTurn === null) {
+      return;
+    }
+    let cancelled = false;
+    setSourceLoading(true);
+    fetch(artifactSourceUrl(sid, activeTurn))
+      .then((r) => r.text())
+      .then((t) => {
+        if (!cancelled) setSourceText(t);
+      })
+      .catch(() => {
+        if (!cancelled) setSourceText(null);
+      })
+      .finally(() => {
+        if (!cancelled) setSourceLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [view, playable, sourceSupported, sid, activeTurn]);
 
   return (
     <aside className={`panel-preview${open ? ' expanded' : ''}`} aria-label="产物预览面板">
@@ -106,79 +126,75 @@ export function ArtifactPreview({
           <div className="video-preview-title">
             <VideoModuleIcon />
             产物预览
-            {/* 仅多轮切换能力域（非文生视频）显示当前轮次小标题 */}
             {showTurnSwitcher && activeTurn !== null && (
               <span className="font-normal text-muted" style={{ fontSize: 12 }}>
                 第 {activeTurn + 1} 轮产物
               </span>
             )}
           </div>
+          <SegmentedControl
+            ariaLabel="产物视图"
+            value={view}
+            onChange={(key) => setView(key as 'preview' | 'source')}
+            items={[
+              { key: 'preview', label: '预览' },
+              { key: 'source', label: '源码', disabled: !sourceSupported },
+            ]}
+          />
           <div className="video-preview-toolbar">
             {playable && (
-              <button
-                type="button"
-                className="btn-video-action"
-                onClick={() => downloadArtifact(sid, activeTurn, downloadName(sid, activeTurn, mediaType))}
-              >
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                  <polyline points="7 10 12 15 17 10" />
-                  <line x1="12" y1="15" x2="12" y2="3" />
-                </svg>
-                <span className="action-text">下载</span>
-              </button>
+              <Tooltip content="下载产物">
+                <IconButton
+                  label="下载产物"
+                  icon={<Download size={16} />}
+                  onClick={() =>
+                    sid &&
+                    activeTurn !== null &&
+                    downloadArtifact(sid, activeTurn, downloadName(sid, activeTurn, mediaType))
+                  }
+                />
+              </Tooltip>
             )}
-            <button type="button" className="btn-video-action" onClick={onClose} aria-label="收起预览">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <line x1="18" y1="6" x2="6" y2="18" />
-                <line x1="6" y1="6" x2="18" y2="18" />
-              </svg>
-              <span className="action-text">收起</span>
-            </button>
+            <Tooltip content="收起预览">
+              <IconButton label="收起预览" icon={<X size={16} />} onClick={onClose} />
+            </Tooltip>
           </div>
         </div>
 
-        {/* 多轮产物切换条（一个会话多轮产物时提供轮次切换；showTurnSwitcher=false 的
-            能力域如文本生成视频只展示当前/最新一轮，不暴露历史轮切换） */}
+        {/* 多轮产物切换条（showTurnSwitcher=false 的能力域如文本生成视频不展示） */}
         {showTurnSwitcher && artifactTurns.length > 1 && (
-          <div
-            role="tablist"
-            aria-label="产物轮次切换"
-            className="flex gap-1.5 border-b border-line bg-surface px-4 py-2 overflow-x-auto"
-          >
-            {artifactTurns.map((turn) => (
-              <button
-                key={turn}
-                type="button"
-                role="tab"
-                aria-selected={turn === activeTurn}
-                className="btn-video-action"
-                onClick={() => onSelectTurn(turn)}
-                style={
-                  turn === activeTurn
-                    ? {
-                        background: 'color-mix(in srgb, var(--app-accent) 12%, var(--app-surface))',
-                        color: 'var(--app-accent)',
-                        borderColor: 'var(--app-accent)',
-                      }
-                    : undefined
-                }
-              >
-                第 {turn + 1} 轮
-              </button>
-            ))}
+          <div className="preview-turns">
+            <Tabs
+              variant="pill"
+              ariaLabel="产物轮次切换"
+              value={activeTurn === null ? '' : String(activeTurn)}
+              onChange={(key) => onSelectTurn(Number(key))}
+              items={artifactTurns.map((turn) => ({
+                key: String(turn),
+                label: `第 ${turn + 1} 轮`,
+              }))}
+            />
           </div>
         )}
 
         <div className="video-preview-body">
-          {playable ? (
-            <ArtifactView
-              sid={sid}
-              turnIndex={activeTurn}
-              mediaType={mediaType}
+          {!playable ? (
+            <EmptyState
+              compact
+              icon={<VideoModuleIcon />}
+              title="暂无产物"
+              description="在左侧对话中描述需求，轮次完成且携带产物时会在此展示"
             />
+          ) : view === 'source' && sourceSupported ? (
+            sourceLoading ? (
+              <div className="p-4">
+                <Skeleton variant="rect" height={200} />
+              </div>
+            ) : (
+              <pre className="artifact-source">{sourceText ?? '源码加载失败'}</pre>
+            )
           ) : (
-            <Placeholder label={isVideo ? '播放' : '展示'} />
+            <ArtifactView sid={sid} turnIndex={activeTurn} mediaType={mediaType} />
           )}
         </div>
       </div>

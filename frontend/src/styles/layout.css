@@ -1,56 +1,49 @@
-/* 布局层：顶栏、主页骨架、工作台三栏、个人空间骨架与全部响应式断点。
-   最后导入 —— 其中的 @media 与高特异性布局规则须能覆盖组件层。 *//* ========== 顶栏 ========== */
 .app-header {
-  background: var(--bg-module);
-  border-bottom: 1px solid var(--border-light);
-  box-shadow: var(--shadow-header);
+  background: color-mix(in srgb, var(--app-surface) 88%, transparent);
+  backdrop-filter: blur(8px);
+  border-bottom: 1px solid var(--app-border);
   padding: 0 24px;
   height: var(--header-height);
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: var(--space-lg);
   position: sticky;
   top: 0;
   z-index: var(--z-header);
 }
-/* ========== 主页模块卡片 ========== */
 .page-home {
-  padding: 0 10%;
-  margin: 0 auto;
-  max-width: none;
-  min-height: calc(100vh - var(--header-height));
   display: flex;
   flex-direction: column;
-  justify-content: center;
+  gap: var(--space-xl);
+  width: 100%;
+  max-width: var(--container-page);
+  margin: 0 auto;
+  padding: var(--space-2xl) var(--space-xl) var(--space-3xl);
+  min-height: calc(100vh - var(--header-height));
 }
 .home-title {
-  font-size: 30px;
+  font-size: var(--text-3xl);
   font-weight: 700;
-  color: var(--text-primary);
-  margin-bottom: 10px;
-  text-align: center;
-  letter-spacing: -0.5px;
+  color: var(--app-text);
+  margin: 0 0 6px;
+  letter-spacing: -0.02em;
 }
 .home-subtitle {
-  font-size: 15px;
-  color: var(--text-secondary);
-  margin-bottom: 44px;
-  text-align: center;
+  font-size: var(--text-base);
+  color: var(--app-text-muted);
+  margin: 0;
 }
 .module-grid {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  grid-template-rows: repeat(2, 1fr);
-  gap: 24px;
-  flex: 1;
-  max-height: 68vh;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 20px;
 }
-/* ========== 原型页面设计详情页 ========== */
+/* ========== 原型页面设计详情页 ========== *//* `.visible` 恒被挂载（ModuleWorkspacePage 固定输出该类），display 开关已化简 */
 .page-detail {
-  display: none;
+  display: flex;
   height: calc(100vh - var(--header-height));
 }
-.page-detail.visible { display: flex; }
 /* 空工作区引导：进入模块默认态（不自动建/选会话） */
 .empty-workspace {
   flex: 1;
@@ -89,7 +82,6 @@
   margin-left: 10%;
   margin-right: 10%;
 }
-.page-detail .chat-messages { background: var(--bg-module); }
 /* 预览展开时：三栏无留白，margin 归零 */
 .page-detail.preview-open .chat-header, .page-detail.preview-open .chat-messages, .page-detail.preview-open .chat-input-area {
   margin-left: 0;
@@ -125,28 +117,6 @@
 }
 /* ========== 响应式 ========== */
 @media (max-width: 1100px) {
-  .page-home { padding: 0 6%; }
-  .module-grid {
-    gap: 18px;
-    max-height: 64vh;
-  }
-  .module-card-icon { padding: 32px 24px 20px; }
-  .module-card-icon svg {
-    width: 32px;
-    height: 32px;
-    margin-bottom: 10px;
-  }
-  .module-card-icon-title { font-size: 17px; }
-  .module-card-body { padding: 18px 24px; }
-  .module-card-desc {
-    font-size: 13px;
-    margin-bottom: 14px;
-  }
-  .module-card-enter {
-    font-size: 13px;
-    padding: 8px 16px;
-  }
-  .home-title { font-size: 26px; }
   .panel-preview.expanded {
     width: 40%;
     min-width: 280px;
@@ -155,38 +125,6 @@
   .video-preview-header { padding: 10px 12px; }
 }
 @media (max-width: 900px) {
-  .page-home {
-    padding: 24px 5%;
-    justify-content: flex-start;
-  }
-  .module-grid {
-    gap: 14px;
-    max-height: none;
-    flex: none;
-  }
-  .module-card-icon { padding: 24px 20px 16px; }
-  .module-card-icon svg {
-    width: 28px;
-    height: 28px;
-    margin-bottom: 8px;
-  }
-  .module-card-icon-title { font-size: 16px; }
-  .module-card-icon-desc { font-size: 12px; }
-  .module-card-body { padding: 16px 20px; }
-  .module-card-desc {
-    font-size: 12px;
-    margin-bottom: 12px;
-  }
-  .module-card-enter {
-    font-size: 12px;
-    padding: 7px 14px;
-    border-radius: 8px;
-  }
-  .home-title { font-size: 22px; }
-  .home-subtitle {
-    font-size: 13px;
-    margin-bottom: 28px;
-  }
   .panel-history {
     width: 200px;
     min-width: 200px;
@@ -201,23 +139,6 @@
   .video-preview-body { padding: 10px; }
 }
 @media (max-width: 640px) {
-  .module-grid {
-    grid-template-columns: 1fr;
-    grid-template-rows: auto;
-    gap: 14px;
-  }
-  .page-home { padding: 20px 16px; }
-  .home-title { font-size: 20px; }
-  .home-subtitle {
-    font-size: 13px;
-    margin-bottom: 24px;
-  }
-  .module-card-icon { padding: 24px 20px 16px; }
-  .module-card-icon svg {
-    width: 28px;
-    height: 28px;
-  }
-  .module-card-body { padding: 16px 20px; }
   .panel-history { display: none; }
   .panel-preview.expanded {
     width: 100%;
@@ -243,15 +164,14 @@
   .btn-video-action { padding: 0 6px; }
   .video-volume-slider { width: 40px; }
 }
-/* ========== 个人空间页面 ========== */
+/* ========== 个人空间页面 ========== *//* `.visible` 恒被挂载（SpacePage 固定输出该类），display 开关已化简 */
 .page-space {
-  display: none;
+  display: block;
   padding: 40px 32px;
   max-width: var(--container-page);
   margin: 0 auto;
   min-height: calc(100vh - var(--header-height));
 }
-.page-space.visible { display: block; }
 .space-header { margin-bottom: 28px; }
 .space-title {
   font-size: 24px;
@@ -309,9 +229,8 @@
 }
 .space-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
-  gap: 20px;
-  min-height: 300px;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 16px;
 }
 .space-pagination {
   display: flex;
@@ -323,10 +242,6 @@
 }
 @media (max-width: 900px) {
   .page-space { padding: 24px 16px; }
-  .space-grid {
-    grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
-    gap: 16px;
-  }
   .space-tab {
     padding: 0 14px;
     font-size: 13px;
@@ -334,10 +249,6 @@
 }
 @media (max-width: 640px) {
   .page-space { padding: 20px 12px; }
-  .space-grid {
-    grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
-    gap: 12px;
-  }
   .space-tabs {
     overflow-x: auto;
     gap: 2px;
@@ -392,12 +303,6 @@
   color: var(--app-text-muted);
 }
 .chat-hint.error { color: var(--app-error); }
-/* 消息滚动区：内容居中限宽（阅读列） */
-.chat-messages { padding: 18px 20px 8px; }
-.chat-messages > div > div {
-  max-width: 800px;
-  margin-inline: auto;
-}
 .chat-col {
   max-width: 800px;
   margin-inline: auto;
@@ -448,3 +353,83 @@
   margin-inline: auto;
 }
 .chat-input-dock { padding: 8px max(20px, calc((100% - 860px) / 2)) 14px; }
+/* ── 顶栏右区（change: redesign-frontend-home-and-shell） ─────────────── */
+.header-left {
+  display: flex;
+  align-items: center;
+  gap: var(--space-md);
+  min-width: 0;
+}
+.header-right {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  flex-shrink: 0;
+}
+.header-crumb {
+  border: none;
+  background: transparent;
+  padding: 2px 4px;
+  border-radius: var(--radius-sm);
+  font-family: var(--font-stack);
+  font-size: var(--text-sm);
+  color: var(--app-text-muted);
+  cursor: pointer;
+}
+.header-crumb:hover {
+  color: var(--app-accent);
+  background: var(--gray-100);
+}
+.header-user {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px 3px 3px;
+  border: 1px solid var(--app-border);
+  border-radius: 999px;
+  background: var(--app-surface);
+  max-width: 180px;
+}
+.header-user__avatar {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, var(--app-accent), color-mix(in srgb, var(--app-accent) 55%, #7c3aed));
+  color: var(--app-accent-fg);
+  font-size: 11px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.header-user__name {
+  font-size: var(--text-xs);
+  color: var(--app-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 顶栏窄屏降级：隐藏面包屑与环境标识，保留 logo 与用户头像 */
+@media (max-width: 900px) {
+  .header-title-current { display: none !important; }
+  .header-user__name { display: none; }
+  .header-user {
+    padding: 3px;
+    max-width: none;
+  }
+  .app-header { padding: 0 var(--space-md); }
+}
+/* ── 主页区块（change: redesign-frontend-home-and-shell） ─────────────── */
+.home-hero {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+.home-section-title {
+  margin: 0 0 var(--space-md);
+  font-size: var(--text-md);
+  font-weight: 600;
+  color: var(--app-text);
+}
+.home-modules { display: block; }

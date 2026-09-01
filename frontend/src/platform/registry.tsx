@@ -84,6 +84,7 @@ const AGENTS: AgentDescriptor[] = [
 
 const byId = new Map(AGENTS.map((a) => [a.id, a]));
 const byRoute = new Map(AGENTS.map((a) => [a.route, a]));
+const bySessionType = new Map(AGENTS.map((a) => [a.sessionType, a]));
 
 export function listAgents(): readonly AgentDescriptor[] {
   return AGENTS;
@@ -104,6 +105,11 @@ export function stripBasePath(pathname: string): string {
   // 以 basename 开头（含尾斜杠，如 /design_agent/video）→ 剥离前缀
   if (pathname.startsWith(base)) return pathname.slice(base.length);
   return pathname;
+}
+
+/** 由会话的 `session_type` 反查能力域（主页「继续上次」用），未匹配返回 undefined。 */
+export function getAgentBySessionType(sessionType: string): AgentDescriptor | undefined {
+  return bySessionType.get(sessionType);
 }
 
 export function getAgentByRoute(route: string): AgentDescriptor | undefined {

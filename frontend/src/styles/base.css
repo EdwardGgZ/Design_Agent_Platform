@@ -44,7 +44,6 @@ body {
     transform: translateY(-2px);
   }
 }
-.spin { animation: spin 1s linear infinite; }
 @keyframes spin {
   to { transform: rotate(360deg); }
 }
@@ -90,3 +89,52 @@ html, body, #root { height: 100%; }
 .markdown-body ol { @apply list-decimal pl-5; }
 .markdown-body a { @apply text-accent underline; }
 .markdown-body blockquote { @apply border-line text-muted border-l-2 pl-3; }
+
+/* ── 可访问性基线（change: refactor-frontend-style-foundation） ─────────
+   1) 焦点环：仅键盘聚焦（:focus-visible）时显示，鼠标点击不残留
+   2) 减少动效：降级动画与过渡而非全禁，避免依赖 animationend 的逻辑异常
+   3) 滚动条：统一走 --scrollbar-* 令牌（.da-scroll 供新代码使用） */
+*:focus-visible {
+  outline: none;
+  box-shadow: var(--ring);
+}
+
+/* 无焦点语义的容器：聚焦它们对用户无意义，不显示焦点环 */
+iframe:focus-visible,
+video:focus-visible,
+.preview-body:focus-visible,
+.drawio-canvas-content:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+.da-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+  scroll-behavior: smooth;
+}
+.da-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.da-scroll::-webkit-scrollbar-track {
+  background: var(--scrollbar-track);
+}
+.da-scroll::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border-radius: 3px;
+}
+.da-scroll::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-thumb-hover);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

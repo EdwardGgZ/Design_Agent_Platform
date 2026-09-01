@@ -6,6 +6,7 @@
 import type { ReactNode } from 'react';
 import { useEffect, useRef, useState } from 'react';
 import { CircleStop, SendHorizontal } from 'lucide-react';
+import { IconButton } from '../ui';
 import { MAX_INPUT_LENGTH } from '../../utils/constants';
 import { SLASH_COMMANDS } from '../../utils/slashCommands';
 
@@ -44,6 +45,11 @@ export function InputBar({
       ? SLASH_COMMANDS.filter((c) => c.command.startsWith(text))
       : [];
   const [slashIndex, setSlashIndex] = useState(0);
+
+  // 接近输入上限时给出可见反馈（超过 90% 显示剩余量，达上限提示会被截断）
+  const remaining = MAX_INPUT_LENGTH - text.length;
+  const showCounter = text.length > MAX_INPUT_LENGTH * 0.9;
+  const atLimit = remaining <= 0;
 
   useEffect(() => {
     setSlashIndex(0);
@@ -174,28 +180,30 @@ export function InputBar({
           aria-label="消息输入"
           className="chat-input-text disabled:opacity-60"
         />
+        {showCounter && (
+          <div className={`chat-input-counter${atLimit ? ' is-limit' : ''}`}>
+            {atLimit ? '已达输入上限，继续输入将被截断' : `剩余 ${remaining} 字符`}
+          </div>
+        )}
         <div className="chat-input-bottom">
           <div className="chat-input-tools">{tools}</div>
           {turnActive ? (
-            <button
-              type="button"
+            <IconButton
+              label="中断当前轮次"
+              icon={<CircleStop size={16} />}
+              size="lg"
+              className="da-icon-btn--interrupt"
               onClick={onInterrupt}
-              aria-label="中断当前轮次"
-              className="btn-send"
-              style={{ background: 'var(--error, #dc2626)' }}
-            >
-              <CircleStop size={16} />
-            </button>
+            />
           ) : (
-            <button
-              type="button"
-              onClick={submit}
+            <IconButton
+              label="发送"
+              icon={<SendHorizontal size={16} />}
+              variant="solid"
+              size="lg"
               disabled={disabled || !text.trim()}
-              aria-label="发送"
-              className="btn-send disabled:opacity-40"
-            >
-              <SendHorizontal size={16} />
-            </button>
+              onClick={submit}
+            />
           )}
         </div>
       </div>

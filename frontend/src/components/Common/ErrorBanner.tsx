@@ -1,17 +1,15 @@
 // 全局错误横幅（task 7.10）：info/warning/error/fatal 分级；fatal 不可关闭。
+// 样式令牌化（change: add-frontend-theme-density-a11y）：改用 .da-banner* 类（见 components.css）。
 
 import { AlertTriangle, Info, OctagonAlert, X, XCircle } from 'lucide-react';
 import { useUiStore } from '../../store/uiStore';
 import type { BannerLevel } from '../../store/uiStore';
 
-const LEVEL_META: Record<
-  BannerLevel,
-  { className: string; Icon: typeof Info }
-> = {
-  info: { className: 'bg-accent/10 text-accent border-accent/30', Icon: Info },
-  warning: { className: 'bg-warn/10 text-warn border-warn/30', Icon: AlertTriangle },
-  error: { className: 'bg-err/10 text-err border-err/30', Icon: XCircle },
-  fatal: { className: 'bg-err text-accent-fg border-err', Icon: OctagonAlert },
+const LEVEL_META: Record<BannerLevel, { className: string; Icon: typeof Info }> = {
+  info: { className: 'da-banner--info', Icon: Info },
+  warning: { className: 'da-banner--warning', Icon: AlertTriangle },
+  error: { className: 'da-banner--error', Icon: XCircle },
+  fatal: { className: 'da-banner--fatal', Icon: OctagonAlert },
 };
 
 export function ErrorBanner() {
@@ -21,19 +19,11 @@ export function ErrorBanner() {
 
   const { className, Icon } = LEVEL_META[banner.level];
   return (
-    <div
-      role="alert"
-      className={`flex items-center gap-2 border-b px-4 py-2 text-sm ${className}`}
-    >
-      <Icon size={16} className="shrink-0" />
-      <span className="flex-1">{banner.text}</span>
+    <div role="alert" className={`da-banner ${className}`}>
+      <Icon size={16} className="da-banner__icon" />
+      <span className="da-banner__body">{banner.text}</span>
       {banner.closable && (
-        <button
-          type="button"
-          onClick={dismissBanner}
-          aria-label="关闭提示"
-          className="rounded p-0.5 hover:opacity-70"
-        >
+        <button type="button" onClick={dismissBanner} aria-label="关闭提示" className="da-banner__close">
           <X size={16} />
         </button>
       )}

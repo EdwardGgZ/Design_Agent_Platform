@@ -5,11 +5,12 @@
 // - 会话空闲态：经 WS submit 提交 `/model <name>`（通道②），回执在消息流中展示，
 //   前端乐观更新下拉显示态
 // - busy（轮次进行中）：入口禁用
+// UI 经 ui/Select 原语实现（portal + 键盘可达），替代原 CSS display 切换下拉。
 
-import { useEffect, useRef, useState } from 'react';
-import { ChevronDown, Loader2 } from 'lucide-react';
+import { useEffect, useMemo } from 'react';
 import { useUiStore } from '../../store/uiStore';
 import { DEFAULT_MODEL_LABEL } from '../../utils/model';
+import { Select, Tooltip, type SelectOption } from '../../components/ui';
 
 export interface ModelSelectorProps {
   /** busy / 只读时禁用切换入口。 */
@@ -27,31 +28,31 @@ export function ModelSelector({ disabled, onRuntimeSwitch }: ModelSelectorProps)
   const modelOptions = useUiStore((s) => s.modelOptions);
   const modelOptionsLoading = useUiStore((s) => s.modelOptionsLoading);
   const loadModelOptions = useUiStore((s) => s.loadModelOptions);
-  const [open, setOpen] = useState(false);
-  const rootRef = useRef<HTMLDivElement>(null);
 
   // 挂载时拉取后端模型列表；失败时保持前端硬编码候选兜底
   useEffect(() => {
     void loadModelOptions();
   }, [loadModelOptions]);
 
-  // 点击外部关闭下拉
-  useEffect(() => {
-    if (!open) return;
-    const onPointerDown = (e: PointerEvent) => {
-      if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false);
-    };
-    document.addEventListener('pointerdown', onPointerDown);
-    return () => document.removeEventListener('pointerdown', onPointerDown);
-  }, [open]);
+  const options = useMemo<SelectOption[]>(
+    () =>
+      modelOptions.map((o) => ({
+        // value 为 null 表示"后端默认"，原语内以 '' 表示（SelectOption.value 必为 string）
+        value: o.value ?? '',
+        label: o.label,
+        description: o.description,
+      })),
+    [modelOptions],
+  );
 
-  const currentLabel =
+  // 未选中具体模型时展示的默认标签（后端默认模型的展示名）
+  const defaultLabel =
     modelOptions.find((o) => o.value === selectedModel)?.label ??
     selectedModel ??
     DEFAULT_MODEL_LABEL;
 
-  const handleSelect = (value: string | null) => {
-    setOpen(false);
+  const handleChange = (v: string) => {
+    const value = v === '' ? null : v;
     if (value === selectedModel) return;
     // 通道②：会话内切换到具体模型需先经 WS 受理（乐观更新，回执见消息流）；
     // 切回「默认模型」仅影响后续新建会话（运行中会话无对应命令语义）
@@ -59,59 +60,19 @@ export function ModelSelector({ disabled, onRuntimeSwitch }: ModelSelectorProps)
     setSelectedModel(value);
   };
 
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Escape') setOpen(false);
-  };
-
   return (
-    <div ref={rootRef} style={{ display: 'inline-flex' }}>
-      <button
-        type="button"
-        className={`select-trigger${open ? ' active' : ''}`}
-        disabled={disabled}
-        aria-haspopup="listbox"
-        aria-expanded={open}
-        aria-label="模型切换"
-        title={disabled ? '轮次执行中，暂不可切换模型' : 'OpenHarness 主 agent 模型'}
-        onClick={() => setOpen((v) => !v)}
-        onKeyDown={handleKeyDown}
-        style={disabled ? { opacity: 0.5, cursor: 'not-allowed' } : undefined}
-      >
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="select-trigger-icon">
-          <path d="M12 2a4 4 0 0 1 4 4v1h1a3 3 0 0 1 3 3v7a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3v-7a3 3 0 0 1 3-3h1V6a4 4 0 0 1 4-4z" />
-          <circle cx="9" cy="13" r="1" />
-          <circle cx="15" cy="13" r="1" />
-        </svg>
-        {currentLabel}
-        <ChevronDown size={13} className="select-caret" />
-        {open &&
-          (modelOptionsLoading ? (
-            <div className="model-dropdown show" role="listbox" aria-label="模型候选">
-              <div className="model-option" aria-disabled="true">
-                <Loader2 size={13} className="spin" style={{ flexShrink: 0 }} />
-                <span className="model-option-label">模型列表加载中…</span>
-              </div>
-            </div>
-          ) : (
-            <div className="model-dropdown show" role="listbox" aria-label="模型候选">
-              {modelOptions.map((option) => (
-                <div
-                  key={option.value ?? 'default'}
-                  role="option"
-                  aria-selected={option.value === selectedModel}
-                  className={`model-option${option.value === selectedModel ? ' active' : ''}`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    handleSelect(option.value);
-                  }}
-                >
-                  <span className="model-option-dot" />
-                  <span className="model-option-label">{option.label}</span>
-                </div>
-              ))}
-            </div>
-          ))}
-      </button>
-    </div>
+    <Tooltip
+      content={disabled ? '轮次执行中，暂不可切换模型' : 'OpenHarness 主 agent 模型'}
+    >
+      <Select
+        value={selectedModel ?? ''}
+        onChange={handleChange}
+        options={modelOptionsLoading ? [] : options}
+        disabled={disabled || modelOptionsLoading}
+        placeholder={modelOptionsLoading ? '模型列表加载中…' : defaultLabel}
+        ariaLabel="模型切换"
+        minWidth={220}
+      />
+    </Tooltip>
   );
 }

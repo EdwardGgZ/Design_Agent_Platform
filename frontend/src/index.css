@@ -8,31 +8,15 @@
  * - layout：顶栏、页面骨架、三栏布局与全部响应式断点
  *   —— 最后导入，其中的 @media 与高特异性布局规则须能覆盖组件层
  *   （拆分自原 src/styles/demo.css，详见 docs/frontend-enterprise-ui-plan.md）
+ *
+ * 注：--app-* 静态色值已迁入 styles/tokens.css（唯一色值源），本文件只做
+ * Tailwind 主题映射与 body 基础排版。
  */
 @import 'tailwindcss';
 @import './styles/tokens.css';
 @import './styles/base.css';
 @import './styles/components.css';
 @import './styles/layout.css';
-
-/*
- * 设计系统唯一色值源（demo 亮色令牌）：--app-* 静态令牌定义于此，
- * 并由 @theme inline 映射为 Tailwind 颜色 token。
- */
-:root {
-  --app-bg: #eef1f5;
-  --app-surface: #ffffff;
-  --app-surface-alt: #f5f7fa;
-  --app-border: #e2e6ec;
-  --app-text: #1f2937;
-  --app-text-muted: #6b7280;
-  --app-accent: #1a56db;
-  --app-accent-fg: #ffffff;
-  --app-success: #16a34a;
-  --app-warning: #d97706;
-  --app-error: #dc2626;
-  --app-assistant-bubble: #ffffff;
-}
 
 @theme inline {
   --color-base: var(--app-bg);
