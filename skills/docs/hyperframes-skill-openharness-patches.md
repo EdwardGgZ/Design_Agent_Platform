@@ -8,7 +8,7 @@
 
 ## 1. 背景与目录约定
 
-### 1.1 架构：单镜像 + 技能运行时挂载（与原项目的根本差异）
+### 1.1 架构：单镜像 + backend 技能打包注入（与原项目的根本差异）
 
 本项目只有**一个后端镜像**（仓库根 `Dockerfile`，多阶段构建，产出 `design-agent-platform:latest`，后端容器与预暖池容器共用），**技能不 bake 进镜像**：
 
@@ -20,39 +20,39 @@
 ├── .env.example
 ├── backend/                     # FastAPI 会话网关（运行时只读挂载 /opt/design-agent-backend）
 ├── frontend/                    # 前端 SPA（独立镜像 design-agent-frontend:latest）
-├── skills/                      # 技能源（随仓库版本化）
+├── skills/                      # 技能源（随仓库版本化；compose 只读挂载给 backend 作打包源）
 │   ├── hyperframes/             # ← 本文档主角：已打补丁的 HyperFrames skill 集合
-│   │   ├── qwen3-tts/           # OpenHarness 自有：克隆脚本（随技能挂载进容器）
+│   │   ├── qwen3-tts/           # OpenHarness 自有：克隆脚本（随技能目录打包注入容器）
 │   │   ├── qwen3-asr/           # OpenHarness 自有：ASR 服务端参考脚本（不参与容器运行）
 │   │   └── assets/tts-ref/      # QwenTTS 参考音频（gitignore 排除，按需自备）
-│   ├── pptx-to-html/            # pptx→html skill（hyperframes 的技能依赖）
 │   ├── design-taste-frontend/
 │   ├── drawio-skill/
 │   └── docs/                    # 本文档所在
-├── docker/                      # oh-wrapper.sh / supervisord.conf / chrome zip
 └── nginx/                       # 网关配置
 ```
 
-技能分发链路（**先挂载、后按需复制**，无 COPY 无 builtin 目录）：
+技能分发链路（**backend 打包注入**，2026-08-28 重构提交 `1fbe21a` / `3181e8a` 后：无 COPY、无 builtin 目录、**池容器/会话容器不挂载 `/skills`**）：
 
 ```
-宿主机 ./skills ──compose 只读挂载──▶ backend 容器 /skills
+宿主机 ./skills ──compose 只读挂载──▶ backend 容器 /skills（打包源）
                                         │
-                     backend 按会话类型 tar 打包（pool.skills）──▶ put_archive 注入
-                                        │                          /root/.openharness/skills/
+                     backend pool/skills.py 按 resolve_skill_names 整目录打包
+                                        │  （aiodocker put_archive，会话释放时清空）
+                                        ▼
+                    池/会话容器 /root/.openharness/skills/（oh 实际加载点，镜像已烘焙空目录）
 ```
 
-> 技能是**热更新**的：改 `skills/` 下的文件即生效（新会话取新内容），无需重建镜像。重建镜像仅在改 Dockerfile / backend 代码时需要。这与原项目「COPY 进镜像 → Dockerfile.fix 补丁层重建」的模式完全不同。
+> 技能是**热更新**的：改 `skills/` 下的文件即生效（backend 下次打包注入取新内容），无需重建镜像。重建镜像仅在改 Dockerfile / backend 代码时需要。这与原项目「COPY 进镜像 → Dockerfile.fix 补丁层重建」的模式完全不同。
 
 ### 1.2 目录角色
 
 | 目录 | 角色 | 处理方式 |
 | --- | --- | --- |
-| `skills/hyperframes/` | **实际使用**的、已打补丁的 skill 集合（随仓库版本化） | compose 只读挂载进所有会话容器；补丁打在这里 |
-| `skills/hyperframes/qwen3-tts/` | OpenHarness 自有脚本目录（`qwen3_tts_clone.py` + README），**位于 hyperframes 技能目录内部**，无 SKILL.md、非独立 skill | 随 `/skills` 挂载自动进容器，**无需 COPY**；上游同步时不覆盖（见 §2） |
-| `skills/hyperframes/qwen3-asr/` | QwenASR 服务端参考脚本（`qwen3_asr_server.py` + README，部署在远端 GPU 机，**不参与容器运行**） | 同上，随技能目录留存，仅作部署参考 |
-| `skills/hyperframes/assets/` | 运行时资源（`tts-ref/` 参考音频目录 + README）；随 `/skills` 挂载自动进容器 | 上游同步时不覆盖（见 §2）；音频内容经 `.gitignore` 排除、按需自备 |
-| `skills/pptx-to-html/` | pptx→html skill（hyperframes 的技能依赖，`SKILL_DEPS` / `depends_on` 声明） | 补丁已应用（§8） |
+| `skills/hyperframes/` | **实际使用**的、已打补丁的 skill 集合（随仓库版本化） | backend 从 `/skills` 整目录打包（put_archive）注入会话容器；补丁打在这里 |
+| `skills/hyperframes/qwen3-tts/` | OpenHarness 自有脚本目录（`qwen3_tts_clone.py` + README），**位于 hyperframes 技能目录内部**，无 SKILL.md、非独立 skill | 随 hyperframes 整目录打包注入，容器内路径 `/root/.openharness/skills/hyperframes/qwen3-tts/`，**无需 COPY**；上游同步时不覆盖（见 §2） |
+| `skills/hyperframes/qwen3-asr/` | QwenASR 服务端参考脚本（`qwen3_asr_server.py` + README，部署在远端 GPU 机，**不参与容器运行**） | 同上，随技能目录打包注入，仅作部署参考 |
+| `skills/hyperframes/assets/` | 运行时资源（`tts-ref/` 参考音频目录 + README）；随 hyperframes 整目录打包注入 | 上游同步时不覆盖（见 §2）；音频内容经 `.gitignore` 排除、按需自备（文件系统上存在即随打包进入容器） |
+| ~~`skills/pptx-to-html/`~~ | ~~pptx→html skill（hyperframes 的技能依赖）~~ | **已移除**（提交 `12d1080`，目录删除 + hyperframes 注册无 `depends_on`；§8 仅存档） |
 
 > 原项目的三套目录（`hyperframes_container_skills/` / `hyperframes_github_skills_latest/` / `hyperframes_github_skills/`）与 `sync_hyperframes_skills.sh` 脚本在本项目**均不存在**；本项目 `skills/hyperframes/` 即唯一工作版本。
 
@@ -62,8 +62,8 @@
 
 ```
 .env ──▶ docker-compose.yml backend(environment) ──▶ backend 进程 os.environ
-   ├─ warm_pool（默认）：pool manager 创建池容器 → env_list 需透传（见 §5.3 待办）
-   │     └─ 池容器内 oh 进程（agent.py spawn，env=os.environ.copy()）→ skill 脚本
+   ├─ warm_pool（默认）：pool manager 创建池容器 → env_list 前缀透传（§10.2 已落地）
+   │     └─ 池容器内 oh 进程 → skill 脚本（经 put_archive 注入 /root/.openharness/skills/）
    └─ docker 一次性模式：runtime/container.py 按 _ENV_PASSTHROUGH_PREFIXES 透传
 ```
 
@@ -85,7 +85,7 @@
 3. **重新应用补丁**：按本文档 §3（QwenTTS）、§15（QwenASR）逐文件打回。补丁判据：文件内容含 `qwen` / `QWENTTS` / `QWENASR` 的才是 OpenHarness 定制（须手动打回）；其余 HeyGen/ElevenLabs/Kokoro/BGM/SFX 逻辑是上游自带。
 4. **同步配置**：按 §5 核对 `.env.example` / `docker-compose.yml`。
 5. **验证**：按 §6（全部在容器内执行，遵守「测试仅在已有镜像内跑」的项目规则）。
-6. **无需重建镜像**：技能走挂载热更新；仅当 Dockerfile/backend 变化时才重建 `design-agent-platform:latest`。
+6. **无需重建镜像**：技能经 backend 打包注入热更新；仅当 Dockerfile/backend 变化时才重建 `design-agent-platform:latest`。
 
 ---
 
@@ -102,7 +102,7 @@
 
 **解法**：在**唯一共享 TTS 库** `media-use/audio/scripts/lib/tts.mjs` 中加一处 QwenTTS 分支，即覆盖全部视频工作流；设 `QWENTTS_URL` 时优先于 HeyGen / ElevenLabs / Kokoro。
 
-> **调用方式（克隆脚本）**：部署模型固定为 `Qwen/Qwen3-TTS-12Hz-1.7B-Base`（声音克隆，无预置音色；HF 模型名或本地挂载路径 serve 均可——脚本默认不发送 `model` 字段，不受 served name 校验影响）。`synthesizeQwenTTS` 不直连 `/v1/audio/speech` 的 speech/chat 双模式，改为调用声音克隆脚本 `qwen3_tts_clone.py`（源码在 `skills/hyperframes/qwen3-tts/`，**随 /skills 挂载自动进容器**，容器内路径 `/skills/hyperframes/qwen3-tts/qwen3_tts_clone.py`，见 §3.7）：脚本把 `$QWENTTS_REF_AUDIO` 上传一次到 `/v1/audio/voices`（音色名按音频内容 hash 生成、幂等），之后每句按音色名合成，参考特征只计算一次、跨调用复用。未配置参考音频/转写文本时**直接抛错**（Base-only 部署无预置音色可回退）；`QWENTTS_MODE` / `QWENTTS_INSTRUCTIONS` 随 speech/chat 双模式一并废弃。
+> **调用方式（克隆脚本）**：部署模型固定为 `Qwen/Qwen3-TTS-12Hz-1.7B-Base`（声音克隆，无预置音色；HF 模型名或本地挂载路径 serve 均可——脚本默认不发送 `model` 字段，不受 served name 校验影响）。`synthesizeQwenTTS` 不直连 `/v1/audio/speech` 的 speech/chat 双模式，改为调用声音克隆脚本 `qwen3_tts_clone.py`（源码在 `skills/hyperframes/qwen3-tts/`，**随 hyperframes 整目录经 backend put_archive 注入容器**，容器内路径 `/root/.openharness/skills/hyperframes/qwen3-tts/qwen3_tts_clone.py`，见 §3.7）：脚本把 `$QWENTTS_REF_AUDIO` 上传一次到 `/v1/audio/voices`（音色名按音频内容 hash 生成、幂等），之后每句按音色名合成，参考特征只计算一次、跨调用复用。未配置参考音频/转写文本时**直接抛错**（Base-only 部署无预置音色可回退）；`QWENTTS_MODE` / `QWENTTS_INSTRUCTIONS` 随 speech/chat 双模式一并废弃。
 
 ### 3.2 涉及文件
 
@@ -114,9 +114,9 @@
 | `media-use/references/audio.md` | audio engine 说明，TTS exception 注记 |
 | `media-use/references/setup-providers.md` | provider 安装表，voice 行加 QwenTTS 首位 |
 | `media-use/audio/references/tts.md` | QwenTTS 详细参考节 |
-| `qwen3-tts/qwen3_tts_clone.py` | 声音克隆脚本本体（OpenHarness 自有子目录，随技能挂载进容器，**非 skill 文件**，上游同步不覆盖） |
+| `qwen3-tts/qwen3_tts_clone.py` | 声音克隆脚本本体（OpenHarness 自有子目录，随 hyperframes 整目录打包注入容器，**非 skill 文件**，上游同步不覆盖） |
 
-> 本项目**无需**原项目的 `Dockerfile.fix` COPY + venv 装 `httpx` 两步：脚本随 `/skills` 挂载即得，且 `httpx` 已在镜像 `/opt/venv`（Dockerfile builder 阶段 `"httpx>=0.27.0,<0.28"`）。
+> 本项目**无需**原项目的 `Dockerfile.fix` COPY + venv 装 `httpx` 两步：脚本随技能目录打包注入即得，且 `httpx` 已在镜像 `/opt/venv`（Dockerfile builder 阶段 `"httpx>=0.27.0,<0.28"`）。
 
 ### 3.3 `media-use/audio/scripts/lib/tts.mjs` — 注入 QwenTTS provider（6 处）
 
@@ -209,8 +209,8 @@ const QWENTTS_LANG_FULL_NAME = {
   fr: "French", ru: "Russian", pt: "Portuguese", es: "Spanish", it: "Italian",
 };
 
-// 本项目：脚本随 /skills 挂载进容器（技能热更新），不烧进镜像。
-const QWENTTS_CLONE_SCRIPT_DEFAULT = "/skills/hyperframes/qwen3-tts/qwen3_tts_clone.py";
+// 本项目：脚本随 hyperframes 整目录经 backend put_archive 注入容器（技能热更新），不烧进镜像。
+const QWENTTS_CLONE_SCRIPT_DEFAULT = "/root/.openharness/skills/hyperframes/qwen3-tts/qwen3_tts_clone.py";
 
 async function synthesizeQwenTTS({ text, voiceId, lang, wavAbs }) {
   const apiBase = (process.env.QWENTTS_URL || "").replace(/\/+$/, "");
@@ -256,7 +256,7 @@ async function synthesizeQwenTTS({ text, voiceId, lang, wavAbs }) {
 
 > `synthesizeQwenTTS` 依赖同文件已有的 `transcodeToWav`（上游基础设施，把任意音频字节 ffmpeg 成 44.1k 单声道 wav）、顶部已有的命名导入 `spawnSync` / `mkdtempSync` / `readFileSync` / `rmSync` / `existsSync` / `tmpdir` / `join`，以及 `./python.mjs` 的 `pythonInvocation`（跨平台 python3 解析，ElevenLabs 分支同型用法；本项目容器内命中 PATH 最前的 `/opt/venv/bin/python3`，即已装 `httpx` 的 venv）。若上游版本缺失这些 import 再按名补。
 >
-> **⚠ 待办（skill 文件，见 §10）**：当前 `skills/hyperframes/media-use/audio/scripts/lib/tts.mjs` 中 `QWENTTS_CLONE_SCRIPT_DEFAULT` 仍为原项目值 `/opt/qwen3-tts-script/qwen3_tts_clone.py`，需改为上文本项目值 `/skills/hyperframes/qwen3-tts/qwen3_tts_clone.py`。
+> **⚠ 路径迁移待办（OpenSpec `sync-hyperframes-upstream-2026-08` 任务 2.1）**：当前 `skills/hyperframes/media-use/audio/scripts/lib/tts.mjs` 中 `QWENTTS_CLONE_SCRIPT_DEFAULT` 为 `/skills/hyperframes/qwen3-tts/qwen3_tts_clone.py`（§10.1 落地，彼时池容器还挂载 `/skills`）；后端技能分发重构（2026-08-28）后池容器不再挂载 `/skills`，**上游同步重放补丁时须改为上文新值 `/root/.openharness/skills/hyperframes/qwen3-tts/qwen3_tts_clone.py`**。
 
 ### 3.4 `media-use/audio/scripts/audio.mjs` — 注释标注（2 处）
 
@@ -309,7 +309,7 @@ async function synthesizeQwenTTS({ text, voiceId, lang, wavAbs }) {
 ```markdown
 ## QwenTTS (local deployment)
 
-When `$QWENTTS_URL` is set (e.g. `http://<gpu-host>:8091`), QwenTTS becomes the highest-priority provider. Served via vLLM-Omni with the `Qwen/Qwen3-TTS-12Hz-1.7B-Base` voice-clone model; synthesis is delegated to the clone script `qwen3_tts_clone.py` (mounted into every session container at `/skills/hyperframes/qwen3-tts/qwen3_tts_clone.py`).
+When `$QWENTTS_URL` is set (e.g. `http://<gpu-host>:8091`), QwenTTS becomes the highest-priority provider. Served via vLLM-Omni with the `Qwen/Qwen3-TTS-12Hz-1.7B-Base` voice-clone model; synthesis is delegated to the clone script `qwen3_tts_clone.py` (injected into every session container by backend put_archive at `/root/.openharness/skills/hyperframes/qwen3-tts/qwen3_tts_clone.py`).
 
 ### How it works (voice clone via script)
 
@@ -325,7 +325,7 @@ When `$QWENTTS_URL` is set (e.g. `http://<gpu-host>:8091`), QwenTTS becomes the 
 | `QWENTTS_REF_AUDIO`     | Yes      | —                                                    | Reference audio path inside the container (wav/mp3/flac/ogg, 1–30s) |
 | `QWENTTS_REF_TEXT`      | Yes      | —                                                    | Transcript of the reference audio (ICL clone)   |
 | `QWENTTS_VOICE`         | No       | content-hash `clone_<sha1>`                          | Explicit voice name override (rarely needed)    |
-| `QWENTTS_CLONE_SCRIPT`  | No       | `/skills/hyperframes/qwen3-tts/qwen3_tts_clone.py`   | Clone script path override                      |
+| `QWENTTS_CLONE_SCRIPT`  | No       | `/root/.openharness/skills/hyperframes/qwen3-tts/qwen3_tts_clone.py` | Clone script path override          |
 
 ### Notes
 
@@ -344,16 +344,16 @@ When `$QWENTTS_URL` is set (e.g. `http://<gpu-host>:8091`), QwenTTS becomes the 
 | Self-hosted / local-first TTS, no cloud dependency         | **QwenTTS** (`$QWENTTS_URL`)                        |
 ```
 
-> **⚠ 待办（skill 文件，见 §10）**：当前 `tts.md` 中两处路径仍为原项目值 `/opt/qwen3-tts-script/`，需改为上文本项目值。
+> **⚠ 路径迁移待办（OpenSpec `sync-hyperframes-upstream-2026-08` 任务 3.4）**：当前 `tts.md` 中两处路径为 `/skills/hyperframes/qwen3-tts/`（§10.1 落地）；上游同步重放时须改为上文新值 `/root/.openharness/skills/hyperframes/qwen3-tts/`（池容器不挂 `/skills`）。
 
-### 3.7 克隆脚本进容器（本项目：随技能挂载，无需 COPY）
+### 3.7 克隆脚本进容器（本项目：随技能目录打包注入，无需 COPY）
 
 原项目把脚本单独 `COPY` 到 `/opt/qwen3-tts-script/` 并给 venv 装 `httpx`。本项目两步都**不需要**：
 
-- 脚本住 `skills/hyperframes/qwen3-tts/`，随 `/skills` 只读挂载自动出现在所有会话容器（池容器 bind `/skills:ro`），默认路径 `/skills/hyperframes/qwen3-tts/qwen3_tts_clone.py`（§3.3 注入点⑥）。技能改动随挂载热更新，无需重建镜像。
+- 脚本住 `skills/hyperframes/qwen3-tts/`（hyperframes 技能目录内部子目录），backend `pool/skills.py::build_skill_tarball` 打包 hyperframes 整目录时一并打入，经 aiodocker put_archive 注入会话容器 `/root/.openharness/skills/`，默认路径 `/root/.openharness/skills/hyperframes/qwen3-tts/qwen3_tts_clone.py`（§3.3 注入点⑥）。技能改动随打包热更新（backend 下次注入取新内容），无需重建镜像。
 - `httpx` 已在镜像 `/opt/venv`（Dockerfile builder：`"httpx>=0.27.0,<0.28"`），且 `PATH` 最前即 `/opt/venv/bin`，`pythonInvocation` 命中的 python 开箱可用。
 
-参考音频不进镜像：推荐放 `skills/hyperframes/assets/tts-ref/`（容器内路径 `/skills/hyperframes/assets/tts-ref/...`，随 `/skills` 挂载自动可见于所有会话容器，**零额外配置**；音频内容经 `.gitignore` 排除不入库）。音频在仓库外时，经 compose 挂载到 `/opt/tts-ref`（见 §5.3）。
+参考音频不进镜像：必须放 `skills/hyperframes/assets/tts-ref/`（容器内路径 `/root/.openharness/skills/hyperframes/assets/tts-ref/...`，随 hyperframes 整目录打包注入，**零额外配置**；音频内容经 `.gitignore` 排除不入库，但文件系统上存在即可随打包进入容器）。**注意**：compose 的 `/opt/tts-ref` 挂载与 `QWENTTS_REF_AUDIO_HOST_DIR`（仓库外音频覆盖，见 §5.3）对池容器**已失效**——池容器不挂该卷，backend 打包源仅为自身 `/skills`，仓库外音频无法进入技能运行环境。
 
 ---
 
@@ -393,7 +393,7 @@ docker build -t design-agent-platform:latest .
 
 ### 5.2 `.env.example` — Qwen 语音服务变量（2026-08-20 已加）
 
-`.env` 被 `.gitignore` 忽略，变量需在部署环境单独配置：
+`.env` 被 `.gitignore` 忽略，变量需在部署环境单独配置。**推荐路径为 backend put_archive 注入后的容器内路径**（池/会话容器不挂 `/skills`，见 §1.1；`.env.example` 实际文件的注释随 OpenSpec `sync-hyperframes-upstream-2026-08` 任务 4.3 更新）：
 
 ```bash
 # ---- Qwen 语音服务（可选，hyperframes 技能）----
@@ -401,14 +401,13 @@ docker build -t design-agent-platform:latest .
 # 不设则回退 HeyGen → ElevenLabs → Kokoro）。部署参考见
 # skills/hyperframes/qwen3-tts/README.md。
 #QWENTTS_URL=http://<gpu-host>:8091
-# 参考音频（容器内路径）。推荐放 skills/hyperframes/assets/tts-ref/ 下并使用
-# /skills/... 路径（随技能挂载进所有容器，零额外配置）：
-#QWENTTS_REF_AUDIO=/skills/hyperframes/assets/tts-ref/reference.wav
+# 参考音频（容器内路径）。必须放 skills/hyperframes/assets/tts-ref/ 下并使用
+# /root/.openharness/skills/... 路径（随 hyperframes 整目录打包注入会话容器，
+# 零额外配置；仓库外音频无法进入技能运行环境，见 §3.7）：
+#QWENTTS_REF_AUDIO=/root/.openharness/skills/hyperframes/assets/tts-ref/reference.wav
 #QWENTTS_REF_TEXT=参考音频的转写文本（1~30s 音频）
 #QWENTTS_VOICE=
 #QWENTTS_CLONE_SCRIPT=
-# 可选项：参考音频放在仓库外时，覆盖宿主机目录（挂载到容器 /opt/tts-ref）：
-#QWENTTS_REF_AUDIO_HOST_DIR=./skills/hyperframes/assets/tts-ref
 # QwenASR 远端转写（设 QWENASR_URL 即为最高优先级转写引擎，带词级时间戳；
 # 不设则回退本地 whisper 链）。部署参考见 skills/hyperframes/qwen3-asr/README.md。
 #QWENASR_URL=http://<gpu-host>:8092
@@ -435,13 +434,13 @@ backend 是环境变量的**中转站**（真正消费者是它创建的池容�
       - QWENASR_TIMEOUT_MS=${QWENASR_TIMEOUT_MS:-}
 ```
 
-`volumes` 加参考音频挂载（可选覆盖；默认即技能目录内 `assets/tts-ref`，随 `/skills` 挂载已可见于容器，此挂载仅在音频放仓库外时才有实际意义）：
+`volumes` 的参考音频挂载（backend 服务，`/opt/tts-ref`）——**历史遗留，对技能运行环境已失效**（2026-08-28 分发重构后池容器不挂该卷，backend 也仅作为打包源读取自身 `/skills`；参考音频须放 `skills/hyperframes/assets/tts-ref/` 随整目录打包注入，见 §3.7）：
 
 ```yaml
-      # QwenTTS 参考音频（只读，可选覆盖）：默认即 skills/hyperframes/assets/tts-ref
-      # （随 /skills 挂载，容器内可直接用 /skills/hyperframes/assets/tts-ref/... 路径，
-      # 无需本挂载）；仅当参考音频放在仓库外时才设 QWENTTS_REF_AUDIO_HOST_DIR 覆盖，
-      # 此时 QWENTTS_REF_AUDIO 指向容器内 /opt/tts-ref/ 下路径。
+      # QwenTTS 参考音频（只读）：历史遗留挂载。分发重构后技能运行环境不可见此卷，
+      # 参考音频请放 skills/hyperframes/assets/tts-ref/（随 hyperframes 整目录
+      # put_archive 注入，容器内路径 /root/.openharness/skills/hyperframes/assets/tts-ref/...）。
+      # QWENTTS_REF_AUDIO_HOST_DIR 已无实际作用，清理待后续变更。
       - ${QWENTTS_REF_AUDIO_HOST_DIR:-./skills/hyperframes/assets/tts-ref}:/opt/tts-ref:ro
 ```
 
@@ -450,7 +449,7 @@ backend 是环境变量的**中转站**（真正消费者是它创建的池容�
 > 1. `backend/app/pool/manager.py::_create_container`：`env_list` 前缀扫描 `os.environ`，`QWENTTS_*` / `QWENASR_*` 原样透传（含空值）。
 > 2. `backend/app/runtime/container.py::_ENV_PASSTHROUGH_PREFIXES`：含 `"QWENTTS_"` 与 `"QWENASR_"`（docker 一次性会话容器模式）。
 >
-> 参考音频**无需**额外 bind：推荐路径 `/skills/hyperframes/assets/tts-ref/...` 随 `/skills` 挂载已可见于池容器。仅当音频放仓库外（`QWENTTS_REF_AUDIO_HOST_DIR` 指向仓库外目录）时，才需 manager 给池容器补 bind `{宿主绝对路径}:/opt/tts-ref:ro`（宿主绝对路径可仿照 `_detect_host_dirs` 从 backend 自身挂载反查 `/opt/tts-ref`，或要求 `.env` 写绝对路径）。
+> 参考音频**无需也无法**额外 bind：唯一可行方式是放 `skills/hyperframes/assets/tts-ref/`（backend 打包源内），随 hyperframes 整目录 put_archive 注入后经 `/root/.openharness/skills/hyperframes/assets/tts-ref/...` 路径可见。仓库外音频（`QWENTTS_REF_AUDIO_HOST_DIR`）机制已失效。
 
 ---
 
@@ -471,31 +470,32 @@ docker exec design-agent-backend grep -c -i qwentts /skills/hyperframes/media-us
 # QwenASR 补丁命中文件数（应命中 12 个：7 文档 + 3 补丁脚本 + 共享客户端 + qwen3-asr/README）
 docker exec design-agent-backend sh -c 'grep -ril qwenasr /skills/hyperframes/ | wc -l'
 
-# 克隆脚本本体语法（backend 容器 python 即 /opt/venv/bin/python，含 httpx）
+# 克隆脚本本体语法（backend 容器 python 即 /opt/venv/bin/python，含 httpx；
+# /skills 为只读挂载，py_compile 若因写 __pycache__ 失败则改用 ast.parse 替代）
 docker exec design-agent-backend python -m py_compile /skills/hyperframes/qwen3-tts/qwen3_tts_clone.py
+docker exec design-agent-backend python -c "import ast; ast.parse(open('/skills/hyperframes/qwen3-tts/qwen3_tts_clone.py').read())"
 ```
 
-### 6.2 运行时（池容器 = 技能实际运行处）
+### 6.2 运行时（池容器 = 技能实际运行处；技能经 backend put_archive 注入，容器不挂 /skills）
 
 ```bash
-# 找池容器（manager 创建，label oh.pool=warm）
+# 找池容器（manager 创建，label oh.pool=warm；技能在会话激活时注入、释放时清空，
+# 需有激活中的会话才有注入内容）
 docker ps --filter label=oh.pool
 
-# 技能源已挂载、克隆脚本可见
-docker exec <pool> ls /skills/hyperframes/qwen3-tts/qwen3_tts_clone.py
-
-# 技能已按需分发到 oh 加载目录（_sync_skills 复制后）
+# 技能已注入 oh 加载目录、克隆脚本可见（put_archive 注入结果）
+docker exec <pool> ls /root/.openharness/skills/hyperframes/qwen3-tts/qwen3_tts_clone.py
 docker exec <pool> ls /root/.openharness/skills/hyperframes/media-use/audio/scripts/lib/tts.mjs
 docker exec <pool> grep -c qwentts /root/.openharness/skills/hyperframes/media-use/audio/scripts/lib/tts.mjs
 
-# 环境变量已透传（§5.3 backend 待办落地后）
+# 环境变量已透传（§10.2 已落地）
 docker exec <pool> sh -c 'echo "$QWENTTS_URL / $QWENASR_URL"'
 
-# 参考音频已就位（推荐路径随 /skills 挂载，无需额外 bind）
+# 参考音频已就位（随 hyperframes 整目录打包注入，新路径）
 docker exec <pool> sh -c 'ls "$QWENTTS_REF_AUDIO" && echo "$QWENTTS_REF_TEXT" | head -c 60'
 
 # 单句克隆冒烟（需 QwenTTS 服务在线；首次上传音色，第二次起应明显变快）
-docker exec <pool> /opt/venv/bin/python /skills/hyperframes/qwen3-tts/qwen3_tts_clone.py \
+docker exec <pool> /opt/venv/bin/python /root/.openharness/skills/hyperframes/qwen3-tts/qwen3_tts_clone.py \
   --api-base "$QWENTTS_URL" --ref-audio "$QWENTTS_REF_AUDIO" --ref-text "$QWENTTS_REF_TEXT" \
   --text "克隆链路冒烟测试。" --output-dir /tmp/qwentts-smoke
 
@@ -524,15 +524,15 @@ docker compose config | grep -E 'QWENTTS|QWENASR|tts-ref'
 
 ---
 
-## 8. pptx-to-html skill（本项目已应用，备忘）
+## 8. pptx-to-html skill（**已移除**，历史存档）
 
-pptx-to-html 不是 HyperFrames skill，但是 hyperframes 的技能依赖（`oh-wrapper.sh` 的 `SKILL_DEPS` 与 backend `SkillConfig.depends_on` 均声明），随 `--skill hyperframes` 一并分发。原项目补丁（§8 路径/脚本名/Phase 2 能力描述 + §8.6 relationship 路径双重前缀修复）**已随迁移落地**，现状：
+> **2026-08-31 更新**：pptx-to-html 已被后端提交 `12d1080` 移除（`skills/pptx-to-html/` 目录删除，hyperframes 的 `SkillConfig` 不再有 `depends_on`，注入清单 = `read-document` + `hyperframes`）。本节仅作历史存档，上游同步时**无动作**。
 
-- `skills/pptx-to-html/SKILL.md`：脚本名 `convert_pptx_to_html_v2.py`、路径 `/root/.openharness/skills/pptx-to-html/`，无 `/mnt/skills/user` / `/mnt/user-data` 云环境残留。
-- `skills/pptx-to-html/scripts/pptx_path.py` 存在（`normalize_pptx_path` 公共 helper，修复 `ppt/ppt/...` KeyError）。
-- Python 依赖（`python-pptx` / `Pillow` / `PyYAML`）已在镜像 `/opt/venv`（Dockerfile builder 阶段）。
+pptx-to-html 不是 HyperFrames skill，原为 hyperframes 的技能依赖（历史上 `oh-wrapper.sh` 的 `SKILL_DEPS` 与 backend `SkillConfig.depends_on` 均声明过，两者均已随各自重构消失）。原项目补丁（路径/脚本名/Phase 2 能力描述 + relationship 路径双重前缀修复）曾随迁移落地，要点存档：
 
-上游同步时核对以上三点仍在即可，无需重放。
+- `SKILL.md`：脚本名 `convert_pptx_to_html_v2.py`、路径 `/root/.openharness/skills/pptx-to-html/`，无云环境残留。
+- `scripts/pptx_path.py`（`normalize_pptx_path` 公共 helper）。
+- Python 依赖（`python-pptx` / `Pillow` / `PyYAML`）曾在镜像 `/opt/venv`。
 
 ---
 
@@ -542,16 +542,16 @@ pptx-to-html 不是 HyperFrames skill，但是 hyperframes 的技能依赖（`oh
 | --- | --- | --- |
 | skill 工作目录 | `hyperframes_github_skills/`（仓库根） | `skills/hyperframes/` |
 | 上游快照 + 同步脚本 | `hyperframes_github_skills_latest/` + `sync_hyperframes_skills.sh` | 无（手动拉取，§2） |
-| Qwen3 脚本目录 | `hyperframes_github_skills/Qwen3-{TTS,ASR}-Script/`（与 skill 同级；.dockerignore 排除 + 单独 COPY） | `skills/hyperframes/qwen3-{tts,asr}/`（hyperframes 技能目录**内部**，随 `/skills` 挂载自动进容器，无需 COPY/.dockerignore） |
-| 克隆脚本容器内路径 | `/opt/qwen3-tts-script/qwen3_tts_clone.py`（Dockerfile.fix COPY） | `/skills/hyperframes/qwen3-tts/qwen3_tts_clone.py`（挂载即得） |
-| 技能进容器 | Docker COPY → `/opt/oh-skills-builtin/` → wrapper 先删后拷 → `/root/.openharness/skills/` | 不 bake：compose 挂载 `./skills:/skills:ro` → backend 打包 put_archive 注入容器技能目录（pool.skills，激活前分发） |
+| Qwen3 脚本目录 | `hyperframes_github_skills/Qwen3-{TTS,ASR}-Script/`（与 skill 同级；.dockerignore 排除 + 单独 COPY） | `skills/hyperframes/qwen3-{tts,asr}/`（hyperframes 技能目录**内部**，随整目录打包注入，无需 COPY/.dockerignore） |
+| 克隆脚本容器内路径 | `/opt/qwen3-tts-script/qwen3_tts_clone.py`（Dockerfile.fix COPY） | `/root/.openharness/skills/hyperframes/qwen3-tts/qwen3_tts_clone.py`（put_archive 注入即得；旧 `/skills/...` 路径随分发重构失效） |
+| 技能进容器 | Docker COPY → `/opt/oh-skills-builtin/` → wrapper 先删后拷 → `/root/.openharness/skills/` | 不 bake：compose 挂载 `./skills:/skills:ro` 给 **backend**（打包源）→ backend 整目录打包（pool/skills.py）→ put_archive 注入容器 `/root/.openharness/skills/`（激活前分发，池容器不挂 /skills） |
 | 镜像构建 | 主 Dockerfile + `Dockerfile.fix` 增量层，四段式 tag | 单多阶段 Dockerfile，`design-agent-platform:latest` |
 | 技能热更新 | 需补丁层重建 | 改 `skills/` 即生效 |
 | httpx 安装 | `Dockerfile.fix` 装进 venv | 已在 `/opt/venv`（Dockerfile builder） |
 | bundled chrome 兜底 | Dockerfile + Dockerfile.fix 两处 ensure | Dockerfile 已有（§4） |
-| pptx-to-html | `pptx2html_github_skills/`，需打 §8 补丁 | `skills/pptx-to-html/`，补丁已应用（§8） |
+| pptx-to-html | `pptx2html_github_skills/`，需打 §8 补丁 | 已移除（提交 `12d1080`；§8 仅存档） |
 | Qwen 环境变量入口 | compose `openharness`/`api` 服务直传（技能在同容器跑） | compose `backend` 服务 → backend 进程 → **池容器**（manager 前缀透传，§10.2 已落地） |
-| 参考音频 | `assets/tts-ref`（仓库根）+ compose volume 挂 `/opt/tts-ref` | `skills/hyperframes/assets/tts-ref/`（技能目录内，`/skills` 路径零配置直用）；`/opt/tts-ref` 挂载仅为仓库外音频的可选覆盖 |
+| 参考音频 | `assets/tts-ref`（仓库根）+ compose volume 挂 `/opt/tts-ref` | `skills/hyperframes/assets/tts-ref/`（技能目录内，随整目录打包注入，`/root/.openharness/skills/...` 路径零配置直用）；仓库外音频机制已失效（池容器不挂 `/opt/tts-ref`，见 §3.7） |
 | 会话执行位置 | api/openharness 容器内直接跑 oh | warm_pool 池容器内跑 oh（`SESSION_RUNTIME=warm_pool` 默认） |
 
 ---
@@ -605,6 +605,7 @@ pptx-to-html 不是 HyperFrames skill，但是 hyperframes 的技能依赖（`oh
 | 2026-08-20 | **本项目** | 文档从 OpenHarness_HyperFrames 移植并全面适配：目录约定/构建链路/验证命令改写为本项目版（§1/§2/§5/§6）；Qwen3 目录映射为本项目 `skills/hyperframes/qwen3-{tts,asr}/`（§9）；`.env.example` + `docker-compose.yml` 补 Qwen 环境变量与参考音频挂载（§10.3）；skill 文件与 backend 透传待办列 §10.1/§10.2 |
 | 2026-08-20 | **本项目** | 参考音频目录收编进技能目录 `skills/hyperframes/assets/tts-ref/`：推荐 `QWENTTS_REF_AUDIO` 用 `/skills/...` 零配置路径（`/opt/tts-ref` 挂载降级为仓库外音频的可选覆盖）；`assets/README.md` 改写为本项目版；`.gitignore` 排除音频内容；§2 上游同步排除名单加 `assets/` |
 | 2026-08-20 | **本项目** | **实施剩余适配待办（OpenSpec `adapt-hyperframes-qwen-patches`）**：skill 文件 6 项路径修正（tts.mjs 克隆脚本默认路径 → `/skills/hyperframes/qwen3-tts/`、tts.md/qwen3-tts/README/qwen3-asr/README/qwenasr.mjs/transcribe.md 路径与措辞同步）；backend 透传 2 项（manager.py 池容器前缀透传、container.py 前缀补 `QWENASR_`）；另修 `SESSION_IMAGE` 配置缺口（compose 补 `design-agent-backend:latest`）；容器内验证通过（§10.3），单句克隆冒烟待 QwenTTS 服务在线后补 |
+| 2026-08-31 | **本项目** | **文档随 backend 技能分发重构全面改写**（重构提交 `1fbe21a`/`3181e8a`：池容器不再挂 `/skills`，backend 从自身 `/skills` 整目录打包经 put_archive 注入容器 `/root/.openharness/skills/`；oh-wrapper.sh 与 process 运行时已删除）：§1 分发链路/目录树/目录角色表改写；**Qwen 资源容器内路径迁移**——克隆脚本与参考音频推荐路径 `/skills/hyperframes/...` → `/root/.openharness/skills/hyperframes/...`（§3.1/§3.3 注入点⑥/§3.6/§3.7/§5.2；skill 文件内旧值待 OpenSpec `sync-hyperframes-upstream-2026-08` 上游同步时随补丁重放迁移，见 §3.3/§3.6 迁移待办注记）；compose `/opt/tts-ref` 挂载与 `QWENTTS_REF_AUDIO_HOST_DIR` 对池容器失效（仓库外音频不可用，§3.7/§5.3）；§6.2 池容器验证命令改用注入路径；pptx-to-html 已移除（提交 `12d1080`，§8 转历史存档）；Qwen 环境变量透传链路未受重构影响（§5.3/§10.2 维持） |
 
 ---
 

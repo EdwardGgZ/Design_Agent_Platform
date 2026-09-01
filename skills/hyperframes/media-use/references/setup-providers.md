@@ -75,13 +75,6 @@ to see which model fits this machine). Without a tool on PATH, its provider
 prints a one-line diagnostic to stderr and resolve falls through where another
 provider exists (e.g. no `mflux` -> codex image upsell; no `parakeet-mlx` -> whisper.cpp).
 
-Transcription has a remote-first tier above every local tool: when `$QWENASR_URL`
-is set, `scripts/transcribe.mjs` calls the remote **QwenASR** wrapper service
-(GPU-hosted Qwen3-ASR + ForcedAligner; env config `QWENASR_URL` /
-`QWENASR_MODEL` / `QWENASR_TRANSCRIBE_PATH` / `QWENASR_TIMEOUT_MS`, see
-`audio/references/transcribe.md` § QwenASR) and falls back to
-parakeet/whisper.cpp on any failure.
-
 `heygen asset search` is a pre-launch command hidden from `heygen --help`, but it
 runs; providers tag requests with the allowlisted `X-HeyGen-Client-Source` header
 (v0.3.0+).

@@ -131,7 +131,7 @@ function ffmpegDurationFallback(absPath) {
 export function ffprobeDuration(absPath) {
   const r = spawnSync(
     "ffprobe",
-    ["-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", absPath],
+    ["-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", "--", absPath],
     { encoding: "utf8" },
   );
   if (r.error?.code === "ENOENT") return ffmpegDurationFallback(absPath);
@@ -259,7 +259,7 @@ const QWENTTS_LANG_FULL_NAME = {
   fr: "French", ru: "Russian", pt: "Portuguese", es: "Spanish", it: "Italian",
 };
 
-const QWENTTS_CLONE_SCRIPT_DEFAULT = "/skills/hyperframes/qwen3-tts/qwen3_tts_clone.py";
+const QWENTTS_CLONE_SCRIPT_DEFAULT = "/root/.openharness/skills/hyperframes/qwen3-tts/qwen3_tts_clone.py";
 
 async function synthesizeQwenTTS({ text, voiceId, lang, wavAbs }) {
   const apiBase = (process.env.QWENTTS_URL || "").replace(/\/+$/, "");
