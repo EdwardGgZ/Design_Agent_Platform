@@ -111,7 +111,8 @@ backend/
 ├── docs/
 │   ├── README.md            # 本文档
 │   ├── API_DOCUMENTATION.md # 完整 API 文档
-│   └── HYPERFRAMES_ARTIFACT_PIPELINE.md # hyperframes 产物归档管线
+│   ├── HYPERFRAMES_ARTIFACT_PIPELINE.md # hyperframes 产物归档管线
+│   └── SKILL_BUNDLE_INJECTION.md # 技能 bundle 注入（Skill not found 修复方案）
 └── pyproject.toml           # hatchling 打包 + pytest 配置
 ```
 
