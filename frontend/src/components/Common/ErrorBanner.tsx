@@ -1,17 +1,19 @@
 // 全局错误横幅（task 7.10）：info/warning/error/fatal 分级；fatal 不可关闭。
+// 样式迁移至 errorBanner.css：固定宽度、水平居中、悬浮于页面顶部（fixed）。
 
 import { AlertTriangle, Info, OctagonAlert, X, XCircle } from 'lucide-react';
 import { useUiStore } from '../../store/uiStore';
 import type { BannerLevel } from '../../store/uiStore';
+import './errorBanner.css';
 
 const LEVEL_META: Record<
   BannerLevel,
   { className: string; Icon: typeof Info }
 > = {
-  info: { className: 'bg-accent/10 text-accent border-accent/30', Icon: Info },
-  warning: { className: 'bg-warn/10 text-warn border-warn/30', Icon: AlertTriangle },
-  error: { className: 'bg-err/10 text-err border-err/30', Icon: XCircle },
-  fatal: { className: 'bg-err text-accent-fg border-err', Icon: OctagonAlert },
+  info: { className: 'error-banner--info', Icon: Info },
+  warning: { className: 'error-banner--warning', Icon: AlertTriangle },
+  error: { className: 'error-banner--error', Icon: XCircle },
+  fatal: { className: 'error-banner--fatal', Icon: OctagonAlert },
 };
 
 export function ErrorBanner() {
@@ -21,18 +23,15 @@ export function ErrorBanner() {
 
   const { className, Icon } = LEVEL_META[banner.level];
   return (
-    <div
-      role="alert"
-      className={`flex items-center gap-2 border-b px-4 py-2 text-sm ${className}`}
-    >
+    <div role="alert" className={`error-banner ${className}`}>
       <Icon size={16} className="shrink-0" />
-      <span className="flex-1">{banner.text}</span>
+      <span className="error-banner-text">{banner.text}</span>
       {banner.closable && (
         <button
           type="button"
           onClick={dismissBanner}
           aria-label="关闭提示"
-          className="rounded p-0.5 hover:opacity-70"
+          className="error-banner-close"
         >
           <X size={16} />
         </button>

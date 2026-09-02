@@ -109,38 +109,8 @@ body { font-family: var(--font-stack); background: var(--bg-page); color: var(--
   font-size: 13px;
   margin: 0;
 }
-.empty-composer {
-  width: min(640px, 92%);
-  margin: 0 auto;
-  background: var(--bg-input);
-  border: 1px solid var(--border-light);
-  border-radius: 16px;
-  padding: 10px 12px 10px 16px;
-  display: flex;
-  align-items: flex-end;
-  gap: 8px;
-  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.05);
-  transition: border-color var(--transition-base), box-shadow var(--transition-base);
-}
-.empty-composer:hover { border-color: var(--border-focus); }
-.empty-composer:focus-within {
-  border-color: var(--border-focus);
-  box-shadow: 0 0 0 3px var(--accent-light);
-}
-.empty-composer .chat-textarea {
-  flex: 1;
-  min-height: 44px;
-  max-height: 160px;
-  padding: 10px 2px 6px;
-  border: none;
-  outline: none;
-  resize: none;
-  background: transparent;
-  font-size: 14px;
-  line-height: 1.5;
-  color: var(--text-primary);
-}
-.empty-composer .chat-textarea::placeholder { color: var(--text-tertiary); }
+/* .empty-composer / .chat-textarea（StartView 输入框）已迁移至
+   modules/workspace/startView.css（StartView 是唯一使用者） */
 
 /* 中间：对话区 */
 .panel-chat {
@@ -326,7 +296,7 @@ body { font-family: var(--font-stack); background: var(--bg-page); color: var(--
   border-radius: 8px;
   background: transparent;
   color: var(--text-secondary);
-  font-size: 12.5px;
+  font-size: 13.5px;
   font-weight: 500;
   font-family: var(--font-stack);
   cursor: pointer;
@@ -1202,111 +1172,8 @@ body { font-family: var(--font-stack); background: var(--bg-page); color: var(--
 .view-fade-in { animation: fadeIn 0.3s ease; }
 @keyframes fadeIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
 
-/* ========== 初始「开始会话」页（通用工作台 StartView） ========== */
-.start-view {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 22px;
-  padding: 32px 16px;
-  min-height: 0;
-}
-.start-hero { text-align: center; max-width: 560px; }
-.start-hero-icon {
-  width: 84px; height: 84px;
-  margin: 0 auto 20px;
-  border-radius: 24px;
-  display: flex; align-items: center; justify-content: center;
-  color: #fff;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.16);
-  position: relative;
-}
-/* 图标柔和光晕，丰富层次（iconClass 渐变背景之上叠加） */
-.start-hero-icon::before {
-  content: '';
-  position: absolute;
-  inset: -8px;
-  border-radius: 30px;
-  background: radial-gradient(closest-side, var(--accent-light), transparent 72%);
-  z-index: -1;
-}
-.start-hero-icon svg { width: 38px; height: 38px; }
-.start-title {
-  font-size: 26px; font-weight: 700;
-  letter-spacing: -0.02em;
-  color: var(--text-primary);
-  margin: 0 0 10px;
-}
-.start-subtitle {
-  display: inline-block;
-  font-size: 12px; font-weight: 500;
-  color: var(--accent);
-  background: var(--accent-light);
-  border-radius: 999px;
-  padding: 4px 12px;
-  margin: 0 0 14px;
-}
-.start-desc {
-  font-size: 13.5px; line-height: 1.8;
-  color: var(--text-tertiary);
-  margin: 0;
-}
-.start-examples {
-  display: flex; flex-direction: column; align-items: center; gap: 10px;
-  max-width: 640px; width: 92%;
-}
-.start-examples-label {
-  display: flex; align-items: center; gap: 6px;
-  font-size: 12px; color: var(--text-tertiary);
-}
-.start-examples-label svg { width: 13px; height: 13px; color: var(--app-accent); }
-.start-examples-chips {
-  display: flex; flex-wrap: wrap; justify-content: center; gap: 8px;
-}
-.start-example-chip {
-  border: 1px solid var(--border-light);
-  border-radius: 999px;
-  background: var(--bg-module);
-  color: var(--text-secondary);
-  font-size: 12px; font-family: var(--font-stack);
-  padding: 6px 14px;
-  cursor: pointer;
-  transition: all var(--transition-base);
-  max-width: 100%;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.start-example-chip:hover:not(:disabled) {
-  background: var(--accent-light); color: var(--accent); border-color: var(--accent);
-}
-.start-example-chip:disabled { opacity: 0.5; cursor: not-allowed; }
-
-/* ========== 开始会话页：模型 + 执行策略设置行 ========== */
-.start-options {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  max-width: 640px;
-  width: 92%;
-}
-.start-option-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-.start-option-label {
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--text-tertiary);
-  flex-shrink: 0;
-}
-.start-option-divider {
-  width: 1px;
-  height: 16px;
-  background: var(--border-light);
-}
+/* StartView（开始会话引导页）全量样式已迁移至
+   modules/workspace/startView.css（含 hero、输入框、示例 chips、选项行） */
 
 /* 「模型思考中」占位行（ChatView ThinkingBubble 外层）：与消息列表
  * .chat-messages 的 margin/padding 精确对齐，保证思考气泡与对话气泡
