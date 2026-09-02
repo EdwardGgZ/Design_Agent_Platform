@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -296,17 +296,59 @@ class ModuleAccessRequest(BaseModel):
 
 
 class ModuleStatsItem(BaseModel):
-    """单个模块的三项统计（key 为展示短名，session_type 为后端枚举值）。"""
+    """单个模块的四项统计（key 为展示短名，session_type 为后端枚举值）。"""
 
     key: str
     session_type: str
     access_count: int
     session_count: int
     turn_count: int
+    # 去重用户数（口径 A：使用过该模块）。不可加：跨模块/跨天总数须重新去重。
+    user_count: int
 
 
 class ModuleStatsOverview(BaseModel):
-    """分模块使用统计：三模块明细 + 合计。"""
+    """分模块使用统计：三模块明细 + 合计。
+
+    ``totals.user_count`` 为跨模块整体去重值，MUST NOT 由三模块求和得到。
+    """
 
     modules: list[ModuleStatsItem]
     totals: dict[str, int]
+
+
+# ── 按日分模块使用统计（module-usage-daily-stats）────────────────────
+
+class StatsRange(BaseModel):
+    """查询窗口：[start_date, end_date] 共 days 天（按 Asia/Shanghai 归日）。"""
+
+    days: int
+    start_date: date
+    end_date: date
+
+
+class StatsTotals(BaseModel):
+    """四项计数汇总 + 三模块明细。"""
+
+    access_count: int
+    session_count: int
+    turn_count: int
+    # 去重用户数（区间整体去重，非每日值求和）。
+    user_count: int
+    by_module: list[ModuleStatsItem]
+
+
+class DailyStatsItem(BaseModel):
+    """单日统计：日期 + 当天汇总 + 三模块明细。"""
+
+    date: date
+    totals: StatsTotals
+    by_module: list[ModuleStatsItem]
+
+
+class StatsDailyResponse(BaseModel):
+    """按日统计响应：**先区间总数，后逐日详情**（daily 按日期升序）。"""
+
+    range: StatsRange
+    totals: StatsTotals
+    daily: list[DailyStatsItem]
