@@ -11,9 +11,13 @@
 
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
+// 全局样式（tailwind + styles/demo.css）必须先于 ./App 求值：
+// CSS 后注入者胜（同特异性），而 ./App → router → 各模块就近引入的 index.css
+// 需要覆盖 demo.css 里的同名规则。若把本行放到 ./App 之后，模块 CSS 会先注入、
+// 反被 demo.css 覆盖（曾导致 modules/home/index.css 的 background-color 失效）。
+import './index.css';
 import { App } from './App';
 import { initGuipUser } from './store/authStore';
-import './index.css';
 
 // 先获取用户身份（GUIP 实时信息优先，持久化兜底），再挂载 UI，
 // 避免首帧即缺用户信息、guipReady 未就绪导致 WS/API 请求缺少身份头。
