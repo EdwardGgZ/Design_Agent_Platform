@@ -88,6 +88,8 @@ function WakeupNotice({ status }: { status: SessionStatus }) {
 const UPLOAD_ACCEPT = '.pdf,.docx,.pptx,.html,.md,.txt';
 /** 稳定空引用（避免 selector 每次返回新数组导致重渲染循环）。 */
 const EMPTY_DOCS: UploadDocResponse[] = [];
+/** 稳定空引用（savedTurns selector 默认值，避免每帧新数组）。 */
+const EMPTY_SAVED_TURNS: number[] = [];
 
 function UploadButton({ sid }: { sid: string }) {
   const inputRef = useRef<HTMLInputElement>(null);
@@ -276,6 +278,13 @@ export function ModuleWorkspacePage() {
   const history = useTurnHistory(session ? currentId : null);
   const conversation = useConversation(session && history.hydrated ? currentId : null);
 
+  // 已收藏产物的轮次索引（个人空间收藏标记；来源后端轮次 saved_at）。
+  // history.hydrated 前会话状态尚为空（savedTurns=[]），hydrate 后由 store
+  // 一次性填充 —— 收藏按钮随之点亮，无需额外请求。
+  const savedTurns = useConversationStore((s) =>
+    currentId ? (s.conversations[currentId]?.savedTurns ?? EMPTY_SAVED_TURNS) : EMPTY_SAVED_TURNS,
+  );
+
   // 首条消息创建会话成功后，等 WS 就绪（ready）再提交（方案 A）：让首条消息走 WS
   // 流式通道（实时流式 + 可中断），不落入 useConversation 的 REST 阻塞兜底——
   // 该兜底通道非流式（等整轮跑完一次性落盘）且无中断入口（interrupt 静默失败）。
@@ -451,6 +460,15 @@ export function ModuleWorkspacePage() {
     setPreviewOpen(true);
   }, []);
 
+  /** 收藏成功 → 同步会话 store（收藏按钮随即点亮；再次收藏为幂等无副作用）。 */
+  const handleTurnSaved = useCallback(
+    (turnIndex: number, saved: boolean) => {
+      if (!currentId) return;
+      useConversationStore.getState().setTurnSaved(currentId, turnIndex, saved);
+    },
+    [currentId],
+  );
+
   const readonly = session ? isReadonlySession(session) : false;
   const wsStatus = conversation.ws.status;
   const waking =
@@ -540,6 +558,8 @@ export function ModuleWorkspacePage() {
         }}
         mediaType={mediaType}
         showTurnSwitcher={agent?.capabilities.multiRoundPreview ?? true}
+        savedTurns={savedTurns}
+        onSaveStateChange={handleTurnSaved}
       />
 
     </section>

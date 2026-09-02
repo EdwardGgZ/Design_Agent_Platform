@@ -2,7 +2,8 @@
 // 默认收起（宽 0）、展开至 50%（min 360px），新产物轮到达由上层 ModuleWorkspacePage
 // 自动展开；一个会话多轮产物时提供轮次切换条。
 
-import { artifactStreamUrl, downloadArtifact } from '../../api/sessions';
+import { artifactStreamUrl, downloadArtifact, saveArtifact } from '../../api/sessions';
+import { extractErrorDetail } from '../../api/client';
 import { HtmlPreview } from '../../components/Artifact/HtmlPreview';
 import { VideoModuleIcon } from '../../shared/icons';
 import { MediaPlayer } from './MediaPlayer';
@@ -20,6 +21,10 @@ export interface ArtifactPreviewProps {
   mediaType: string;
   /** 是否展示多轮产物切换条（false → 仅播放当前/最新轮）。默认 true。 */
   showTurnSwitcher?: boolean;
+  /** 当前会话已收藏产物的轮次索引（升序；来源后端轮次 saved_at，随历史回显/收藏同步）。 */
+  savedTurns: number[];
+  /** 收藏成功后的回调（通知上层同步 store，收藏按钮即刻点亮）。 */
+  onSaveStateChange: (turnIndex: number, saved: boolean) => void;
 }
 
 function Placeholder({ label }: { label: string }) {
@@ -95,11 +100,26 @@ export function ArtifactPreview({
   onSelectTurn,
   mediaType,
   showTurnSwitcher = true,
+  savedTurns,
+  onSaveStateChange,
 }: ArtifactPreviewProps) {
   const playable = open && sid !== null && activeTurn !== null;
   const isVideo = mediaType.startsWith('video/');
   // html 产物：面板加宽（wide），让等比缩放后的网页预览卡片更大
   const isHtml = mediaType.startsWith('text/html');
+  // 收藏态派生自会话 store 的 savedTurns（数据源为后端轮次 saved_at）：
+  // 历史回显/重开/切轮次都正确点亮，不在本地缓存一份（曾导致重开丢失收藏态）。
+  const saved = activeTurn !== null && savedTurns.includes(activeTurn);
+  // 收藏当前轮产物（幂等；后端有每用户收藏上限，409 时提示先清理）
+  const handleSave = async () => {
+    if (sid === null || activeTurn === null) return;
+    try {
+      await saveArtifact(sid, activeTurn);
+      onSaveStateChange(activeTurn, true);
+    } catch (err) {
+      window.alert((await extractErrorDetail(err)) || '收藏失败');
+    }
+  };
 
   return (
     <aside
@@ -119,6 +139,24 @@ export function ArtifactPreview({
             )}
           </div>
           <div className="video-preview-toolbar">
+            {playable && (
+              <button
+                type="button"
+                className="btn-video-action"
+                onClick={() => void handleSave()}
+                aria-label={saved ? '已收藏' : '收藏到个人空间'}
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  fill={saved ? 'currentColor' : 'none'}
+                  stroke="currentColor"
+                  strokeWidth="2"
+                >
+                  <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
+                </svg>
+                <span className="action-text">{saved ? '已收藏' : '收藏'}</span>
+              </button>
+            )}
             {playable && (
               <button
                 type="button"

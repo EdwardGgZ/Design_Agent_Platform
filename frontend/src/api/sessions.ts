@@ -137,6 +137,31 @@ export function artifactStreamUrl(sid: string, turnIndex: number): string {
   return `${artifactUrl(sid, turnIndex)}&mode=stream`;
 }
 
+/**
+ * 收藏产物 URL（收藏桶副本，独立于会话产物 —— 会话删除/一月清理后仍可用）。
+ * 预览用 mode=stream，下载不带 mode（attachment）。
+ */
+export function savedArtifactUrl(sid: string, turnIndex: number, mode?: 'stream' | 'source'): string {
+  const login = useAuthStore.getState().guipUser?.loginName || 'local-dev';
+  const qs = mode ? `&mode=${mode}` : '';
+  return `${API_BASE_PATH}/v1/sessions/${sid}/turns/${turnIndex}/artifact/saved?user_login=${encodeURIComponent(login)}${qs}`;
+}
+
+/** 收藏产物内嵌预览 URL。 */
+export function savedArtifactStreamUrl(sid: string, turnIndex: number): string {
+  return savedArtifactUrl(sid, turnIndex, 'stream');
+}
+
+/** 触发浏览器下载收藏产物。 */
+export function downloadSavedArtifact(sid: string, turnIndex: number, filename?: string): void {
+  const a = document.createElement('a');
+  a.href = savedArtifactUrl(sid, turnIndex);
+  a.download = filename || `${sid}_${turnIndex}.bin`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+}
+
 /** 产物源码 URL（mode=source 返回文本；html 类产物供「源码」tab 展示）。 */
 export function artifactSourceUrl(sid: string, turnIndex: number): string {
   return `${artifactUrl(sid, turnIndex)}&mode=source`;
@@ -157,14 +182,19 @@ export function downloadArtifact(sid: string, turnIndex: number, filename?: stri
 
 // ── 个人空间：作品收藏与任务统计 ────────────────────────────────────
 
-/** 收藏作品到个人空间（幂等）。 */
-export async function saveArtifact(artifactId: string): Promise<SavedArtifact> {
-  return api.post(`${API_BASE_PATH}/v1/artifacts/${artifactId}/save`).json<SavedArtifact>();
+/** 收藏某轮产物到个人空间（幂等；产物按会话+轮次定位，收藏并入轮次行）。 */
+export async function saveArtifact(
+  sid: string,
+  turnIndex: number,
+): Promise<SavedArtifact> {
+  return api
+    .post(`${API_BASE_PATH}/v1/sessions/${sid}/turns/${turnIndex}/artifact/save`)
+    .json<SavedArtifact>();
 }
 
 /** 取消收藏。 */
-export async function unsaveArtifact(artifactId: string): Promise<void> {
-  await api.delete(`${API_BASE_PATH}/v1/artifacts/${artifactId}/save`);
+export async function unsaveArtifact(sid: string, turnIndex: number): Promise<void> {
+  await api.delete(`${API_BASE_PATH}/v1/sessions/${sid}/turns/${turnIndex}/artifact/save`);
 }
 
 /** 当前用户个人空间列表（分页，可按 kind 过滤）。 */
