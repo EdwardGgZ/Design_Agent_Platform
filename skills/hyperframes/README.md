@@ -11,14 +11,15 @@ HyperFrames Agent Skills 集合的**工作版本**：上游 `heygen-com/hyperfra
 ```
 宿主机 ./skills ──compose 只读挂载──▶ backend 容器 /skills（打包源）
                                         │
-          backend pool/skills.py 按 resolve_skill_names 整目录打包
+     backend pool/skills.py 按 resolve_skill_names 打包
+     （标准技能整目录；bundle 展开一级子项，见 backend/docs/SKILL_BUNDLE_INJECTION.md）
                                         │  （aiodocker put_archive，会话释放时清空）
                                         ▼
-          池/会话容器 /root/.openharness/skills/（oh 实际加载点）
+     池/会话容器 /root/.openharness/skills/（oh 实际加载点，只扫描一级 <skill>/SKILL.md）
 ```
 
 - **热更新**：改本目录文件即生效（backend 下次打包注入取新内容），无需重建镜像。
-- 容器内路径约定：本目录下 `X/...` 的资源在会话容器内为 `/root/.openharness/skills/hyperframes/X/...`（如 QwenTTS 克隆脚本）。
+- **bundle 展开注入**：本目录是技能 bundle（顶层无 `SKILL.md`），backend 打包时展开一级子项——容器内本目录下的一级子项 `X/` 直接位于 `/root/.openharness/skills/X/`（如 QwenTTS 克隆脚本 `/root/.openharness/skills/qwen3-tts/qwen3_tts_clone.py`、参考音频 `/root/.openharness/skills/assets/tts-ref/`）；bundle 内 `../兄弟技能/` 相对引用在展开后依然成立。
 
 ## Skill 清单
 
