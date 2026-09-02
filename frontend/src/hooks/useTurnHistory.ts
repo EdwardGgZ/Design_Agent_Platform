@@ -11,8 +11,8 @@ import { useSessionStore } from '../store/sessionStore';
 import { useWsStore } from '../store/wsStore';
 import type { TurnResponse } from '../types/api';
 
-/** 单页上限（对齐后端 OH_MAX_TURNS_PER_SESSION=200，一页即可拉全）。 */
-const TURNS_PAGE_LIMIT = 200;
+/** 单页上限（对齐后端 MAX_TURNS_PER_SESSION=50，一页即可拉全）。 */
+const TURNS_PAGE_LIMIT = 50;
 
 export interface UseTurnHistoryResult {
   /** hydration 完成或无需 hydrate（WS 建连门控，F2.4 第③步前提）。 */
