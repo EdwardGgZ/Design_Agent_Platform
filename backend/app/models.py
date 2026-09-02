@@ -1,7 +1,8 @@
 """会话服务（spec D5）的 SQLAlchemy ORM 模型。
 
-三张表 —— ``conversations``、``conversation_turns``、``turn_artifacts`` ——
-部署于共享 Postgres 实例。
+三张表 —— ``conversations``、``conversation_turns``、``module_access_log``
+—— 部署于共享 Postgres 实例。轮次的产物与收藏状态（``artifacts`` /
+``saved_at`` 列）内嵌于轮次行，不再设独立表。
 
 会话没有 ``lease_token`` —— 那是 ``service/`` 特有的无状态回放机制；
 有状态会话不可重放（spec 非目标）。
@@ -21,6 +22,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    JSON,
     String,
     Text,
     UniqueConstraint,
@@ -161,41 +163,40 @@ class ConversationTurn(Base):
         nullable=False,
         default=TurnStatus.RUNNING,
     )
-    usage: Mapped[str | None] = mapped_column(Text, nullable=True)  # JSON
-    # 中断轮次保存点：平台侧对"被中断那一轮"的独立快照，用于恢复时把上下文
-    # 接回去。与 oh 的 --resume 消息快照解耦——oh 中断轮次不落盘（避免把
-    # 未闭合的 tool_calls 写入而触发下一轮 LLM API 400），因此平台单独把
-    # 本轮已观察到的语义正确事件（prompt / assistant 文本 / 工具调用与结果）
-    # 持久化于此，恢复时拼成一段上下文叙述注入新会话（不依赖 oh 内存消息）。
+    # 本轮产物元数据（JSON 对象，一轮恰好一个产物——locate_output_file 单文件
+    # 定位）。结构与原 turn_artifacts 行一致：
+    #   {storage_kind, storage_key, filename, file_size_bytes,
+    #    duration_seconds, resolution, fps}
+    # 产物与轮次同生共死：裁剪（retain_artifact_turns）= 置空本列 + 删存储
+    # 对象，不再需要独立表。统计「完成数」= artifacts 非空的轮次数。
+    artifacts: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # 收藏标记（个人空间）：null=未收藏；非 null=收藏时刻。收藏产物文件
+    # 深拷贝到**收藏专用桶**（storage_for_saved：不设 ILM，长期保存，独立于
+    # 会话桶的一月一清），预览/下载走收藏桶路径 —— 会话删除、产物裁剪、
+    # MinIO 存档过期均不影响已收藏作品。收藏者恒为会话所有者（按
+    # login_name 隔离）。统计「收藏数」= saved_at 非空行数；每用户有
+    # 收藏数量上限（settings.saved_artifacts_limit，默认 50）。
+    saved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # 收藏产物在收藏桶内的对象键（saved_at 非空时必有值）。
+    saved_storage_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    # 工具调用过程明细（JSON 数组，元素结构见 recovery_context.append_turn_event）。
+    # 轮次终态时一次性写入 —— 一行即一轮的完整记录：
+    #   prompt（用户诉求）+ tool_events（执行过程）+ assistant_text（最终回复）。
+    # 供历史回显（前端）与中断恢复上下文（LLM）两处消费。内容**已裁剪**：
+    # Write 类入参含完整文件内容，不裁剪时单轮可达数十 KB（口径见
+    # recovery_context._TOOL_INPUT_CHARS 等）；单轮累计有 64 KiB 硬上界，
+    # 超限降级为 omitted 占位事件。无需行级明细表 —— 事件只按轮次整体
+    # 消费（回显按轮拉全、恢复只取最近一轮），从不按事件粒度查询/分页。
+    tool_events: Mapped[str | None] = mapped_column(Text, nullable=True)  # JSON
+    # 【deprecated】旧版中断轮次保存点（已由 tool_events + prompt +
+    # assistant_text 实时生成恢复叙述取代）。仅保留列以读取存量数据 ——
+    # 旧轮次无 tool_events 时回退本字段拼上下文；新代码不再写入。
     recovered_context: Mapped[str | None] = mapped_column(Text, nullable=True)  # JSON
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     started_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-
-
-class TurnArtifact(Base):
-    __tablename__ = "turn_artifacts"
-    __table_args__ = (
-        Index("ix_turn_artifacts_turn", "conversation_id", "turn_index"),
-    )
-
-    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
-    conversation_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False, index=True
-    )
-    turn_index: Mapped[int] = mapped_column(Integer, nullable=False)
-    storage_kind: Mapped[str] = mapped_column(String(16), nullable=False, default="local")
-    storage_key: Mapped[str] = mapped_column(String(512), nullable=False)
-    filename: Mapped[str | None] = mapped_column(String(256), nullable=True)
-    file_size_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    duration_seconds: Mapped[float | None] = mapped_column(nullable=True)
-    resolution: Mapped[str | None] = mapped_column(String(32), nullable=True)
-    fps: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default=func.now()
-    )
 
 
 def artifact_kind_from_session_type(session_type: "SessionType | str") -> str:
@@ -206,49 +207,6 @@ def artifact_kind_from_session_type(session_type: "SessionType | str") -> str:
         SessionType.DRAWIO_SKILL.value: "drawio",
     }
     return mapping.get(str(session_type), "other")
-
-
-class SavedArtifact(Base):
-    """个人空间收藏（收藏制）。
-
-    - ``artifact_id`` 引用原 ``turn_artifacts`` 行的元数据（不依赖原会话是否存活）。
-    - 收藏时物理文件已从原 ``storage_key`` 深拷贝到独立的
-      ``artifact/{artifact_id}/...`` 路径（见 routers/saved_artifacts.py），
-      因此原会话被软删除、MinIO 会话目录被清空时，已收藏作品不受影响。
-    - 完成数（作品数）由 ``turn_artifacts`` 聚合统计，与收藏数（本表行数）分开。
-    """
-
-    __tablename__ = "saved_artifacts"
-    __table_args__ = (
-        UniqueConstraint(
-            "user_login", "artifact_id", name="uq_saved_user_artifact"
-        ),
-        Index("ix_saved_artifacts_login_created", "user_login", "created_at"),
-    )
-
-    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
-    user_login: Mapped[str] = mapped_column(
-        String(128), nullable=False, default="",
-        comment="收藏者 GUIP 登录名",
-    )
-    artifact_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("turn_artifacts.id", ondelete="CASCADE"), nullable=False, index=True
-    )
-    conversation_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("conversations.id", ondelete="SET NULL"), nullable=True, index=True
-    )
-    turn_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    skill: Mapped[str] = mapped_column(String(64), nullable=False, default="")
-    kind: Mapped[str] = mapped_column(String(16), nullable=False, default="other")
-    title: Mapped[str | None] = mapped_column(String(256), nullable=True)
-    # 深拷贝后的用户独立存储键：artifact/{artifact_id}/{filename}
-    saved_storage_key: Mapped[str] = mapped_column(String(512), nullable=False)
-    storage_kind: Mapped[str] = mapped_column(String(16), nullable=False, default="local")
-    filename: Mapped[str | None] = mapped_column(String(256), nullable=True)
-    file_size_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default=func.now()
-    )
 
 
 class ModuleAccessLog(Base):

@@ -19,9 +19,9 @@ import logging
 import uuid
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
-from app.models import ConversationTurn, TurnArtifact, TurnStatus
+from app.models import ConversationTurn, TurnStatus
 
 log = logging.getLogger(__name__)
 
@@ -58,6 +58,21 @@ _REQUIREMENT_DOC_HINT = (
 _EVENT_LOG_CHARS = 600  # 单事件摘要字段最大长度
 _DELTA_LOG_CHARS = 4000  # assistant_delta 累积 flush 阈值
 
+# ── 工具过程事件裁剪口径（唯一来源）──────────────────────────────────
+# 落库、历史回显、恢复上下文叙述三处共用同一套上限，避免各写一份导致
+# 存储体积不可控。数值取舍：
+#   - Write 类工具的入参含完整文件内容（单个 HTML 原型页可达数十 KB），
+#     不裁剪时单会话事件量会随轮次线性失控，因此入参必须截断。
+#   - 结果（output）通常比入参短，且错误堆栈常在末尾，给更大额度并首尾保留。
+#   - 单轮累计 64 KiB 为硬上界：超限后只记工具名与成败，保证单轮有界。
+_TOOL_INPUT_CHARS = 600  # 单事件入参序列化后的字符上限
+_TOOL_OUTPUT_CHARS = 1500  # 单事件结果字符上限
+_TURN_EVENT_MAX_CHARS = 65_536  # 单轮事件累计字符硬上界（64 KiB）
+# 恢复叙述内的分层裁剪（比落库更严：叙述要塞进提示词，且模型只看要点）
+_CTX_TOOL_ARG_CHARS = 300  # 叙述中单个工具入参的展示长度
+_CTX_TOOL_RESULT_CHARS = 500  # 叙述中单个工具结果的展示长度
+_CTX_TOOL_MAX_ITEMS = 30  # 叙述中最多复述的工具事件条数（超出省略中段）
+
 
 def _merge_system_prompt(args: list[str], marker: str, section: str) -> list[str]:
     """幂等地把一段系统提示词合并进 --append-system-prompt 的值。
@@ -87,6 +102,95 @@ def _clip_text(text: str | None, limit: int = _EVENT_LOG_CHARS) -> str:
         return ""
     flat = " ".join(str(text).split())
     return flat if len(flat) <= limit else flat[:limit] + f"...(+{len(flat) - limit})"
+
+
+def _clip_block(text: str | None, limit: int = _TOOL_OUTPUT_CHARS) -> str:
+    """截断但保留换行结构（用于工具结果回显，首尾各留一段）。
+
+    与 ``_clip_text``（单行化，用于日志行）区别：工具结果常含多行输出，
+    单行化会让回显失去结构；且错误堆栈通常在末尾，故尾部必须保留。
+    """
+    if not text:
+        return ""
+    s = str(text)
+    if len(s) <= limit:
+        return s
+    head = limit * 2 // 3
+    tail = limit - head
+    return f"{s[:head]}\n…（已截断 {len(s) - limit} 字符）\n{s[-tail:]}"
+
+
+def _trim_tool_input(tool_input: Any, limit: int = _TOOL_INPUT_CHARS) -> Any:
+    """裁剪工具入参：保留全部键，短字段（路径/命令）完整，长字段截断。
+
+    不整体截断 JSON 字符串——那样会截出半个对象、无法反序列化。改为按字段
+    分摊额度：短值原样保留，长值（如 Write 的 content）截断并标注长度。
+    """
+    if tool_input is None:
+        return None
+    if not isinstance(tool_input, dict):
+        return _clip_block(str(tool_input), limit)
+    try:
+        if len(json.dumps(tool_input, ensure_ascii=False, default=str)) <= limit:
+            return tool_input
+    except (TypeError, ValueError):
+        return _clip_block(str(tool_input), limit)
+    share = max(64, limit // max(1, len(tool_input)))
+    out: dict[str, Any] = {}
+    for key, value in tool_input.items():
+        if isinstance(value, str):
+            out[key] = _clip_block(value, share)
+        else:
+            try:
+                blob = json.dumps(value, ensure_ascii=False, default=str)
+            except (TypeError, ValueError):
+                blob = str(value)
+            out[key] = _clip_block(blob, share)
+    return out
+
+
+def _trim_tool_output(output: str | None, limit: int = _TOOL_OUTPUT_CHARS) -> str:
+    """裁剪工具结果（首尾保留，便于看到末尾的错误信息）。"""
+    return _clip_block(output, limit)
+
+
+def _event_chars(ev: dict[str, Any]) -> int:
+    """估算一条过程事件的字符占用（用于单轮累计上界判定）。"""
+    try:
+        return len(json.dumps(ev, ensure_ascii=False, default=str))
+    except Exception:  # noqa: BLE001 — 估算失败不应阻断累积
+        return len(str(ev))
+
+
+def append_turn_event(live: Any, ev: dict[str, Any]) -> None:
+    """把一条工具过程事件累积进本轮快照，单轮体积硬上界在此收敛。
+
+    超过 ``_TURN_EVENT_MAX_CHARS`` 后，后续事件不再逐条累积，而是折叠进末尾的
+    单条 ``kind="omitted"`` 占位（只递增计数）。
+
+    注意不能改成「降级为只记工具名后继续 append」——降级事件本身也有体积，
+    长轮次下会持续累积、硬上界形同虚设（实测 300 次超限写入可达 30 KB 溢出）。
+    """
+    events = live._turn_events
+    used = int(getattr(live, "_turn_event_chars", 0) or 0)
+    size = _event_chars(ev)
+    if used + size <= _TURN_EVENT_MAX_CHARS:
+        events.append(ev)
+        live._turn_event_chars = used + size
+        return
+    last = events[-1] if events else None
+    if last is not None and last.get("kind") == "omitted":
+        last["count"] = int(last.get("count") or 1) + 1
+        live._turn_event_chars = used + len(str(last["count"]))
+        return
+    omitted: dict[str, Any] = {
+        "role": "tool",
+        "kind": "omitted",
+        "count": 1,
+        "truncated": True,
+    }
+    events.append(omitted)
+    live._turn_event_chars = used + _event_chars(omitted)
 
 
 def _event_log_line(event) -> str | None:
@@ -121,6 +225,80 @@ def _event_log_line(event) -> str | None:
     return None  # state_snapshot/tasks_snapshot/transcript_item 等镜像：跳过
 
 
+def _tool_context_lines(events: list[dict[str, Any]]) -> list[str]:
+    """把工具事件序列复述为「做了什么 / 结果如何」的叙述行。
+
+    分层裁剪（落库内容比这里更全 —— 叙述要塞进提示词，只取要点）：
+    - 入参：判断「做到哪了」的唯一依据（写到哪个路径、跑了什么命令），优先
+      完整展示，这是恢复时价值最高的信息；
+    - 结果：只取摘要；**失败时给双倍额度** —— 错误原因直接决定下一步能否
+      绕开，而成功结果通常只需知道"已完成"；
+    - 未收到结果的调用：显式标注「未返回结果」，**绝不静默留白** —— 留白会
+      让模型自行脑补进度，而脑补的进度比"不知道"更危险。
+
+    注意：本函数产出的是平台侧观察事件的文本复述，不是 oh 消息数组，因此
+    不含未闭合 tool_calls 结构、不会触发 LLM API 400（注入方式见
+    ``turn.stream_turn`` 的 ``submit_line``）。
+    """
+
+    def _fmt_input(ev: dict[str, Any]) -> str:
+        raw = ev.get("input")
+        if raw is None:
+            return ""
+        if isinstance(raw, dict):
+            parts: list[str] = []
+            for key, value in raw.items():
+                sv = (
+                    value
+                    if isinstance(value, str)
+                    else json.dumps(value, ensure_ascii=False, default=str)
+                )
+                parts.append(f"{key}={_clip_text(sv, _CTX_TOOL_ARG_CHARS)}")
+            return " ".join(parts)
+        return _clip_text(str(raw), _CTX_TOOL_ARG_CHARS)
+
+    lines: list[str] = []
+    pending: str | None = None  # 最近一个尚未配对到结果的调用
+    for ev in events:
+        if ev.get("role") != "tool":
+            continue
+        if ev.get("kind") == "call":
+            if pending is not None:
+                lines.append(
+                    f"• 已发起但**未返回结果**：{pending}（中断时可能仍在执行，"
+                    f"需先确认其是否已生效，不要假定它成功）"
+                )
+            arg = _fmt_input(ev)
+            pending = f"{ev.get('tool')}（{arg}）" if arg else str(ev.get("tool"))
+        elif ev.get("kind") == "result":
+            tool = str(ev.get("tool") or "")
+            state = "失败" if ev.get("is_error") else "已完成"
+            limit = (
+                _CTX_TOOL_RESULT_CHARS * 2 if ev.get("is_error") else _CTX_TOOL_RESULT_CHARS
+            )
+            out = _clip_text(ev.get("output"), limit)
+            detail = f" → {out}" if out else ""
+            if pending is not None:
+                lines.append(f"• 已调用 {pending} … 结果（{state}）{detail}")
+                pending = None
+            else:
+                lines.append(f"• 工具结果（{state}）：{tool}{detail}")
+    if pending is not None:
+        lines.append(
+            f"• 已发起但**未返回结果**：{pending}（中断时可能仍在执行，"
+            f"需先确认其是否已生效，不要假定它成功）"
+        )
+
+    if len(lines) > _CTX_TOOL_MAX_ITEMS:
+        # 尾部额度减 1 留给省略提示行本身，否则总数会变成 MAX+1。
+        head = lines[: _CTX_TOOL_MAX_ITEMS // 2]
+        tail_n = _CTX_TOOL_MAX_ITEMS - len(head) - 1
+        tail = lines[-tail_n:] if tail_n > 0 else []
+        omitted = len(lines) - len(head) - len(tail)
+        lines = head + [f"• （中间省略 {omitted} 条工具事件）"] + tail
+    return lines
+
+
 def _build_recovered_context(
     events: list[dict[str, Any]], assistant_text: str | None, has_artifact: bool
 ) -> str | None:
@@ -129,25 +307,26 @@ def _build_recovered_context(
     目的：恢复会话时，把这段文本作为内部指令注入新进程，让 openharness /
     设计智能体「接得上话」——知道上一个任务是什么、做到哪了。
 
-    关键约束：只复述语义正确的事件（用户诉求、助手文本、工具调用与
-    结果标记），**绝不**包含 oh 进程内存里未闭合的工具调用原始消息，因此
-    不会触发大模型接口 400 错误。返回空表示该轮无任何可复述内容（无需注入）。
+    工具事件复述**带入参与结果**（由 ``_tool_context_lines`` 分层裁剪）：只有
+    工具名时模型无从判断进度，只能重做；给出「写到哪个路径 / 跑了什么命令 /
+    哪次失败」才能真正接上。未返回结果的调用显式标注而非留白，避免模型脑补。
+
+    关键约束：只复述语义正确的事件（用户诉求、助手文本、工具调用与结果），
+    **绝不**包含 oh 进程内存里未闭合的工具调用原始消息结构——本叙述是平台侧
+    观察事件的文本复述，以纯文本用户指令注入（非消息数组重建），因此不会
+    触发大模型接口 400 错误。返回空表示该轮无可复述内容（无需注入）。
     """
     if not events and not assistant_text:
         return None
     lines = [
         "上下文续接提示（系统内部指令，非用户输入）：上一轮对话因中断或异常"
-        "未能正常收尾，当时正在进行以下任务，请基于已有工作区产物接着完成，"
-        "不要从头重做：",
+        "未能正常收尾。以下是平台侧记录的实际执行过程，请据此判断进度并接着"
+        "完成——不要从头重做，不要重复执行已成功的调用：",
     ]
     for ev in events:
         if ev.get("role") == "user":
             lines.append(f"• 用户诉求：{_clip_text(ev.get('text'), 800)}")
-        elif ev.get("role") == "tool" and ev.get("kind") == "call":
-            lines.append(f"• 已调用工具：{ev.get('tool')}")
-        elif ev.get("role") == "tool" and ev.get("kind") == "result":
-            state = "失败" if ev.get("is_error") else "已完成"
-            lines.append(f"• 工具结果（{state}）：{ev.get('tool')}")
+    lines.extend(_tool_context_lines(events))
     if assistant_text:
         lines.append(f"• 助手已回复摘要：{_clip_text(assistant_text, 1500)}")
     if has_artifact:
@@ -157,13 +336,23 @@ def _build_recovered_context(
 
 async def _load_recovery_context(
     live: Any, db: Any
-) -> str | None:
-    """读取最近一个被中断/超时/崩溃轮次的平台侧保存点，拼成续接上下文。
+) -> tuple[int, str] | None:
+    """读取最近一个被中断/超时/崩溃轮次，实时拼成续接上下文。
 
-    只取「最近一轮带恢复上下文」的轮次（状态为 INTERRUPTED / TIMED_OUT /
-    FAILED）；若该轮没有任何可复述事件（恢复上下文为空/解析失败）则返回空
-    （不注入）。这样恢复时设计智能体能接上上一个任务，而不依赖 oh 不落盘
-    的轮次。
+    返回 ``(该中断轮次的 turn_index, 续接叙述)``；无可复述内容时返回 None。
+
+    一并返回轮次索引的原因：调用方据此判断该中断**是否已被消费过** —— 语义
+    是「每个中断轮次只接回一次」，而非「整个会话只注入一次」。若只回传叙述，
+    调用方无从区分两个不同轮次的中断，第二次中断后将永远不再注入。
+
+    事件来源（新数据由 prompt + tool_events + assistant_text 实时拼装 ——
+    一行即一轮完整记录，无需独立快照列）：
+    - 新轮次：``tool_events`` 非空 → ``[{"role":"user","text":prompt}] +
+      tool_events``（user 项在落库时被剥离，这里用行上的 prompt 还原）；
+    - 旧轮次：``tool_events`` 为空但 ``recovered_context`` 非空 → 直接解析
+      （deprecated 格式，自带 user 项）。
+
+    只取「最近一轮」异常终态（INTERRUPTED / TIMED_OUT / FAILED）轮次。
     """
     try:
         conv_id = uuid.UUID(str(live.sid))
@@ -182,7 +371,10 @@ async def _load_recovery_context(
                             TurnStatus.FAILED,
                         ]
                     ),
-                    ConversationTurn.recovered_context.is_not(None),  # type: ignore[attr-defined]
+                    or_(  # type: ignore[attr-defined]
+                        ConversationTurn.tool_events.is_not(None),
+                        ConversationTurn.recovered_context.is_not(None),
+                    ),
                 )
                 .order_by(ConversationTurn.turn_index.desc())
                 .limit(1)
@@ -194,24 +386,28 @@ async def _load_recovery_context(
     if not rows:
         return None
     turn = rows[0]
-    try:
-        events: list[dict[str, Any]] = json.loads(turn.recovered_context or "[]")
-    except Exception:
+    events: list[dict[str, Any]] = []
+    if turn.tool_events:
+        # 新格式：user 项未落列（prompt 已有），从行上还原完整事件序列。
+        try:
+            tool_events = json.loads(turn.tool_events)
+        except Exception:
+            tool_events = None
+        if isinstance(tool_events, list):
+            events = [{"role": "user", "text": turn.prompt}, *tool_events]
+    elif turn.recovered_context:
+        # 旧格式（deprecated）：快照自带 user 项，直接解析。
+        try:
+            legacy = json.loads(turn.recovered_context)
+        except Exception:
+            legacy = None
+        if isinstance(legacy, list):
+            events = legacy
+    if not events:
         return None
-    # 该轮是否已在工作区生成产物（曾登记过 artifact）→ 提示「可在成品上继续」。
-    # artifact 经 TurnArtifact 关联存储，这里用轻量计数判断，失败则忽略（不影响续接）。
-    has_artifact = False
-    try:
-        cnt = (
-            await db.execute(
-                select(TurnArtifact.id)
-                .where(TurnArtifact.conversation_id == turn.conversation_id)
-                .where(TurnArtifact.turn_index == turn.turn_index)
-                .limit(1)
-            )
-        ).first()
-        has_artifact = cnt is not None
-    except Exception as exc:
-        log.warning("recovery artifact check failed (sid=%s): %s", live.sid, exc)
+    # 该轮是否已有产物（元数据内嵌于轮次行）→ 提示「可在成品上继续」。
+    has_artifact = turn.artifacts is not None
     ctx = _build_recovered_context(events, turn.assistant_text, has_artifact)
-    return ctx
+    if not ctx:
+        return None
+    return (turn.turn_index, ctx)

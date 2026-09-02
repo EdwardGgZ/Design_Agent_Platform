@@ -67,6 +67,9 @@ class LiveSession:
         # 消息解耦）。中断终态化时写入 ConversationTurn.recovered_context，
         # 供恢复会话时把上下文接回去（规避 oh 不落盘中断轮次导致的失忆）。
         self._turn_events: list[dict[str, Any]] = []
+        # 本轮已累积事件的字符数（体积硬上界判定，见 recovery_context
+        # .append_turn_event；每轮开始随 _turn_events 一并清零）。
+        self._turn_event_chars: int = 0
         # 当前活跃轮次 DB 行引用：interrupt 时据此把它定格为 INTERRUPTED
         # 并落库 recovered_context（stream_turn 创建 turn 后写入）。
         self._current_turn: "Any | None" = None
@@ -76,9 +79,13 @@ class LiveSession:
         # recovered_context 写入、恢复会话时上下文能接回去。stream_turn 终态
         # 后由 _finalize_turn 清空。
         self._interrupting: bool = False
-        # 中断上下文注入标记：恢复会话时（rehydrate / 新建 live）为 False，
-        # 首轮提交前注入一次 recovered_context 后置 True，避免重复注入。
-        self._recovery_injected: bool = False
+        # 中断上下文消费水位：已注入过续接上下文的中断轮次 turn_index（-1 表示
+        # 尚未消费过任何中断）。语义是「**每个**中断轮次只接回一次」：注入后
+        # 水位抬到该轮次，后续轮次不再注入；再次中断会产生更高的轮次索引，
+        # 届时重新触发注入。
+        # 不能用「是否已注入过」的布尔量 —— 那会让会话内第二次及以后的中断
+        # 永远无法再接回上下文。
+        self._recovery_consumed_turn: int = -1
 
         # 交互式审批：request_id → 等待客户端回复的 future。
         self._pending_approvals: dict[str, asyncio.Future[dict[str, Any]]] = {}

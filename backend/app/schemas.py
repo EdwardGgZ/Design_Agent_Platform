@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
+from typing import Any
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -108,6 +109,26 @@ class SessionResponse(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class ToolEventResponse(BaseModel):
+    """单条工具过程事件（对应 ``turn_events`` 行），供历史回显。
+
+    ``payload`` 结构与事件类型绑定：
+    - ``kind="call"``   → ``{"input": <入参对象>}``
+    - ``kind="result"`` → ``{"output": <结果文本>}``
+
+    两者均为**已裁剪**内容（口径见 ``recovery_context`` 的
+    ``_TOOL_INPUT_CHARS`` / ``_TOOL_OUTPUT_CHARS``）；超单轮上界时
+    ``payload=None`` 且 ``truncated=True``，前端据此显示「内容已省略」。
+    """
+
+    seq: int
+    kind: str
+    tool_name: str
+    is_error: bool = False
+    payload: dict[str, Any] | None = None
+    truncated: bool = False
+
+
 class TurnResponse(BaseModel):
     turn_id: uuid.UUID
     turn_index: int
@@ -118,6 +139,12 @@ class TurnResponse(BaseModel):
     # A1：镜像 WS turn_complete 帧的产物标记，使 REST 回退路径的
     # 产物预览 / 下载行为与 WS 路径保持一致。
     has_artifact: bool = False
+    # 收藏标记（个人空间）：null=未收藏；非 null=收藏时刻。收藏后重开会话，
+    # 前端据此点亮收藏按钮（数据源为轮次行 saved_at，随历史轮次一次性返回）。
+    saved_at: datetime | None = None
+    # 工具调用过程明细（按 seq 升序）。此前过程只经 WS 推送给当次连接，
+    # 刷新即丢失；落库后由本字段回显。旧轮次无事件时为空列表。
+    tool_events: list[ToolEventResponse] = Field(default_factory=list)
     started_at: datetime
     finished_at: datetime | None = None
 
@@ -213,18 +240,18 @@ class ReadyResponse(BaseModel):
 
 
 class SavedArtifactResponse(BaseModel):
-    id: uuid.UUID
-    artifact_id: uuid.UUID
-    conversation_id: uuid.UUID | None
-    turn_index: int | None
+    """收藏条目 —— 数据源为已收藏的轮次行（收藏并入轮次，无独立收藏表）。"""
+
+    conversation_id: uuid.UUID
+    turn_index: int
     skill: str
     kind: str  # html | video | drawio | other
     title: str | None
-    saved_storage_key: str
-    storage_kind: str
     filename: str | None
     file_size_bytes: int | None
-    created_at: datetime
+    saved_at: datetime
+    # 产物完成时间（轮次 finished_at，用于卡片展示作品日期；空回退 saved_at）。
+    finished_at: datetime | None = None
 
 
 class SavedArtifactListResponse(BaseModel):
@@ -235,9 +262,9 @@ class SavedArtifactListResponse(BaseModel):
 
 
 class UserStatsResponse(BaseModel):
-    # 完成数 = 用户所有未软删会话里成功产出的作品数（turn_artifacts 行数）。
+    # 完成数 = 用户所有未软删会话里 artifacts 非空的轮次数。
     completed_count: int
-    # 收藏数 = saved_artifacts 行数。
+    # 收藏数 = saved_at 非空的轮次数。
     saved_count: int
 
 

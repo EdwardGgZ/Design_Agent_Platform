@@ -25,7 +25,12 @@ from sqlalchemy import update
 from app.config import settings
 from app.core.adapter import ProtocolAdapter
 from app.core.protocol import BackendEvent
-from app.models import Conversation, ConversationTurn, SessionStatus, TurnStatus
+from app.models import (
+    Conversation,
+    ConversationTurn,
+    SessionStatus,
+    TurnStatus,
+)
 from app.observability.metrics import SESSIONS_LIVE, track_turn
 from app.session.errors import BackendCrashed, SessionBusy, SessionNotFound
 from app.session.lifecycle import (
@@ -41,6 +46,9 @@ from app.session.recovery_context import (
     _clip_text,
     _event_log_line,
     _load_recovery_context,
+    _trim_tool_input,
+    _trim_tool_output,
+    append_turn_event,
 )
 
 
@@ -308,6 +316,7 @@ class TurnHandler:
             live._assistant_buf.clear()
             live._turn_stdout.clear()
             live._turn_events.clear()
+            live._turn_event_chars = 0
             # 落库/恢复保存点用原始用户文本：text 可能已由平台注入需求文档
             # 解析提示等内部内容（prompt 会回显给前端历史、写 turns.json
             # 存档、作为中断恢复上下文），内部拼接内容不得落库暴露。
@@ -419,33 +428,27 @@ class TurnHandler:
                                 "权限策略持久化失败 (sid=%s): %s",
                                 live.sid, exc,
                             )
-                    # ── 恢复时注入中断上下文（仅一次）──
+                    # ── 恢复时注入中断上下文（每个中断轮次只接回一次）──
                     # 若该会话最近一轮是被中断的、且平台侧存有 recovered_context
                     # 保存点，在用户真实提交之前先向 oh 下发一段「上下文续接」内部
                     # 指令，使设计智能体接得上上一个任务。它只复述语义正确事件
                     # （用户诉求 / assistant 文本 / 工具调用结果），不含未闭合的
                     # tool_calls 原始消息，故不会触发 LLM API 400。该指令对用户
-                    # 不可见（前端按 context_recovered 展示提示条），仅当前轮生效一次。
-                    if (not live._recovery_injected) and live._turn_index > 0:
+                    # 不可见（前端按 context_recovered 展示提示条）。
+                    #
+                    # 用「消费水位」而非「是否已注入」的布尔量：注入后水位抬到该
+                    # 中断轮次，后续轮次不再注入（同一中断只接回一次，否则每轮都
+                    # 会重述一遍进度）；再次中断会产生更高的轮次索引，水位被超过
+                    # 即重新触发注入 —— 保证**每次**中断都能接回，而不会变成
+                    # 「一次注入、终身免疫」。
+                    if live._turn_index > 0:
                         # 仅「非首轮」才尝试恢复上下文：全新会话首轮（_turn_index==0）
                         # 没有任何前置轮次，查询 INTERRUPTED 上下文既无意义、也可能误
                         # 注入同一会话更早遗留的中断行（见日志「提交前莫名找了一次中断
                         # 上下文」）。恢复会话（turn_count>0 或走中断重建分支）其
                         # _turn_index 已被恢复为 >0，仍会正常触发注入。
-                        recovery_ctx = await _load_recovery_context(live, db)
-                        if recovery_ctx:
-                            live._recovery_injected = True
-                            await live.adapter.submit_line(recovery_ctx)
-                            yield {"type": "context_recovered", "message": recovery_ctx}
-                            # 把注入的恢复上下文内容落会话日志，便于排查「是否注入 /
-                            # 注入了什么」。与 [turn] / [oh-assistant] 日志同源。
-                            await log_stream.log_event(
-                                str(live.sid), "info",
-                                f"[recovery] 已注入中断上下文 轮次={turn_index}\n"
-                                f"{recovery_ctx}",
-                            )
-                            await asyncio.sleep(0.3)  # 让 oh 先消化上下文指令
-                        else:
+                        recovery = await _load_recovery_context(live, db)
+                        if recovery is None:
                             # 查不到可恢复的中断轮次（无 INTERRUPTED 行或
                             # recovered_context 为空/解析失败）：留痕便于排查
                             # 「为何未注入」，避免静默跳过。
@@ -454,6 +457,28 @@ class TurnHandler:
                                 f"[recovery] 未找到可注入的中断上下文 轮次={turn_index}"
                                 f"（无 INTERRUPTED 轮次或 recovered_context 为空）",
                             )
+                        else:
+                            interrupt_turn, recovery_ctx = recovery
+                            if interrupt_turn <= live._recovery_consumed_turn:
+                                # 该中断的上下文已在更早的轮次接回过：不重复注入。
+                                await log_stream.log_event(
+                                    str(live.sid), "info",
+                                    f"[recovery] 跳过：轮次={interrupt_turn} 的中断上下文"
+                                    f"已注入过（水位={live._recovery_consumed_turn}）",
+                                )
+                            else:
+                                live._recovery_consumed_turn = interrupt_turn
+                                await live.adapter.submit_line(recovery_ctx)
+                                yield {"type": "context_recovered", "message": recovery_ctx}
+                                # 把注入的恢复上下文内容落会话日志，便于排查「是否注入 /
+                                # 注入了什么」。与 [turn] / [oh-assistant] 日志同源。
+                                await log_stream.log_event(
+                                    str(live.sid), "info",
+                                    f"[recovery] 已注入中断上下文 轮次={turn_index}"
+                                    f"（接回轮次={interrupt_turn}）\n"
+                                    f"{recovery_ctx}",
+                                )
+                                await asyncio.sleep(0.3)  # 让 oh 先消化上下文指令
                     await live.adapter.submit_line(text)
                     log.info(
                         "轮次已提交 (sid=%s 轮次=%d 字符数=%d)",
@@ -567,22 +592,36 @@ class TurnHandler:
                                 await log_stream.log_event(
                                     str(live.sid), "info", summary,
                                 )
-                            # 中断轮次保存点：把工具调用/结果这类"语义正确"事件
-                            # 单独累积（与高频 assistant_delta 区分，避免刷屏）。
-                            # 仅记录可被安全复述的内容，绝不记录半截 tool_calls
-                            # 原始消息（那正是触发 LLM API 400 的元凶）。
+                            # 工具过程明细 + 中断轮次保存点：把工具调用/结果这类
+                            # "语义正确"事件单独累积（与高频 assistant_delta 区
+                            # 分，避免刷屏），两处消费：
+                            #   1. 轮次终态时落 turn_events 表 → 历史回显；
+                            #   2. 异常终态时写 recovered_context → 恢复上下文。
+                            # 安全说明：这里记录的是**平台侧观察事件的文本复述**
+                            # （工具名 + 入参/结果），不是 oh 进程内存里未闭合的
+                            # tool_calls 原始消息结构；恢复时以纯文本用户指令注入
+                            # （submit_line），不经消息数组重建，故不触发 LLM
+                            # API 400。入参/结果经裁剪后累积，单轮有硬上界。
                             if event.type == "tool_started":
-                                live._turn_events.append(
-                                    {"role": "tool", "kind": "call", "tool": event.tool_name}
+                                append_turn_event(
+                                    live,
+                                    {
+                                        "role": "tool",
+                                        "kind": "call",
+                                        "tool": event.tool_name,
+                                        "input": _trim_tool_input(event.tool_input),
+                                    },
                                 )
                             elif event.type == "tool_completed":
-                                live._turn_events.append(
+                                append_turn_event(
+                                    live,
                                     {
                                         "role": "tool",
                                         "kind": "result",
                                         "tool": event.tool_name,
                                         "is_error": bool(event.is_error),
-                                    }
+                                        "output": _trim_tool_output(event.output),
+                                    },
                                 )
                         if event.type == "modal_request" and event.modal:
                             modal_kind = (event.modal.get("kind") or "")
@@ -923,13 +962,9 @@ class TurnHandler:
                     db_turn.status = TurnStatus.INTERRUPTED
                     db_turn.assistant_text = "".join(live._assistant_buf) or None
                     db_turn.finished_at = datetime.now(timezone.utc)
-                    if live._turn_events:
-                        try:
-                            db_turn.recovered_context = json.dumps(
-                                live._turn_events, ensure_ascii=False
-                            )
-                        except Exception as exc:  # best-effort
-                            log.warning("恢复上下文序列化失败: %s", exc)
+                    # 过程明细落列（与 _finalize_turn 同源）：恢复叙述由
+                    # _load_recovery_context 实时拼装，不再写 recovered_context。
+                    db_turn.tool_events = self._tool_events_json(live)
                     await s.commit()
             except Exception as exc:
                 log.warning("中断轮次终态化失败 (sid=%s): %s", live.sid, exc)
@@ -996,6 +1031,23 @@ class TurnHandler:
                     pass
             await self._cancel_helpers(live)
     
+        @staticmethod
+        def _tool_events_json(live: LiveSession) -> str | None:
+            """把本轮累积的工具事件序列化为 ``ConversationTurn.tool_events`` 列。
+
+            只取 role=tool 的事件（user 诉求已在 prompt 列，不重复存储）；
+            纯问答轮次（无工具调用）返回 None。内容已含裁剪与 omitted 占位
+            （累积时由 ``append_turn_event`` 收敛单轮体积硬上界）。
+            """
+            events = [e for e in live._turn_events if e.get("role") == "tool"]
+            if not events:
+                return None
+            try:
+                return json.dumps(events, ensure_ascii=False)
+            except Exception as exc:
+                log.warning("工具事件序列化失败 (sid=%s): %s", live.sid, exc)
+                return None
+
         async def _finalize_turn(
             self,
             live: LiveSession,
@@ -1022,31 +1074,11 @@ class TurnHandler:
                 turn.error_message = error
                 turn.assistant_text = "".join(live._assistant_buf) or None
                 turn.finished_at = datetime.now(timezone.utc)
-                # 中断/超时/崩溃轮次保存点：把平台侧观察到的语义正确事件序列化进
-                # recovered_context，供恢复会话时经提示词注入上下文接回进度。
-                #   - INTERRUPTED：用户主动中断（含超时分支带 _interrupting 的）。
-                #   - TIMED_OUT：被动等待超时，oh 仍在跑但未收尾，进度可接回。
-                #   - FAILED：运行中进程崩溃/桥断开/未捕获异常，往往已有实质产物，
-                #     最需接回；但「启动失败」(startup_err) 仅含一条 user 诉求、
-                #     oh 从未就绪、无实质进展，不写（避免只重复用户原话，且恢复时
-                #     环境通常同样不可用）。
-                # 判断「有实质进展」：已产出 assistant 文本，或除首条 user 外还有
-                # 工具调用等事件。空内容写入对恢复无意义，保持与
-                # _build_recovered_context 的「空则返回 None」一致。
-                _has_progress = bool("".join(live._assistant_buf)) or any(
-                    e.get("role") != "user" for e in live._turn_events
-                )
-                if status in (
-                    TurnStatus.INTERRUPTED,
-                    TurnStatus.TIMED_OUT,
-                    TurnStatus.FAILED,
-                ) and _has_progress:
-                    try:
-                        turn.recovered_context = json.dumps(
-                            live._turn_events, ensure_ascii=False
-                        )
-                    except Exception as exc:
-                        log.warning("恢复上下文序列化失败: %s", exc)
+                # 工具过程明细落列（所有终态，不只异常态）—— 历史回显与恢复
+                # 叙述的统一数据源。一行即一轮完整记录：prompt + tool_events +
+                # assistant_text；恢复叙述由 _load_recovery_context 实时拼装，
+                # 不再写 recovered_context（该列仅保留兼容存量数据读取）。
+                turn.tool_events = self._tool_events_json(live)
                 db.add(turn)
                 if status in (TurnStatus.COMPLETED, TurnStatus.INTERRUPTED, TurnStatus.FAILED):
                     # FAILED 也登记产物：崩溃可能发生在文件已写入之后（H6），
