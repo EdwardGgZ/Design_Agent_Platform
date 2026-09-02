@@ -47,6 +47,16 @@ def artifact_exts(session_type: str | None) -> tuple[str, ...]:
     return SESSION_ARTIFACT_EXTS.get(session_type, ("mp4",))
 
 
+def saved_copy_key(conversation_id, turn_index: int, filename: str | None) -> str:
+    """收藏深拷贝的存储键：artifact/{sid}/{turn_index}/{filename}。
+
+    收藏文件独立于会话产物目录（{module}/{sid}/{turn_index}/...），使其在
+    会话产物被裁剪/清理、MinIO 存档被 ILM 过期后仍可访问。路径由轮次派生
+    （一轮一产物），无需在收藏记录中单独存储。
+    """
+    return f"artifact/{conversation_id}/{turn_index}/{filename or turn_index}"
+
+
 def _ext_pattern(ext: str) -> re.Pattern[str]:
     """构建匹配单种扩展名的输出标记正则。"""
     return re.compile(rf"\*\*输出文件[:：]\*\*\s*`([^`]+\.{ext})`")

@@ -22,6 +22,7 @@ import uuid
 from datetime import datetime, time as dt_time, timezone
 from pathlib import Path
 from typing import Any, AsyncGenerator
+from urllib.parse import quote
 
 log = logging.getLogger(__name__)
 
@@ -47,7 +48,6 @@ from app.models import (
     ConversationTurn,
     SessionStatus,
     SessionType,
-    TurnArtifact,
     TurnStatus,
 )
 from app.observability.metrics import SESSION_CREATE_DURATION
@@ -60,6 +60,7 @@ from app.schemas import (
     SessionResponse,
     SessionSummary,
     SkillTypeInfo,
+    ToolEventResponse,
     TurnListResponse,
     TurnResponse,
     TurnSubmitRequest,
@@ -79,6 +80,19 @@ _FILENAME_SAFE = re.compile(r"[^\w\-.]")
 
 def _sanitize_filename(name: str) -> str:
     return _FILENAME_SAFE.sub("_", name)
+
+
+def _attachment_disposition(name: str) -> str:
+    """attachment 的 Content-Disposition：兼容中文等非 ASCII 文件名。
+
+    `filename=` 只放 ASCII 安全回退（防头部注入，见 _sanitize_filename）；
+    真实文件名（UTF-8）走 RFC 5987 `filename*=UTF-8''<percent-encoded>`，
+    浏览器下载时可保留中文名；纯 ASCII 名保持原行为不变。
+    """
+    fallback = _sanitize_filename(name) or "artifact"
+    if name.isascii():
+        return f'attachment; filename="{fallback}"'
+    return f"attachment; filename=\"{fallback}\"; filename*=UTF-8''{quote(name, safe='')}"
 
 
 _ARTIFACT_CONTENT_TYPES = {
@@ -384,15 +398,24 @@ async def delete_session(
         await sup.close(sid, db=db)
     except SessionNotFound:
         pass
-    # 2) 清理 MinIO 产物对象（记录保留，仅删除实际文件）。
-    artifacts = (await db.execute(
-        select(TurnArtifact).where(TurnArtifact.conversation_id == sid)
+    # 2) 清理 MinIO 会话产物对象（轮次行保留，仅删除实际文件）。
+    # 收藏不受影响：收藏副本在专用桶长期保存（saved_storage_key），软删后
+    # 个人空间仍可预览/下载。
+    art_turns = (await db.execute(
+        select(ConversationTurn).where(
+            ConversationTurn.conversation_id == sid,
+            ConversationTurn.artifacts.is_not(None),
+        )
     )).scalars().all()
-    for art in artifacts:
-        try:
-            storage_for_kind(art.storage_kind).delete(art.storage_key)
-        except Exception:  # noqa: BLE001 - 产物清理失败不应阻断软删
-            log.warning("删除会话 %s 产物失败: %s", sid, art.storage_key)
+    for t in art_turns:
+        art = t.artifacts or {}
+        key = art.get("storage_key")
+        if key:
+            try:
+                storage_for_kind(art.get("storage_kind") or "local").delete(key)
+            except Exception:  # noqa: BLE001 - 产物清理失败不应阻断软删
+                log.warning("删除会话 %s 产物失败: %s", sid, key)
+        t.artifacts = None
     # 3) 会话归档一并清理（H2：容器内存档 key 以 derive session_id 为准，
     # 与 SessionStore 的 {login_name}/{sid} 布局一致）。
     try:
@@ -418,6 +441,44 @@ async def delete_session(
         deleted=True,
         message="会话已删除",
     )
+
+
+def _decode_turn_tool_events(tool_events: str | None) -> list[ToolEventResponse]:
+    """解析轮次行 ``tool_events`` JSON 列为响应模型列表。
+
+    列内容为裁剪后的事件数组（``append_turn_event`` 累积、``_tool_events_json``
+    落库），元素：``{"role","kind","tool","input"|"output","is_error","truncated"}``。
+    损坏内容降级为空列表 —— 过程明细是增强信息，绝不能阻断轮次列表返回。
+    """
+    if not tool_events:
+        return []
+    try:
+        raw = json.loads(tool_events)
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(raw, list):
+        return []
+    items: list[ToolEventResponse] = []
+    for seq, ev in enumerate(raw):
+        if not isinstance(ev, dict):
+            continue
+        kind = str(ev.get("kind") or "")
+        payload: dict[str, Any] | None = None
+        if kind == "call" and ev.get("input") is not None:
+            payload = {"input": ev["input"]}
+        elif kind == "result" and ev.get("output"):
+            payload = {"output": ev["output"]}
+        items.append(
+            ToolEventResponse(
+                seq=seq,
+                kind=kind,
+                tool_name=str(ev.get("tool") or ""),
+                is_error=bool(ev.get("is_error")),
+                payload=payload,
+                truncated=bool(ev.get("truncated")),
+            )
+        )
+    return items
 
 
 @router.get("/{sid}/turns", response_model=TurnListResponse)
@@ -449,15 +510,7 @@ async def list_turns(
         .order_by(ConversationTurn.turn_index.asc())
         .limit(limit)
     )).scalars().all()
-    # 批量查询当前页的 has_artifact 标记（单次查询，无 N+1）。
-    artifact_turns: set[int] = set()
-    if turns:
-        artifact_turns = set((await db.execute(
-            select(TurnArtifact.turn_index).where(
-                TurnArtifact.conversation_id == sid,
-                TurnArtifact.turn_index.in_([t.turn_index for t in turns]),
-            )
-        )).scalars().all())
+    # has_artifact 直接读轮次行 artifacts 列（产物内嵌于轮次行，无需二次查询）。
     items = [
         TurnResponse(
             turn_id=t.id,
@@ -466,7 +519,9 @@ async def list_turns(
             prompt=t.prompt,
             assistant_text=t.assistant_text,
             error_message=t.error_message,
-            has_artifact=t.turn_index in artifact_turns,
+            has_artifact=t.artifacts is not None,
+            saved_at=t.saved_at,
+            tool_events=_decode_turn_tool_events(t.tool_events),
             started_at=t.started_at,
             finished_at=t.finished_at,
         )
@@ -534,6 +589,7 @@ async def submit_turn_rest(
         assistant_text=final_turn.assistant_text,
         error_message=final_turn.error_message,
         has_artifact=has_artifact,
+        saved_at=final_turn.saved_at,
         started_at=final_turn.started_at,
         finished_at=final_turn.finished_at,
     )
@@ -701,21 +757,45 @@ async def download_artifact(
 ):
     """下载对话轮次产物，支持 HTTP Range（镜像 service/）。"""
     await _load_owned(sid, db, user.login_name)
-    art = (await db.execute(
-        select(TurnArtifact).where(
-            TurnArtifact.conversation_id == sid,
-            TurnArtifact.turn_index == idx,
+    turn = (await db.execute(
+        select(ConversationTurn).where(
+            ConversationTurn.conversation_id == sid,
+            ConversationTurn.turn_index == idx,
         ).limit(1)
     )).scalars().first()
-    if art is None:
+    # 产物元数据内嵌于轮次行（artifacts 列）；None = 本轮无产物或已被裁剪。
+    art = turn.artifacts if turn is not None else None
+    if not art:
         raise HTTPException(status_code=404, detail="产物未找到")
 
-    storage = storage_for_kind(art.storage_kind)
+    return stream_artifact_response(
+        request,
+        storage_for_kind(art.get("storage_kind") or "local"),
+        art["storage_key"],
+        art.get("filename"),
+        default_name=f"{sid}_{idx}.mp4",
+    )
+
+
+def stream_artifact_response(
+    request: Request,
+    storage,
+    key: str,
+    filename: str | None,
+    *,
+    default_name: str,
+):
+    """产物流式响应（source / stream / Range / 下载）—— 会话产物与收藏产物共用。
+
+    Content-Type 按扩展名推断；Range 交给存储后端原生切片（S3 StreamingBody
+    不支持 seek，切片结果直接透传，Content-Range / Content-Length 取自存储层
+    返回值）；stream 模式 inline 供 iframe/video/img 内嵌渲染，其余 attachment。
+    """
     # 源码查看（mode=source）：html 类产物以文本返回，供预览面板「源码」
     # tab 展示；二进制产物（mp4 等）返回 415。
     if request.query_params.get("mode") == "source":
         try:
-            fileobj, _ = storage.open(art.storage_key)
+            fileobj, _ = storage.open(key)
         except FileNotFoundError:
             raise HTTPException(status_code=404, detail="产物文件未找到")
         try:
@@ -735,18 +815,18 @@ async def download_artifact(
 
     range_header = request.headers.get("Range")
     is_range = bool(range_header) and range_header.startswith("bytes=")
-    filename = _sanitize_filename(art.filename or f"{sid}_{idx}.mp4")
     # Content-Type 按扩展名推断：html/svg/png 等非视频产物用 stream 模式
     # 返回时若仍写 video/mp4，HtmlPreview/图片预览会拿到错误 MIME 而失败。
-    content_type = _artifact_content_type(art.filename)
+    content_type = _artifact_content_type(filename)
     # Content-Disposition：stream 模式供 <iframe>/<video>/<img> 内嵌渲染，
     # 必须用 inline —— attachment 会让浏览器改为触发下载、iframe 区域
-    # 保持空白（预览失效根因之一）；其余模式（直链下载）保持 attachment。
+    # 保持空白（预览失效根因之一）；其余模式（直链下载）保持 attachment，
+    # 中文等非 ASCII 文件名经 _attachment_disposition 走 RFC 5987 编码。
     mode = request.query_params.get("mode")
     disposition = (
         "inline"
         if mode == "stream"
-        else f'attachment; filename="{filename}"'
+        else _attachment_disposition(filename or default_name)
     )
 
     if is_range:
@@ -761,7 +841,7 @@ async def download_artifact(
         # 用毕立即关闭 —— 否则 local 泄漏文件句柄、S3 泄漏 StreamingBody
         # 连接（每次 Range 请求漏一个连接，视频拖拽播放会逐渐耗尽连接池）。
         try:
-            probe, total = storage.open(art.storage_key)
+            probe, total = storage.open(key)
             try:
                 probe.close()
             except Exception:  # noqa: BLE001
@@ -786,9 +866,7 @@ async def download_artifact(
         start = max(0, min(start, end))
         end = min(max(start, end), total - 1)
         try:
-            fileobj, total, content_range, sent = storage.open_range(
-                art.storage_key, start, end
-            )
+            fileobj, total, content_range, sent = storage.open_range(key, start, end)
         except FileNotFoundError:
             raise HTTPException(status_code=404, detail="产物文件未找到")
         headers = {
@@ -807,18 +885,17 @@ async def download_artifact(
 
     # 全量下载/流式（无 Range）：按原逻辑打开并整段推送。
     try:
-        fileobj, size = storage.open(art.storage_key)
+        fileobj, size = storage.open(key)
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="产物文件未找到")
-    content_length = size
     headers = {
         "Content-Type": content_type,
         "Content-Disposition": disposition,
         "Accept-Ranges": "bytes",
-        "Content-Length": str(content_length),
+        "Content-Length": str(size),
     }
     return StreamingResponse(
-        _iterfile(fileobj, start=0, length=content_length),
+        _iterfile(fileobj, start=0, length=size),
         status_code=200,
         media_type=content_type,
         headers=headers,

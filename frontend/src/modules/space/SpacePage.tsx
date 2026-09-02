@@ -16,9 +16,13 @@ import type { AgentDescriptor, ArtifactRef } from '../../platform/types';
 import { moduleIconFor } from '../../shared/moduleIcon';
 import { formatSessionTime } from '../../utils/format';
 import { MediaPlayer } from '../workspace/MediaPlayer';
+import { SavedTab } from './SavedTab';
 import { pageCount, pageSlice } from './paging';
 import { thumbTypeLabel } from './spaceLabels';
 import { useAgentAssets } from './useVideoAssets';
+
+/** 收藏分区 tab id（不属于任何能力域 agent）。 */
+const SAVED_TAB_ID = 'saved';
 
 /** agent.id → 缩略图渐变类（thumb-ui/thumb-drawio/thumb-video）。 */
 const THUMB_CLASS: Record<string, string> = {
@@ -355,8 +359,10 @@ export function SpacePage() {
   // 默认激活第一个能力域 tab（原型页面设计），并记住用户上次访问的 tab
   const [activeId, setActiveId] = useState<string>(() => {
     const saved = localStorage.getItem(SPACE_TAB_KEY);
-    return saved && agents.some((a) => a.id === saved) ? saved : agents[0].id;
+    const known = [...agents.map((a) => a.id), SAVED_TAB_ID];
+    return saved && known.includes(saved) ? saved : agents[0].id;
   });
+  const isSavedTab = activeId === SAVED_TAB_ID;
   const activeAgent = agents.find((a) => a.id === activeId) ?? agents[0];
   // 已访问 tab 的计数徽章（聚合完成后回填）
   const [counts, setCounts] = useState<Record<string, number>>({});
@@ -382,8 +388,8 @@ export function SpacePage() {
               key={agent.id}
               type="button"
               role="tab"
-              aria-selected={agent.id === activeAgent.id}
-              className={`space-tab${agent.id === activeAgent.id ? ' active' : ''}`}
+              aria-selected={agent.id === activeId}
+              className={`space-tab${agent.id === activeId ? ' active' : ''}`}
               onClick={() => {
                 localStorage.setItem(SPACE_TAB_KEY, agent.id);
                 setActiveId(agent.id);
@@ -395,9 +401,28 @@ export function SpacePage() {
             </button>
           );
         })}
+        <button
+          type="button"
+          role="tab"
+          aria-selected={isSavedTab}
+          className={`space-tab${isSavedTab ? ' active' : ''}`}
+          onClick={() => {
+            localStorage.setItem(SPACE_TAB_KEY, SAVED_TAB_ID);
+            setActiveId(SAVED_TAB_ID);
+          }}
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+            <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
+          </svg>
+          我的收藏
+        </button>
       </div>
 
-      <AgentAssetsTab key={activeAgent.id} agent={activeAgent} onCount={handleCount} />
+      {isSavedTab ? (
+        <SavedTab />
+      ) : (
+        <AgentAssetsTab key={activeAgent.id} agent={activeAgent} onCount={handleCount} />
+      )}
     </section>
   );
 }

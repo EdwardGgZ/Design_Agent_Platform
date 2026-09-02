@@ -4,7 +4,7 @@
   - 管理所有活跃会话注册表（LiveSession 字典）
   - 驱动完整生命周期：创建 → LIVE ⇄ IDLE → COLD → (--resume) → LIVE
   - 单写入者串行 turn 执行 + 崩溃隔离 + turn 超时 + 空闲驱逐
-  - 每轮对话产物注册（TurnArtifact）
+  - 每轮对话产物注册（轮次行 artifacts 列）
   - 预暖池模式：会话结束归还容器（存档到 MinIO → 重置）
 
 每个 LiveSession 封装 BackendRuntime + ProtocolAdapter + 状态簿记。
@@ -37,7 +37,6 @@ from app.models import (
     SessionStatus,
     SessionStatusReason,
     SessionType,
-    TurnArtifact,
     TurnStatus,
 )
 from app.plugins.registry import get_skill_config
@@ -63,7 +62,11 @@ from app.session.recovery_context import (
     _merge_system_prompt,
 )
 from app.core.adapter import ProtocolAdapter
-from app.core.artifacts import ArtifactMeta, locate_output_file, probe_output_async
+from app.core.artifacts import (
+    ArtifactMeta,
+    locate_output_file,
+    probe_output_async,
+)
 from app.session.lifecycle import IllegalTransition, SessionState, is_live_process, transition
 from app.pool.admission import (  # noqa: F401
     CapacityFullError,
@@ -963,22 +966,20 @@ class SessionSupervisor(TurnHandler):
                     tmp_path.unlink(missing_ok=True)
                 except Exception:
                     pass
-        art = TurnArtifact(
-            conversation_id=live.sid,
-            turn_index=turn.turn_index,
-            storage_kind=settings.storage_kind,
-            storage_key=key,
-            filename=art_name,
-            file_size_bytes=meta.file_size_bytes if meta else None,
-            duration_seconds=meta.duration_seconds if meta else None,
-            resolution=meta.resolution if meta else None,
-            fps=meta.fps if meta else None,
-        )
-        db.add(art)
+        # 产物元数据直接落在轮次行（一轮恰好一个产物），不再建独立表。
+        turn.artifacts = {
+            "storage_kind": settings.storage_kind,
+            "storage_key": key,
+            "filename": art_name,
+            "file_size_bytes": meta.file_size_bytes if meta else None,
+            "duration_seconds": meta.duration_seconds if meta else None,
+            "resolution": meta.resolution if meta else None,
+            "fps": meta.fps if meta else None,
+        }
         return True
 
     async def _prune_artifact_turns(self, live: LiveSession, db: AsyncSession) -> None:
-        """按技能保留策略裁剪超额的旧轮次产物（TurnArtifact 行 + 存储对象）。
+        """按技能保留策略裁剪超额的旧轮次产物（artifacts 列置空 + 删存储对象）。
 
         ``SkillConfig.retain_artifact_turns`` 定义保留最近 N 轮产物；更早轮次的
         产物会被删除，使 MinIO 中的产物与前端轮次切换条保持一致。
@@ -994,7 +995,10 @@ class SessionSupervisor(TurnHandler):
         try:
             rows = (
                 await db.execute(
-                    select(TurnArtifact).where(TurnArtifact.conversation_id == live.sid)
+                    select(ConversationTurn).where(
+                        ConversationTurn.conversation_id == live.sid,
+                        ConversationTurn.artifacts.is_not(None),
+                    )
                 )
             ).scalars().all()
         except Exception:
@@ -1007,12 +1011,17 @@ class SessionSupervisor(TurnHandler):
         if not stale:
             return
         storage = storage_for_kind(settings.storage_kind)
-        for art in stale:
-            try:
-                storage.delete(art.storage_key)
-            except Exception:
-                pass
-            await db.delete(art)
+        for t in stale:
+            art = t.artifacts or {}
+            key = art.get("storage_key")
+            if key:
+                try:
+                    storage.delete(key)
+                except Exception:
+                    pass
+            # 仅置空产物列。收藏（saved_at / 收藏桶副本）不受产物裁剪影响
+            # —— 收藏文件在专用桶独立存活，预览/下载走收藏桶路径。
+            t.artifacts = None
         log.info(
             "会话 %s 按保留策略裁剪 %d 个旧轮次产物（retain=%d）",
             live.sid, len(stale), retain,
@@ -1318,18 +1327,24 @@ class SessionSupervisor(TurnHandler):
             log.warning("清理 oh 快照目录失败: %s", exc)
         # 会话终结：关闭日志句柄（文件保留供排查）
         await log_stream.clear_logs(str(sid))
-        # 删除产物文件（行通过 ondelete CASCADE 保留供审计，
-        # 但规范要求清理资源；删除存储对象和产物行，保留对话轮次行）。
+        # 删除会话产物文件（轮次行保留供审计，产物列一并清空）。
+        # 收藏不受影响：收藏副本在专用桶长期保存，个人空间仍可预览/下载。
         arts = (await db.execute(
-            select(TurnArtifact).where(TurnArtifact.conversation_id == live.sid)
+            select(ConversationTurn).where(
+                ConversationTurn.conversation_id == live.sid,
+                ConversationTurn.artifacts.is_not(None),
+            )
         )).scalars().all()
         storage = storage_for_kind(settings.storage_kind)
-        for art in arts:
-            try:
-                storage.delete(art.storage_key)
-            except Exception:
-                pass
-            await db.delete(art)
+        for t in arts:
+            art = t.artifacts or {}
+            key = art.get("storage_key")
+            if key:
+                try:
+                    storage.delete(key)
+                except Exception:
+                    pass
+            t.artifacts = None
         conv = await db.get(Conversation, live.sid)
         if conv is not None:
             conv.status = SessionStatus.CLOSED

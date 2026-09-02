@@ -2,7 +2,11 @@
 
 export type MessageRole = 'user' | 'assistant' | 'system';
 
-export type ToolCallStatus = 'running' | 'success' | 'error';
+/**
+ * unknown：已发起但因轮次中断/异常终止而**没有结果返回**（仅历史回显出现）。
+ * 不能沿用 running —— 那会让历史消息永远显示执行中的转圈动画。
+ */
+export type ToolCallStatus = 'running' | 'success' | 'error' | 'unknown';
 
 export interface ToolCall {
   id: string;
@@ -20,17 +24,6 @@ export type TurnStatus =
   | 'failed'
   | 'interrupted'
   | 'timed_out';
-
-export interface ArtifactInfo {
-  artifact_id: string;
-  turn_index: number;
-  storage_kind: string;
-  filename: string | null;
-  file_size_bytes: number | null;
-  duration_seconds: number | null;
-  resolution: string | null;
-  fps: number | null;
-}
 
 interface MessageBase {
   id: string;

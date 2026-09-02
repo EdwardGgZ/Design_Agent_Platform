@@ -26,10 +26,10 @@ except Exception:  # pragma: no cover - boto3 是硬依赖但保持防御性
 class S3ArtifactStorage:
     """将产物存储在 S3 兼容的 bucket 中。"""
 
-    def __init__(self) -> None:
+    def __init__(self, bucket: str | None = None) -> None:
         if boto3 is None:  # pragma: no cover
             raise RuntimeError("S3 存储需要 boto3")
-        self._bucket = settings.s3_bucket or "openharness"
+        self._bucket = bucket or settings.s3_bucket or "openharness"
         self._client = boto3.client(
             "s3",
             endpoint_url=settings.s3_endpoint,
@@ -38,6 +38,33 @@ class S3ArtifactStorage:
             aws_secret_access_key=settings.s3_secret_key,
             config=BotoConfig(signature_version="s3v4", s3={"addressing_style": "path"}),
         )
+        self._ensure_bucket()
+
+    def _ensure_bucket(self) -> None:
+        """幂等创建 bucket（首次访问时自动建，含收藏桶）。
+
+        不设置生命周期规则 —— 生命周期由会话存储（SessionStore / minio SDK）
+        只对会话桶配置；收藏桶因此天然长期保存。bucket 已存在或创建失败
+        仅告警不阻断（读写失败会在具体操作处抛出）。
+        """
+        try:
+            self._client.head_bucket(Bucket=self._bucket)
+            return
+        except Exception:
+            pass  # 不存在或暂不可达，尝试创建
+        try:
+            kwargs: dict = {"Bucket": self._bucket}
+            region = settings.s3_region or "us-east-1"
+            # AWS 非 us-east-1 区域建桶必须带 LocationConstraint；
+            # us-east-1 / 自托管 MinIO 不带（带反而报错）。
+            if region != "us-east-1":
+                kwargs["CreateBucketConfiguration"] = {
+                    "LocationConstraint": region,
+                }
+            self._client.create_bucket(**kwargs)
+            log.info("已自动创建 S3 bucket: %s", self._bucket)
+        except Exception as exc:
+            log.warning("自动创建 S3 bucket %s 失败（继续运行）: %s", self._bucket, exc)
 
     def save(self, key: str, src: Path) -> str:
         self._client.upload_file(str(src), self._bucket, key)
@@ -83,12 +110,12 @@ class S3ArtifactStorage:
         except Exception:
             pass
 
-    def copy(self, src_key: str, dst_key: str) -> None:
-        """在同一 bucket 内深拷贝产物对象（供只读克隆使用，使克隆拥有独立可 GC 的副本）。"""
+    def copy(self, src_key: str, dst_key: str, *, src_bucket: str | None = None) -> None:
+        """深拷贝产物对象（默认同桶；src_bucket 指定时跨桶，供收藏转存）。"""
         self._client.copy_object(
             Bucket=self._bucket,
             Key=dst_key,
-            CopySource={"Bucket": self._bucket, "Key": src_key},
+            CopySource={"Bucket": src_bucket or self._bucket, "Key": src_key},
         )
 
     def exists(self, key: str) -> bool:
@@ -139,3 +166,25 @@ def reset_storage_cache() -> None:
 def get_storage() -> LocalArtifactStorage | S3ArtifactStorage:
     """返回配置的产物存储后端。"""
     return storage_for_kind(settings.storage_kind)
+
+
+def storage_for_saved() -> LocalArtifactStorage | S3ArtifactStorage:
+    """收藏产物存储：独立桶长期保存（不设 ILM 生命周期）。
+
+    - s3 模式：专用收藏桶（``settings.saved_bucket`` 或 ``{s3_bucket}-saved``），
+      首次访问自动创建（见 S3ArtifactStorage._ensure_bucket），与会话桶分离
+      —— 会话桶的全桶 ILM（一月一清）不会波及收藏。
+    - local 模式：与会话产物同根，收藏走 ``artifact/`` 独立前缀（本地无
+      生命周期清理，同样长期保存）。
+    """
+    cached = _storage_cache.get("saved")
+    if cached is not None:
+        return cached
+    storage: LocalArtifactStorage | S3ArtifactStorage
+    if settings.storage_kind == "s3":
+        bucket = settings.saved_bucket or f"{settings.s3_bucket or 'openharness'}-saved"
+        storage = S3ArtifactStorage(bucket=bucket)
+    else:
+        storage = LocalArtifactStorage()
+    _storage_cache["saved"] = storage
+    return storage

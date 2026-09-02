@@ -44,6 +44,20 @@ export interface SessionListResponse {
   offset: number;
 }
 
+/** 单条工具过程事件（对应后端 turn_events 行，历史回显用）。 */
+export interface ToolEventResponse {
+  /** 轮次内序号，保证回显顺序与真实执行顺序一致。 */
+  seq: number;
+  /** call=工具发起，result=工具返回。 */
+  kind: 'call' | 'result';
+  tool_name: string;
+  is_error: boolean;
+  /** call → { input }；result → { output }；内容已裁剪，超限时为 null。 */
+  payload: { input?: Record<string, unknown>; output?: string } | null;
+  /** 单轮事件量超上界被降级（仅保留工具名与成败）时为 true。 */
+  truncated: boolean;
+}
+
 export interface TurnResponse {
   turn_id: string;
   turn_index: number;
@@ -53,6 +67,10 @@ export interface TurnResponse {
   error_message: string | null;
   /** 该轮次是否注册了产物（A1）；旧后端可能缺失。 */
   has_artifact?: boolean;
+  /** 收藏标记（个人空间）：非 null = 已收藏（ISO 时间）；重开会话据此点亮收藏按钮。 */
+  saved_at?: string | null;
+  /** 工具调用过程明细（按 seq 升序）；旧轮次无事件时为空数组。 */
+  tool_events?: ToolEventResponse[];
   started_at: string;
   finished_at: string | null;
 }
@@ -107,19 +125,18 @@ export interface ApiErrorBody {
 /** 作品大类（由后端会话技能类型映射）。 */
 export type ArtifactKind = 'html' | 'video' | 'drawio' | 'other';
 
+/** 收藏条目 —— 数据源为已收藏的轮次行（收藏并入轮次，无独立收藏表）。 */
 export interface SavedArtifact {
-  id: string;
-  artifact_id: string;
-  conversation_id: string | null;
-  turn_index: number | null;
+  conversation_id: string;
+  turn_index: number;
   skill: string;
   kind: ArtifactKind;
   title: string | null;
-  saved_storage_key: string;
-  storage_kind: string;
   filename: string | null;
   file_size_bytes: number | null;
-  created_at: string;
+  saved_at: string;
+  /** 产物完成时间（轮次 finished_at）；空时前端回退 saved_at。 */
+  finished_at?: string | null;
 }
 
 export interface SavedArtifactListResponse {

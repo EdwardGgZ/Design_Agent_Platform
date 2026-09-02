@@ -1,5 +1,13 @@
 import { memo, useState } from 'react';
-import { CheckCircle2, ChevronDown, ChevronUp, Loader2, Wrench, XCircle } from 'lucide-react';
+import {
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  CircleHelp,
+  Loader2,
+  Wrench,
+  XCircle,
+} from 'lucide-react';
 import type { ToolCall } from '../../types/conversation';
 
 /** 工具名 → 展示标签。未列入表的不暴露：仅给无法识别的工具一个中性标签。 */
@@ -54,6 +62,8 @@ const StatusIcon = ({ status }: { status: ToolCall['status'] }) => {
       return <CheckCircle2 size={12} className="text-ok shrink-0" />;
     case 'error':
       return <XCircle size={12} className="text-err shrink-0" />;
+    case 'unknown':
+      return <CircleHelp size={12} className="text-muted shrink-0" />;
     default:
       return null;
   }

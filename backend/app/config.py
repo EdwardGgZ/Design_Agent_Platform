@@ -49,6 +49,12 @@ class Settings(BaseSettings):
     storage_kind: str = "local"
     s3_endpoint: str | None = None
     s3_bucket: str | None = None
+    # 收藏产物专用桶（长期保存，不设 ILM 生命周期）。空则派生为
+    # ``{s3_bucket}-saved``；local 存储模式无桶概念，收藏落在 artifact/
+    # 独立前缀（同样长期保存）。
+    saved_bucket: str | None = None
+    # 每用户收藏产物数量上限，超出后需取消收藏才能收藏新产物。
+    saved_artifacts_limit: int = 50
     s3_region: str | None = None
     s3_access_key: str | None = None
     s3_secret_key: str | None = None
@@ -83,8 +89,11 @@ class Settings(BaseSettings):
     session_ttl_seconds: int = 86400
     # 单轮 turn 超时（秒），超时杀掉进程组
     turn_timeout_seconds: int = 900
-    # 单会话最大 turn 数，超出拒绝新提交
-    max_turns_per_session: int = 200
+    # 单会话最大 turn 数，超出拒绝新提交。
+    # 50（原 200）：轮次表新增 turn_events 工具过程明细后，单会话存储体积
+    # 与「历史回显一次拉全」的响应体随轮次线性增长，配合事件裁剪把单会话
+    # 事件量压在可控范围（见 recovery_context.TURN_EVENT_MAX_CHARS）。
+    max_turns_per_session: int = 50
     # 默认权限策略：full_auto（无值守）/ default（审批需客户端回复）
     permission_policy: str = "full_auto"
     # 未回复审批 / 问题超时（秒）→ 视为拒绝

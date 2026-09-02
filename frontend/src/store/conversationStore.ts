@@ -3,7 +3,7 @@
 // flush 时调用这里的 appendAssistantText。
 
 import { create } from 'zustand';
-import type { TurnResponse, UploadDocResponse } from '../types/api';
+import type { ToolEventResponse, TurnResponse, UploadDocResponse } from '../types/api';
 import type { ApprovalRequestFrame } from '../types/ws';
 import type {
   ApprovalDecision,
@@ -16,6 +16,9 @@ export interface ConversationState {
   messages: Message[];
   /** 当前是否有轮次执行中（禁用/启用输入栏）。 */
   turnActive: boolean;
+  /** 已收藏产物的轮次索引（升序）。数据源为后端轮次行 saved_at：
+   * 历史回显（hydrateHistory）一次性填充；实时收藏后由 setTurnSaved 增量更新。 */
+  savedTurns: number[];
   todoMarkdown: string;
   /** 输入历史（上下箭头导航，chat 与 terminal 共享）。 */
   inputHistory: string[];
@@ -32,6 +35,7 @@ export interface ConversationState {
 const emptyConversation = (): ConversationState => ({
   messages: [],
   turnActive: false,
+  savedTurns: [],
   todoMarkdown: '',
   inputHistory: [],
   hydratedAt: null,
@@ -87,6 +91,8 @@ interface ConversationStoreState {
   clearLastTurnFailed: (sid: string) => void;
   /** H6：崩溃轮次后端仍登记产物 —— turn_error 携带 has_artifact 时标记该轮消息。 */
   markTurnArtifact: (sid: string, turnIndex: number) => void;
+  /** 收藏标记更新（收藏/取消收藏后同步前端状态，收藏按钮亮/灭）。 */
+  setTurnSaved: (sid: string, turnIndex: number, saved: boolean) => void;
   /** 「编辑重试」：把失败轮的 prompt 预填进输入栏（nonce 触发 InputBar 捕获）。 */
   requestEditRetry: (sid: string) => void;
   clearMessages: (sid: string) => void;
@@ -100,6 +106,53 @@ function withConversation(
 ): Pick<ConversationStoreState, 'conversations'> {
   const conv = state.conversations[sid] ?? emptyConversation();
   return { conversations: { ...state.conversations, [sid]: mutate(conv) } };
+}
+
+/**
+ * 把后端 turn_events 序列配对成工具卡片（与实时 WS 路径同构）。
+ *
+ * call 开一张卡（running），紧随的 result 闭合它（success/error）；轮次中断
+ * 或崩溃会留下「已发起但无结果」的 call —— 收尾统一标记为 unknown，绝不能
+ * 留 running，否则历史回显里会永远显示执行中的转圈动画。
+ */
+function pairToolEvents(
+  events: ToolEventResponse[],
+  turnIndex: number,
+  createdAt: number,
+): ToolCall[] {
+  const calls: ToolCall[] = [];
+  for (const ev of events) {
+    if (ev.kind === 'call') {
+      calls.push({
+        id: nextMessageId(),
+        toolName: ev.tool_name,
+        input: ev.payload?.input ?? null,
+        output: null,
+        status: 'running',
+        turnIndex,
+        startedAt: createdAt,
+      });
+      continue;
+    }
+    // omitted（单轮事件超上界的省略占位）等非 result 事件不参与配对
+    if (ev.kind !== 'result') continue;
+    // 优先闭合同名的未配对卡，否则闭合最近的任意未配对卡
+    const open = [...calls].reverse();
+    const target =
+      open.find((c) => c.status === 'running' && c.toolName === ev.tool_name) ??
+      open.find((c) => c.status === 'running');
+    if (target) {
+      target.status = ev.is_error ? 'error' : 'success';
+      target.output = ev.payload?.output ?? null;
+    }
+  }
+  for (const c of calls) {
+    if (c.status === 'running') {
+      c.status = 'unknown';
+      c.output = '未返回结果（轮次中断或异常终止）';
+    }
+  }
+  return calls;
 }
 
 export const useConversationStore = create<ConversationStoreState>((set) => ({
@@ -267,6 +320,16 @@ export const useConversationStore = create<ConversationStoreState>((set) => ({
             : m,
         );
         return { ...conv, messages };
+      }),
+    ),
+
+  setTurnSaved: (sid, turnIndex, saved) =>
+    set((state) =>
+      withConversation(state, sid, (conv) => {
+        const savedTurns = saved
+          ? Array.from(new Set([...conv.savedTurns, turnIndex])).sort((a, b) => a - b)
+          : conv.savedTurns.filter((t) => t !== turnIndex);
+        return { ...conv, savedTurns };
       }),
     ),
 
@@ -492,9 +555,11 @@ export const useConversationStore = create<ConversationStoreState>((set) => ({
     set((state) =>
       withConversation(state, sid, (conv) => {
         const messages: Message[] = [];
+        const savedTurns: number[] = [];
         for (const turn of turns) {
           const startedAt = Date.parse(turn.started_at) || Date.now();
           const finishedAt = turn.finished_at ? Date.parse(turn.finished_at) : startedAt;
+          if (turn.saved_at) savedTurns.push(turn.turn_index);
           messages.push({
             kind: 'user',
             id: nextMessageId(),
@@ -502,6 +567,21 @@ export const useConversationStore = create<ConversationStoreState>((set) => ({
             turnIndex: turn.turn_index,
             createdAt: startedAt,
           });
+          // 工具过程：call/result 事件配对成工具卡片，插在问答气泡之间
+          // （过程发生在助手最终回复之前），由 MessageList 聚合进折叠区。
+          for (const toolCall of pairToolEvents(
+            turn.tool_events ?? [],
+            turn.turn_index,
+            startedAt,
+          )) {
+            messages.push({
+              kind: 'tool',
+              id: toolCall.id,
+              toolCall,
+              turnIndex: turn.turn_index,
+              createdAt: startedAt,
+            });
+          }
           if (turn.assistant_text) {
             messages.push({
               kind: 'assistant',
@@ -548,7 +628,7 @@ export const useConversationStore = create<ConversationStoreState>((set) => ({
         }
         // 历史均为终态轮次：重置 turnActive，避免切走时中断的任务残留
         // 执行中状态（无终态帧可达），切回后输入栏永久禁用。
-        return { ...conv, messages, hydratedAt: Date.now(), lastFailed, turnActive: false };
+        return { ...conv, messages, savedTurns, hydratedAt: Date.now(), lastFailed, turnActive: false };
       }),
     ),
 

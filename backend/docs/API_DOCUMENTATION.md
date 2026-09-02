@@ -86,7 +86,7 @@ FastAPI 标准结构：`{"detail": "..."}`；参数校验失败（`422`）时 `d
 | `NO_ACTIVITY_EVICT_SECONDS` | 「页面仍打开但无真实交互」驱逐阈值（WS 心跳不算活跃，仅 submit/approve 刷新） | `300` |
 | `SESSION_TTL_SECONDS` | 会话总生存期上限 | `86400` |
 | `TURN_TIMEOUT_SECONDS` | 单轮超时（超时杀进程组） | `900` |
-| `MAX_TURNS_PER_SESSION` | 单会话最大轮次，超出后 submit 收到 `turn_error` | `200` |
+| `MAX_TURNS_PER_SESSION` | 单会话最大轮次，超出后 submit 收到 `turn_error`（单会话工具过程明细随轮次增长，故控制在 50） | `50` |
 | `APPROVAL_TIMEOUT_SECONDS` | 审批/提问未回复超时 → 视为拒绝（`turn_error` code=`approval_timeout`） | `300` |
 | `SESSION_DEAD_SECONDS` | 重连截止窗口（重度降级后超时彻底关闭 WS） | `60` |
 | `RECOVERY_MAX_RETRIES` / `RECOVERY_RETRY_DELAY_SECONDS` | COLD 会话恢复最大重试次数 / 间隔 | `3` / `2.0` |
