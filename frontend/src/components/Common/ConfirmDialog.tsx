@@ -4,6 +4,7 @@
 // overlay-click 保现（不关闭，closeOnOverlayClick=false），Escape→onCancel 保现。
 
 import { ModalShell } from './ModalShell';
+import './confirmDialog.css';
 
 export interface ConfirmDialogProps {
   open: boolean;
@@ -33,20 +34,20 @@ export function ConfirmDialog({
       closeOnOverlayClick={false}
       dataTestId="confirm-dialog"
     >
-      <h2 className="text-fg text-base leading-snug font-semibold">{title}</h2>
-      <p className="text-muted mt-3 text-sm leading-relaxed">{message}</p>
-      <div className="mt-6 flex justify-end gap-3">
+      <h2 className="confirm-dialog-title">{title}</h2>
+      <p className="confirm-dialog-message">{message}</p>
+      <div className="confirm-dialog-actions">
         <button
           type="button"
           onClick={onCancel}
-          className="border-line text-fg hover:border-muted rounded-lg border px-4 py-2 text-sm"
+          className="confirm-dialog-cancel-btn"
         >
           {cancelLabel}
         </button>
         <button
           type="button"
           onClick={onConfirm}
-          className="bg-err rounded-lg px-4 py-2 text-sm text-white hover:opacity-90"
+          className="confirm-dialog-confirm-btn"
         >
           {confirmLabel}
         </button>

@@ -1,36 +1,58 @@
-// 主页（demo page-home 1:1）：模块卡片派生自 AgentRegistry + 平台级「个人空间」卡片。
+// 模块卡片派生自 AgentRegistry + 平台级「个人空间」卡片。
 // 禁止硬编码能力域清单（spec: design-agent-platform）。
 
 import { useNavigate } from 'react-router-dom';
 import { listAgents } from '../../platform/registry';
-import { ArrowRightIcon, SpaceModuleIcon } from '../../shared/icons';
+import { ArrowRightIcon } from '../../shared/icons';
 import { moduleIconFor } from '../../shared/moduleIcon';
+import './HomePage.css';
 
 interface CardProps {
   iconClass: string;
   title: string;
   subtitle: string;
   description: string;
+  tagText: string;
   onEnter: () => void;
   icon: React.ReactNode;
 }
 
-function ModuleCard({ iconClass, title, subtitle, description, onEnter, icon }: CardProps) {
+/** 按 iconClass 派生卡片 tag 文案（HTML 顶栏风格：AI · 类型）。 */
+const TAG_MAP: Record<string, string> = {
+  'icon-ui': 'AI · 页面设计',
+  'icon-drawio': 'AI · 图表设计',
+  'icon-video': 'AI · 视频创作',
+  // 'icon-space': 'AI · 个人空间',
+};
+
+function ModuleCard({ iconClass, title, subtitle, description, tagText, onEnter, icon }: CardProps) {
   return (
-    <div className="module-card" onClick={onEnter} role="button" tabIndex={0}>
-      <div className={`module-card-icon ${iconClass}`}>
+    <article
+      className="module-card"
+      // onClick={onEnter}
+      role="button"
+      tabIndex={0}
+    >
+      <div className={`card-icon ${iconClass}`}>
         {icon}
-        <div className="module-card-icon-title">{title}</div>
-        <div className="module-card-icon-desc">{subtitle}</div>
       </div>
-      <div className="module-card-body">
-        <p className="module-card-desc">{description}</p>
-        <div className="module-card-enter">
-          进入模块
+      <div className="card-content">
+        <span className="card-tag">{tagText}</span>
+        <h3 className="card-title">{title}</h3>
+        <p className="card-subtitle">{subtitle}</p>
+        <p className="card-desc">{description}</p>
+        <button
+          className="card-btn"
+          type="button"
+          // 阻止点击冒泡到 module-card，避免双触发 onEnter
+          // onClick={(e) => e.stopPropagation()}
+          onClick={onEnter}
+        >
+          <span>进入创作</span>
           <ArrowRightIcon />
-        </div>
+        </button>
       </div>
-    </div>
+    </article>
   );
 }
 
@@ -39,9 +61,22 @@ export function HomePage() {
 
   return (
     <section className="page-home view-fade-in">
-      <h1 className="home-title">设计智能体工作台</h1>
-      <p className="home-subtitle">选择一个设计模块，开始您的创作之旅</p>
+      {/* 标题区（hero） */}
+      <section className="hero">
+        <div className="hero-eyebrow">
+          <span className="dot" />
+          <span>交通银行 · AI设计创作平台</span>
+        </div>
+        <h1 className="home-title">
+          设计智能体<span className="accent">工作台</span>
+        </h1>
+        <p className="home-subtitle">
+          选择创作能力，开启 AI 智能设计<br />
+          让每一个创意都能快速落地
+        </p>
+      </section>
 
+      {/* 卡片网格 */}
       <div className="module-grid">
         {listAgents().map((agent) => {
           const Icon = moduleIconFor(agent.id);
@@ -52,21 +87,33 @@ export function HomePage() {
               title={agent.title}
               subtitle={agent.subtitle}
               description={agent.description}
+              tagText={TAG_MAP[agent.theme.iconClass] ?? 'AI · 智能设计'}
               onEnter={() => navigate(agent.route)}
               icon={<Icon />}
             />
           );
         })}
-        {/* 个人空间为平台级页面（非能力域），tab 内容仍由注册表派生 */}
-        <ModuleCard
+        {/* <ModuleCard
           iconClass="icon-space"
           title="个人空间"
           subtitle="作品管理与收藏"
           description="管理您的所有设计作品、历史会话与收藏资源，随时回溯创作历程。"
+          tagText={TAG_MAP['icon-space'] ?? 'AI · 个人空间'}
           onEnter={() => navigate('/space')}
           icon={<SpaceModuleIcon />}
-        />
+        /> */}
       </div>
+
+      {/* 底部提示（footer-hint） */}
+      <footer className="footer-hint">
+        <p>
+          <svg viewBox="0 0 24 24" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M20 7H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2z" />
+            <polyline points="16 21 16 13 8 13 8 21" />
+          </svg>
+          所有生成作品可前往右上角「个人空间」统一管理、回溯历史
+        </p>
+      </footer>
     </section>
   );
 }

@@ -22,10 +22,28 @@ function PageFallback() {
 
 function PlatformLayout() {
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+    <div
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        height: '100%',
+        minHeight: 0,
+        overflow: 'hidden',
+      }}
+    >
       <AppHeader />
       <ErrorBanner />
-      <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+      {/* 内容区：占据 header 之下全部空间；超出时在本区域内滚动（滚动条出现在 header 下方） */}
+      <div
+        style={{
+          flex: 1,
+          minHeight: 0,
+          display: 'flex',
+          flexDirection: 'column',
+          backgroundColor: 'rgb(235, 245, 251)',
+          overflowY: 'auto',
+        }}
+      >
         <Suspense fallback={<PageFallback />}>
           <Outlet />
         </Suspense>

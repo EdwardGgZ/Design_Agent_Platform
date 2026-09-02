@@ -12,6 +12,7 @@ import { useAuthStore } from '../../store/authStore';
 import { getAgentByRoute } from '../../platform/registry';
 import { useSessionStore } from '../../store/sessionStore';
 import { formatRelativeTime } from '../../utils/format';
+import './sessionHistory.css';
 
 /** 列表项展示名：后端未提供标题时回退「新会话」。 */
 function sessionDisplayName(title: string | null | undefined): string {
