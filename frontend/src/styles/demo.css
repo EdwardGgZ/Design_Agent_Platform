@@ -1305,6 +1305,21 @@ body { font-family: var(--font-stack); background: var(--bg-page); color: var(--
 }
 .space-tab.active .tab-count { background: var(--accent-light); color: var(--accent); }
 
+/* 「我的收藏」按能力域分组：组标题 + 计数徽章 */
+.space-groups { display: flex; flex-direction: column; }
+.space-group + .space-group { margin-top: 28px; }
+.space-group-head {
+  display: flex; align-items: center; gap: 8px;
+  margin: 0 0 14px;
+}
+.space-group-head svg { width: 17px; height: 17px; color: var(--accent); }
+.space-group-title { font-size: 15px; font-weight: 600; color: var(--text-primary); }
+.space-group-count {
+  font-size: 12px; color: var(--text-tertiary);
+  background: var(--bg-input); border-radius: 10px;
+  padding: 1px 8px; font-weight: 400;
+}
+
 .space-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
