@@ -12,9 +12,9 @@ description: Anti-slop frontend skill for landing pages, portfolios, and redesig
 
 ## MODE SWITCH (MANDATORY, read first)
 
-**平台产物链路强制要求：交付形态 = 单个自包含的 `index.html`。**
+**平台产物链路强制要求：交付形态 = 单个自包含的 HTML 文件（文件名自定，见文末「SINGLE-FILE HTML MODE」0 节命名规则）。**
 
-- 本技能**所有**产出必须是一个 `index.html`，CSS / JS / 图片 / 字体全部内联或 `data:` 内嵌，**不得**创建 `src/`、`package.json`、`vite.config.*` 等工程文件，**不得**执行 `npm install` / `npm run build` / `create-next-app` / `npx shadcn`。
+- 本技能**所有**产出必须是**一个**自包含的 `.html` 文件（文件名用简短中文语义名，**不得**一律写成 `index.html`），CSS / JS / 图片 / 字体全部内联或 `data:` 内嵌，**不得**创建 `src/`、`package.json`、`vite.config.*` 等工程文件，**不得**执行 `npm install` / `npm run build` / `create-next-app` / `npx shadcn`。
 - 下文所有涉及 React / Next.js / Tailwind / Motion / GSAP / 组件库 / `next/font` 的**实现方式描述，一律按下表翻译为原生 HTML + CSS + JS 实现**；其背后的**设计意图、布局、色彩、排版、动效、可访问性规则照常执行**，只是实现载体变了。
 
 | 文档里的实现指令 | 单文件模式下的等价实现 |
@@ -1231,16 +1231,20 @@ But that is **web glassmorphism / frosted-glass approximation**, not official Ap
 ## SINGLE-FILE HTML MODE（交付形态强制：单个自包含 HTML）
 
 > **平台产物链路只接收 / 传输单个 `.html` 文件**（预览 = 单个 html 的 iframe 流，下载 = 单个 html）。
-> 因此本技能**无论在线 / 离线，一律按本模式交付**：输出为**一个自包含的 `index.html`**，
+> 因此本技能**无论在线 / 离线，一律按本模式交付**：输出为**一个自包含的 `.html` 文件**
+> （文件名按下方 0 节命名规则自定，禁止统一命名 `index.html`），
 > 所有 CSS / JS / 图片 / 字体全部内联或数据化，**不得依赖任何相邻文件**。
 > 默认栈从「Next.js / Vite + React」切换为「原生 HTML + CSS + JS 单文件」。
 > 所有设计规范（Section 0-14）不变，本模式仅覆盖实现方式（覆盖 Section 2.A / 3 的默认栈与依赖约束）。
 
 ### 0. 交付产物
 
-- 产出**一个文件**：`/workspaces/<工作区>/index.html`
+- 产出**一个文件**：`/workspaces/<工作区>/<文件名>.html`
+- **命名规则（必须遵守）**：
+  - 文件名 = **简短中文语义名**，概括页面主题，如 `产品落地页.html`、`品牌官网.html`、`活动报名页.html`；同一会话多轮产物会并列展示/下载，**文件名是区分不同作品的关键**，禁止一律写成 `index.html` / `page.html` 这类无信息量命名
+  - 文件名**不得**包含路径分隔符、空格以及 `: " * ? < > |` 等特殊字符，也不含日期（作品日期由平台在产物卡片上展示）—— 保证各平台保存 / 下载安全
 - 必须能在「仅这一个文件、无任何相邻资源」的条件下完整呈现（预览 iframe 与下载拿到的只有它）
-- 完成后在交付回复末尾输出标记：`**输出文件**：index.html`（产物定位依赖该标记；若标记缺失，后端会兜底取工作区最新修改的 html）
+- 完成后在交付回复末尾输出标记：`**输出文件**：<文件名>.html`（文件名须与实际保存的文件一致；产物定位依赖该标记，若标记缺失，后端会兜底取工作区最新修改的 html）
 - **不要**创建 `src/`、`public/`、`package.json`、`vite.config.*` 等工程文件，不要运行 `npm install` / `npm run build` / `create-next-app` / `npx shadcn` —— 这些产物不会被平台保存，只会拖慢交付
 
 ### 1. 单文件约束（硬性红线）
@@ -1261,7 +1265,7 @@ But that is **web glassmorphism / frosted-glass approximation**, not official Ap
 
 ### 3. 交付校验（逐项自查后再交付）
 
-- 产物是**且仅是一个** html 文件；`grep -nE 'src=|href="\.|href="http|<link' index.html` 不得命中（内联 `<script>` / `<style>` / `data:` 除外）
+- 产物是**且仅是一个** html 文件；对实际产出的 `<文件名>.html` 执行 `grep -nE 'src=|href="\.|href="http|<link' <文件名>.html` 不得命中（内联 `<script>` / `<style>` / `data:` 除外）
 - 文件内不得出现 `https?://` 外部资源 URL（`<a href>` 业务链接除外）
 - 手机 / 平板 / 桌面三端布局可用；深色模式 / `prefers-reduced-motion` 已处理
 - 页面在「仅此一个文件」下直接双击打开即完整呈现，无 404 资源
