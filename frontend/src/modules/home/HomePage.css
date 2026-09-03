@@ -11,7 +11,7 @@
   position: relative;
   z-index: 1;
   width: 100%;
-  max-width: 1200px;
+  max-width: 1600px;
   margin: 0 auto;
   padding: clamp(24px, 2vw, 40px) clamp(20px, 3.6vw, 48px) 0;
   /* min-height 让内容不足时铺满父容器（无滚动）；
