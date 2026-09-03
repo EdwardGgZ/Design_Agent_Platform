@@ -997,7 +997,8 @@ body { font-family: var(--font-stack); background: var(--bg-page); color: var(--
 .page-space {
   display: none;
   padding: 40px 32px;
-  max-width: var(--container-page);
+  /* 比工作台容器（--container-page: 1200px）更宽，充分利用宽屏空间展示产物卡片 */
+  max-width: 1600px;
   margin: 0 auto;
   min-height: calc(100vh - var(--header-height));
 }
@@ -1048,7 +1049,7 @@ body { font-family: var(--font-stack); background: var(--bg-page); color: var(--
 
 .space-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
   gap: 20px; min-height: 300px;
 }
 .space-card {
