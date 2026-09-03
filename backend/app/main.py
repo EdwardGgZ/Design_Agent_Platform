@@ -57,6 +57,27 @@ async def lifespan(app: FastAPI):
     except Exception as exc:
         logger.warning("module_access_log 迁移跳过: %s", exc)
 
+    # 显式幂等迁移：按日统计（GET /v1/stats/daily）所需的三个时间范围索引。
+    # 注意 ``create_all`` **只建缺失的表，不会给已存在的表补索引**，所以这三个
+    # 索引必须显式创建（项目无 Alembic）。按日统计按时间窗口扫描，且不带
+    # login_name / session_type 前缀，既有复合索引无法命中。
+    try:
+        from sqlalchemy import text as sa_text
+
+        async with db_engine.begin() as conn:
+            for ddl in (
+                "CREATE INDEX IF NOT EXISTS ix_module_access_log_created_at "
+                "ON module_access_log (created_at)",
+                "CREATE INDEX IF NOT EXISTS ix_conversations_created_at "
+                "ON conversations (created_at)",
+                "CREATE INDEX IF NOT EXISTS ix_conversation_turns_started_at "
+                "ON conversation_turns (started_at)",
+            ):
+                await conn.execute(sa_text(ddl))
+        logger.info("按日统计索引迁移就绪")
+    except Exception as exc:
+        logger.warning("按日统计索引迁移跳过: %s", exc)
+
     # 预热 MinIO SessionStore（ensure bucket + ILM）：池容器会话存档与前端
     # artifact 上传均直接写入 MinIO Bucket，服务重启（尤其删除 data 重建）
     # 后必须启动即建桶，否则首个会话停用时 put_object 抛 NoSuchBucket，

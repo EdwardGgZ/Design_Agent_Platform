@@ -92,6 +92,9 @@ class Conversation(Base):
     __tablename__ = "conversations"
     __table_args__ = (
         Index("ix_conversations_login_created", "login_name", "created_at"),
+        # 按日统计（GET /v1/stats/daily）按时间窗口扫描本表且不带 login_name
+        # 前缀，复合索引用不上，需要 created_at 单列索引。
+        Index("ix_conversations_created_at", "created_at"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
@@ -148,6 +151,8 @@ class ConversationTurn(Base):
     __tablename__ = "conversation_turns"
     __table_args__ = (
         UniqueConstraint("conversation_id", "turn_index", name="uq_turns_conv_idx"),
+        # 按日 turn_count 按 started_at 归日（本表无 created_at），需该列索引。
+        Index("ix_conversation_turns_started_at", "started_at"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
@@ -224,6 +229,8 @@ class ModuleAccessLog(Base):
     __tablename__ = "module_access_log"
     __table_args__ = (
         Index("ix_module_access_log_session_created", "session_type", "created_at"),
+        # 按日统计按时间窗口全量扫描（不按 session_type 过滤），需 created_at 单列索引。
+        Index("ix_module_access_log_created_at", "created_at"),
     )
 
     # SQLite（测试/内存库）不支持 BIGINT 自增主键，降级为 INTEGER 以保留

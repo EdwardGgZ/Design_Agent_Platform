@@ -7,20 +7,40 @@ OpenSpec change add-module-usage-stats / spec module-usage-stats）：
   ``session_type`` 分组，**不过滤 ``deleted``**——Session 被软删除也不扣除）。
 - ``turn_count``：累计对话轮数（``SUM(conversations.turn_count)``，**同样
   不过滤 ``deleted``**——软删除不影响历史统计）。
+- ``user_count``：**去重**用户数（``COUNT(DISTINCT login_name)``），口径 A
+  （使用过任一模块 = 有访问记录或有会话）。**不可加**：``totals.user_count``
+  为跨模块整体去重值，MUST NOT 由三模块求和得到。
+
+按日统计见 ``GET /v1/stats/daily``（spec module-usage-daily-stats）：
+**无快照表**，每次请求按 ``Asia/Shanghai`` 归日、在 Python 侧算
+``[start, end)`` 边界后窗口取数再分桶，因此数据**永远实时准确**，
+不存在"快照过期 / 需要刷新 / 并发写冲突"等问题。
 """
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+from datetime import timedelta
+
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.deps import GuipUserInfo, get_db, get_guip_user_info
 from app.models import Conversation, ModuleAccessLog
 from app.schemas import (
+    DailyStatsItem,
     ModuleAccessRequest,
     ModuleStatsItem,
     ModuleStatsOverview,
+    StatsDailyResponse,
+    StatsRange,
+    StatsTotals,
+)
+from app.stats.aggregator import (
+    PLATFORM_KEY,
+    aggregate_window,
+    distinct_users,
+    today_in_tz,
 )
 
 router = APIRouter(prefix="/v1", tags=["stats"])
@@ -31,6 +51,10 @@ _MODULE_KEYS = {
     "drawio-skill": "drawio",
     "hyperframes": "video",
 }
+
+# ?days= 的默认值与上限（spec：默认 7、上限 1000，超限按 1000 处理而非报错）。
+DEFAULT_DAYS = 7
+MAX_DAYS = 1000
 
 
 @router.post("/stats/module-access", status_code=201)
@@ -55,7 +79,7 @@ async def stats_overview(
     user: GuipUserInfo = Depends(get_guip_user_info),
     db: AsyncSession = Depends(get_db),
 ) -> ModuleStatsOverview:
-    """分模块返回访问数 / 会话数 / 对话轮数（累计口径，软删除不扣除）。"""
+    """分模块返回访问数 / 会话数 / 对话轮数 / 用户数（累计口径，软删除不扣除）。"""
     # 1) access_count：module_access_log 按 session_type 计数
     access_rows = (
         await db.execute(
@@ -93,6 +117,8 @@ async def stats_overview(
                 access_count=access_map.get(session_type, 0),
                 session_count=session_map.get(session_type, 0),
                 turn_count=turn_map.get(session_type, 0),
+                # 3) user_count：该模块去重用户数（口径 A，累计）
+                user_count=await distinct_users(db, session_type=session_type),
             )
         )
 
@@ -100,5 +126,79 @@ async def stats_overview(
         "access_count": sum(m.access_count for m in modules),
         "session_count": sum(m.session_count for m in modules),
         "turn_count": sum(m.turn_count for m in modules),
+        # 跨模块整体去重，MUST NOT 为三个模块 user_count 之和。
+        "user_count": await distinct_users(db),
     }
     return ModuleStatsOverview(modules=modules, totals=totals)
+
+
+@router.get("/stats/daily", response_model=StatsDailyResponse)
+async def stats_daily(
+    days: int = Query(default=DEFAULT_DAYS, ge=1),
+    user: GuipUserInfo = Depends(get_guip_user_info),
+    db: AsyncSession = Depends(get_db),
+) -> StatsDailyResponse:
+    """最近 n 日的按日统计：**先区间总数，后逐日详情**（daily 按日期升序）。
+
+    ``days`` 默认 7、上限 1000（超限按 1000 处理）。无数据的日期为 0，
+    ``daily`` 恰好含 n 天。
+
+    每次请求实时聚合（无快照表）：窗口内一次性取数后在 Python 侧分桶，
+    查询量与天数无关。``user_count`` **不可加** —— 区间总数对整窗重新去重，
+    MUST NOT 由每日值求和。
+    """
+    span = min(max(days, 1), MAX_DAYS)
+    today = today_in_tz()
+    start_date = today - timedelta(days=span - 1)
+
+    agg = await aggregate_window(db, start_date, today)
+
+    daily: list[DailyStatsItem] = []
+    for offset in range(span):
+        day = start_date + timedelta(days=offset)
+        day_bucket = agg["daily"][day]
+        modules = [
+            ModuleStatsItem(
+                key=_MODULE_KEYS[session_type],
+                session_type=session_type,
+                **day_bucket[session_type],
+            )
+            for session_type in _MODULE_KEYS
+        ]
+        platform = day_bucket[PLATFORM_KEY]
+        daily.append(
+            DailyStatsItem(
+                date=day,
+                by_module=modules,
+                totals=StatsTotals(
+                    access_count=platform["access_count"],
+                    session_count=platform["session_count"],
+                    turn_count=platform["turn_count"],
+                    # 当天跨模块去重值（非三模块之和）
+                    user_count=platform["user_count"],
+                    by_module=modules,
+                ),
+            )
+        )
+
+    window = agg["window"]
+    by_module = [
+        ModuleStatsItem(
+            key=_MODULE_KEYS[session_type],
+            session_type=session_type,
+            **window[session_type],
+        )
+        for session_type in _MODULE_KEYS
+    ]
+    totals = StatsTotals(
+        access_count=window[PLATFORM_KEY]["access_count"],
+        session_count=window[PLATFORM_KEY]["session_count"],
+        turn_count=window[PLATFORM_KEY]["turn_count"],
+        user_count=window[PLATFORM_KEY]["user_count"],
+        by_module=by_module,
+    )
+    return StatsDailyResponse(
+        range=StatsRange(days=span, start_date=start_date, end_date=today),
+        totals=totals,
+        daily=daily,
+    )
