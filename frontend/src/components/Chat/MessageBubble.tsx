@@ -115,23 +115,27 @@ export const MessageBubble = memo(function MessageBubble({
 
   // assistant 正文：头像与「设计智能体」名字已由 MessageList 的轮次组头行
   // 承载（每个用户回合只在开头出现一次），此处仅渲染正文气泡，不再重复。
-  // 已完结的空消息（无正文）不渲染——避免历史数据/异常帧产生的空消息
-  // 渲染出孤立气泡（兜底，正常路径已由 store 层过滤空增量）。
+  // 空消息但带产物（如部分视频轮次只有产物无正文）仍需渲染气泡容纳产物；
+  // 两者皆空则不渲染（兜底，避免孤立气泡，正常路径已由 store 层过滤）。
   if (message.kind !== 'assistant') return null;
-  if (!message.text && !message.streaming) {
+  const hasArtifact = message.hasArtifact && message.turnIndex >= 0;
+  if (!message.text && !message.streaming && !hasArtifact) {
     return null;
   }
   return (
     <div className="chat-col">
       <div className="msg-agent-wrap">
         <div className="msg-agent-bubble">
-          <AssistantStream text={message.text} streaming={message.streaming} />
-          {message.hasArtifact && message.turnIndex >= 0 && (
+          {message.text && <AssistantStream text={message.text} streaming={message.streaming} />}
+          {/* 产物内嵌于正文气泡内（embedded）：分隔线下方展示文件卡，
+              随气泡同框，视觉上是正文内容的一部分 */}
+          {hasArtifact && (
             <ArtifactCard
               sid={sid}
               turnIndex={message.turnIndex}
               mediaType={mediaType}
               onOpen={onOpenArtifact}
+              embedded
             />
           )}
         </div>

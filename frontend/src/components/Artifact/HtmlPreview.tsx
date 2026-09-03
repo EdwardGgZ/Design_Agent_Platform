@@ -30,9 +30,9 @@ import { DownloadButton } from './DownloadButton';
  * 会与 iframe 高度形成正反馈（越高→内容越高→越高），画布会被无限拉长。
  */
 const DEVICES = [
-  { key: 'web', label: '网页', width: 1440, height: 900, iconSize: 15 },
-  { key: 'tablet', label: '平板', width: 768, height: 1024, iconSize: 17 },
-  { key: 'phone', label: '手机', width: 375, height: 812, iconSize: 15 },
+  { key: 'web', label: '网页', width: 1440, height: 900, iconSize: 13 },
+  { key: 'tablet', label: '平板', width: 768, height: 1024, iconSize: 15 },
+  { key: 'phone', label: '手机', width: 375, height: 812, iconSize: 13 },
 ] as const;
 
 /** 顶层视图：预览（含三端切换）与源码各自独立成视图。
@@ -229,9 +229,10 @@ function SourcePanel({ src, compact = false }: { src: string; compact?: boolean 
  *   槽    —— background #e9ebef、radius 10px、padding 3px、gap 0（按钮紧邻）
  *   按钮  —— 无边框、radius 8px、transition all .15s、white-space nowrap
  *   激活  —— 白底 + text-1 + font-weight 600 + shadow 0 1px 3px rgba(16,24,40,.08)
- * 两组仅内边距与字号不同（视图组 7/18px·14px，设备组 7/12px·13px），由
- * itemPadding / itemFontSize 区分；图标尺寸由各条目自带（平板 17，其余 15）。
- */
+ * 两组仅内边距与字号不同（视图组 5/13px·13px，设备组 5/9px·12px），由
+ * itemPadding / itemFontSize 区分；图标尺寸由各条目自带（平板 15，其余 13）。
+ * 注：以上为原型值等比缩小约 15% 后的结果 —— 产物面板由 58% 收窄至 50%，
+ * 原尺寸（7/18·14、7/12·13、图标 17·15）在中等窗口下挤不下。 */
 function Segmented<K extends string>({
   items,
   activeKey,
@@ -254,12 +255,13 @@ function Segmented<K extends string>({
 }) {
   return (
     <div
-      className="flex flex-none items-center rounded-[10px] p-[3px]"
+      className="flex flex-none items-center rounded-[9px] p-[2px]"
       // 槽底取原型 --chip-bg #e9ebef（偏蓝的中性灰）。此前用令牌 10% 混合得
       // #e9e9eb，B 通道差 4，与原型并排可见轻微色偏。
+      // 槽圆角/内边距由原型 10/3 收敛为 9/2（配合工具栏整体缩小）。
       style={{ background: PROTO_COLOR.track }}
     >
-      {items.map(({ key, label, Icon, iconSize = 15 }) => {
+      {items.map(({ key, label, Icon, iconSize = 13 }) => {
         const isActive = activeKey === key;
         return (
           <button
@@ -270,7 +272,7 @@ function Segmented<K extends string>({
             style={{
               padding: itemPadding,
               fontSize: itemFontSize,
-              gap: Icon ? 5 : undefined,
+              gap: Icon ? 4 : undefined,
               // 未激活：transparent，透出槽色 #e9ebef（原型 .seg button）
               // 激活：白底 + text-1 + font-weight 600 + 原型阴影
               // 阴影精确取原型值；Tailwind 的 shadow-sm 与之不同（更小的模糊与透明度）
@@ -416,58 +418,58 @@ export function HtmlPreview({
           背景取 --app-surface-alt（原型 .toolbar 的 --surface-2 层），与下方画布
           形成「面板 / 次级面板 / 画布」三级层次；此前与卡片同色，融为一体。 */}
       <div
-        // 对齐 v2 原型 .toolbar：height 58px + padding 0 18px + gap 12px。
-        // 高度固定后垂直居中由 items-center 承担，不再用 py 撑开（此前 8px 内边距
-        // 使整条偏矮、gap 8px 也偏紧，是观感与原型不符的原因之一）。
+        // v2 原型 .toolbar 为 height 58 / padding 0 18 / gap 12；但产物面板由
+        // 58% 收窄为 50% 后该尺寸在中等窗口下会挤不下（控件被裁/触发横向滚动）。
+        // 故整体等比缩小约 15%：height 50 / padding 0 12 / gap 8，各控件同比例收敛
+        //（见下方 itemPadding、胶囊内边距与按钮尺寸），保持原型观感与可点面积。
         className="border-line bg-raised flex flex-none items-center border-b [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         // 空间不足时横向滚动而非裁剪：原型用 overflow:hidden，窄屏会直接裁掉
         // 最右侧的缩放控件（功能性损失），故保留 auto 并隐藏滚动条。
         style={{
           overflowX: 'auto',
-          height: 58,
-          minHeight: 58,
-          paddingLeft: 18,
-          paddingRight: 18,
-          gap: 12,
+          height: 50,
+          minHeight: 50,
+          paddingLeft: 12,
+          paddingRight: 12,
+          gap: 8,
         }}
       >
-        {/* 视图组：padding 7px 18px / 字号 14（原型 .seg） */}
+        {/* 视图组：原型 7px 18px / 14 → 5px 13px / 13 */}
         <Segmented
           items={VIEWS}
           activeKey={view}
           onSelect={setView}
-          itemPadding="7px 18px"
-          itemFontSize={14}
+          itemPadding="5px 13px"
+          itemFontSize={13}
         />
-        {/* 分隔线：原型 .divider —— 1×26px，--border-strong #d6d8dd */}
+        {/* 分隔线：原型 .divider 1×26px → 1×20px（配合更矮的工具栏） */}
         <span
           aria-hidden
-          className="h-[26px] w-px flex-none"
+          className="h-[20px] w-px flex-none"
           style={{ background: PROTO_COLOR.borderStrong }}
         />
-        {/* 「设备」弱化 label：原型 .lbl —— 12px / --text-3 #9aa0ad */}
-        <span className="flex-none text-[12px]" style={{ color: PROTO_COLOR.text3 }}>
+        {/* 「设备」弱化 label：原型 .lbl 12px → 11px */}
+        <span className="flex-none text-[11px]" style={{ color: PROTO_COLOR.text3 }}>
           设备
         </span>
-        {/* 设备组：padding 7px 12px / 字号 13（原型 .device，因带图标而更紧凑） */}
+        {/* 设备组：原型 7px 12px / 13 / 图标 15·17 → 5px 9px / 12 / 图标 13·15 */}
         <Segmented
           items={deviceItems}
           activeKey={device}
           onSelect={selectDevice}
-          itemPadding="7px 12px"
-          itemFontSize={13}
+          itemPadding="5px 9px"
+          itemFontSize={12}
         />
-        {/* 「分辨率」胶囊：原型 .res —— 白底 + 1px --border + 9px 圆角 + 6/12px
-            内边距 + 13px 字号，内嵌「分辨率」次级文字 + 加粗的「1440 × 900」。 */}
+        {/* 「分辨率」胶囊：原型 padding 6/12、字号 13 → 4/9、字号 12 */}
         <div
           className="flex flex-none items-center whitespace-nowrap"
           style={{
             background: PROTO_COLOR.surface,
             border: `1px solid ${PROTO_COLOR.border}`,
-            padding: '6px 12px',
-            borderRadius: 9,
-            fontSize: 13,
-            gap: 6,
+            padding: '4px 9px',
+            borderRadius: 8,
+            fontSize: 12,
+            gap: 5,
           }}
         >
           <span style={{ color: PROTO_COLOR.text2 }}>分辨率</span>
@@ -477,15 +479,14 @@ export function HtmlPreview({
         </div>
         <span
           aria-hidden
-          className="h-[26px] w-px flex-none"
+          className="h-[20px] w-px flex-none"
           style={{ background: PROTO_COLOR.borderStrong }}
         />
-        {/* 「缩放」弱化 label：同「设备」—— 12px / --text-3 #9aa0ad */}
-        <span className="flex-none text-[12px]" style={{ color: PROTO_COLOR.text3 }}>
+        {/* 「缩放」弱化 label：同「设备」→ 11px */}
+        <span className="flex-none text-[11px]" style={{ color: PROTO_COLOR.text3 }}>
           缩放
         </span>
-        {/* 缩放胶囊：原型 .zoom —— 32×32 圆角按钮 + 52px 等宽百分比，
-            按钮 hover 时边框/文字变 accent，禁用态透明度降低。 */}
+        {/* 缩放胶囊：原型 .zoom 32×32 / 52px 百分比 / 图标 15 → 28×28 / 44px / 13 */}
         <div className="flex flex-none items-center" style={{ gap: 4 }}>
           <button
             type="button"
@@ -495,21 +496,21 @@ export function HtmlPreview({
             title="缩小"
             className="hover:border-accent hover:text-accent flex flex-none items-center justify-center disabled:opacity-40"
             style={{
-              width: 32,
-              height: 32,
+              width: 28,
+              height: 28,
               background: PROTO_COLOR.surface,
               border: `1px solid ${PROTO_COLOR.border}`,
-              borderRadius: 9,
-              fontSize: 17,
+              borderRadius: 8,
+              fontSize: 15,
               lineHeight: 1,
               color: PROTO_COLOR.text2,
             }}
           >
-            <Minus size={15} />
+            <Minus size={13} />
           </button>
           <span
             className="text-center font-semibold tabular-nums"
-            style={{ minWidth: 52, fontSize: 13, color: PROTO_COLOR.text1 }}
+            style={{ minWidth: 44, fontSize: 12, color: PROTO_COLOR.text1 }}
           >
             {zoomPct}%
           </span>
@@ -521,17 +522,17 @@ export function HtmlPreview({
             title="放大"
             className="hover:border-accent hover:text-accent flex flex-none items-center justify-center disabled:opacity-40"
             style={{
-              width: 32,
-              height: 32,
+              width: 28,
+              height: 28,
               background: PROTO_COLOR.surface,
               border: `1px solid ${PROTO_COLOR.border}`,
-              borderRadius: 9,
-              fontSize: 17,
+              borderRadius: 8,
+              fontSize: 15,
               lineHeight: 1,
               color: PROTO_COLOR.text2,
             }}
           >
-            <Plus size={15} />
+            <Plus size={13} />
           </button>
         </div>
         <div className="ml-auto flex flex-none items-center gap-1">

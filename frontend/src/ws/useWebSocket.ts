@@ -340,8 +340,10 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
           id: 'ws-reconnect',
           level: 'info',
           message: '连接中断，正在重新连接…',
+          detail: '正在尝试重连，请稍后',
           spinner: true,
           sticky: true,
+          closable: false,
         });
       } else if (nextStatus === 'ready') {
         if (wasReconnectingRef.current) {
@@ -352,7 +354,8 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
             level: 'success',
             message: '连接已恢复',
             duration: 3000,
-          });
+            closable: false,
+            });
         }
       } else if (nextStatus === 'failed') {
         // 重连耗尽：清掉进行中的重连 toast（后端错误码已由 error 帧单独提示）。

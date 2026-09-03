@@ -38,10 +38,12 @@ export interface ChatViewProps {
  *
  * 双形态（由 withIdentity 决定）：
  * - 该轮尚无任何智能体内容（正文/工具都还没出现，组头行也未插入消息流）时
- *   思考行充当「回复开始」标识 —— 显示头像 + 「设计智能体」 + 思考中；
- * - 智能体已开始回复（组头已入流）后，仅显示跳动点 + 思考中，不重复头像。
+ *   思考行充当「回复开始」标识 —— 首行头像 + 「设计智能体」，跳动点单独成行在其下；
+ * - 智能体已开始回复（组头已入流）后，仅显示跳动点，不重复头像。
+ *
+ * 提示形态不带文字，仅三个闪烁的跳动点。
  */
-function ThinkingRow({ text, withIdentity }: { text: string; withIdentity: boolean }) {
+function ThinkingRow({ withIdentity }: { withIdentity: boolean }) {
   if (!withIdentity) {
     return (
       <div role="status">
@@ -49,7 +51,6 @@ function ThinkingRow({ text, withIdentity }: { text: string; withIdentity: boole
           <span className="msg-thinking-dot" />
           <span className="msg-thinking-dot" />
           <span className="msg-thinking-dot" />
-          <span className="msg-thinking-text">{text}</span>
         </div>
       </div>
     );
@@ -57,19 +58,19 @@ function ThinkingRow({ text, withIdentity }: { text: string; withIdentity: boole
   const agentAvatar = getAgentByRoute(useLocation().pathname)?.avatar || undefined;
   return (
     <div role="status">
-      {/* 结构同消息组头（TurnHeaderRow）：头像 + 名字 + 下方思考指示，
-          flex 排列（头像不加 absolute 类，见 Avatar 组件注释） */}
-      <div className="msg-agent-row" style={{ minHeight: 38 }}>
+      {/* 两段式：首行同组头 TurnHeaderRow（头像 + 名字垂直居中并排）；
+          跳动点单独成行、位于头像/名字下方，与名字文本左对齐
+          （paddingLeft = 头像 32px + gap 6px）。头像不加 absolute 类。 */}
+      <div className="msg-agent-row" style={{ minHeight: 34, alignItems: 'center' }}>
         <Avatar variant="agent" src={agentAvatar} />
-        <div className="msg-agent-wrap">
-          <span className="msg-agent-name">设计智能体</span>
-          <div className="msg-thinking">
-            <span className="msg-thinking-dot" />
-            <span className="msg-thinking-dot" />
-            <span className="msg-thinking-dot" />
-            <span className="msg-thinking-text">{text}</span>
-          </div>
-        </div>
+        <span className="msg-agent-name" style={{ lineHeight: 1 }}>
+          设计智能体
+        </span>
+      </div>
+      <div className="msg-thinking" style={{ paddingLeft: 38, marginTop: 6 }}>
+        <span className="msg-thinking-dot" />
+        <span className="msg-thinking-dot" />
+        <span className="msg-thinking-dot" />
       </div>
     </div>
   );
@@ -169,10 +170,7 @@ export function ChatView({
                 }
               }
               return (
-                <ThinkingRow
-                  text={session.status === 'creating' ? '正在准备会话…' : '思考中…'}
-                  withIdentity={!hasContent}
-                />
+                <ThinkingRow withIdentity={!hasContent} />
               );
             })()
           }

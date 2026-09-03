@@ -13,8 +13,6 @@ import { createPortal } from 'react-dom';
 
 /** 浮层与触发按钮的间距（px）。 */
 const GAP = 8;
-/** 浮层最小宽度（px）。 */
-const MIN_WIDTH = 200;
 
 export interface SelectPopupProps {
   /** 是否展开。 */
@@ -66,7 +64,7 @@ export function SelectPopup({ open, ariaLabel, anchorRef, children }: SelectPopu
         left: pos.left,
         // 顶边锚到按钮 top - GAP；整体上移自身高度，使底边停在按钮上方 GAP 处
         top: pos.top,
-        minWidth: MIN_WIDTH,
+        // 宽度交给 .select-popup 的 max-content（内容自适应），不再内联限宽
         transform: 'translateY(-100%)',
       }}
     >

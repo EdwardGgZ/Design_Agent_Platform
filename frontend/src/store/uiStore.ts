@@ -30,6 +30,8 @@ export interface ToastInput {
   duration?: number;
   /** 是否显示加载指示（如重连中）。 */
   spinner?: boolean;
+  /** 是否显示右上角关闭按钮（sticky 且需手动关闭时保留；默认 true）。 */
+  closable?: boolean;
   /** 稳定 id：相同 id 的新 toast 会原地替换而非堆叠（重连 toast 复用同一 id）。 */
   id?: string;
 }
@@ -40,6 +42,7 @@ export interface Toast extends Required<Pick<ToastInput, 'level' | 'message'>> {
   sticky: boolean;
   duration: number;
   spinner: boolean;
+  closable: boolean;
 }
 
 interface UiState {
@@ -127,6 +130,7 @@ export const useUiStore = create<UiState>((set, get) => ({
       sticky: input.sticky ?? false,
       duration: input.duration ?? 4000,
       spinner: input.spinner ?? false,
+      closable: input.closable ?? true,
     };
     set((s) => {
       const idx = s.toasts.findIndex((t) => t.id === id);

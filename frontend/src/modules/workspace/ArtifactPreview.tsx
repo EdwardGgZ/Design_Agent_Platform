@@ -2,7 +2,7 @@
 // 默认收起（宽 0）、展开至 50%（min 360px），新产物轮到达由上层 ModuleWorkspacePage
 // 自动展开；一个会话多轮产物时，轮次选择在标题栏以 TurnSelect 下拉呈现。
 
-import { artifactStreamUrl, downloadArtifact, saveArtifact } from '../../api/sessions';
+import { artifactStreamUrl, downloadArtifact, saveArtifact, unsaveArtifact } from '../../api/sessions';
 import { extractErrorDetail } from '../../api/client';
 import { useEffect, useRef, useState } from 'react';
 import { HtmlPreview } from '../../components/Artifact/HtmlPreview';
@@ -360,14 +360,22 @@ export function ArtifactPreview({
   // 收藏态派生自会话 store 的 savedTurns（数据源为后端轮次 saved_at）：
   // 历史回显/重开/切轮次都正确点亮，不在本地缓存一份（曾导致重开丢失收藏态）。
   const saved = activeTurn !== null && savedTurns.includes(activeTurn);
-  // 收藏当前轮产物（幂等；后端有每用户收藏上限，409 时提示先清理）
+  // 收藏/取消收藏切换：已收藏（saved=true）→ 调 unsaveArtifact 取消；
+  // 未收藏 → saveArtifact 收藏（后端有每用户收藏上限，409 时提示先清理）。
+  // 与个人空间 SavedTab 的取消收藏共用同一 API，状态经 onSaveStateChange
+  // 同步回会话 store（savedTurns），按钮点亮/熄灭即时反馈。
   const handleSave = async () => {
     if (sid === null || activeTurn === null) return;
     try {
-      await saveArtifact(sid, activeTurn);
-      onSaveStateChange(activeTurn, true);
+      if (saved) {
+        await unsaveArtifact(sid, activeTurn);
+        onSaveStateChange(activeTurn, false);
+      } else {
+        await saveArtifact(sid, activeTurn);
+        onSaveStateChange(activeTurn, true);
+      }
     } catch (err) {
-      window.alert((await extractErrorDetail(err)) || '收藏失败');
+      window.alert((await extractErrorDetail(err)) || (saved ? '取消收藏失败' : '收藏失败'));
     }
   };
 

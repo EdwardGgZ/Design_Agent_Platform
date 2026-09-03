@@ -338,20 +338,26 @@ body { font-family: var(--font-stack); background: var(--bg-page); color: var(--
 /* Portal 浮层：样式与 .model-dropdown 完全一致，但为独立类 ——
    浮层通过 createPortal 渲染到 body，不再处于 .select-trigger 子树内，
    「.select-trigger .model-dropdown」后代选择器无法命中。定位（position/
-   left/top/transform）由组件内联提供，此处只声明视觉。 */
+   left/top/transform）由组件内联提供，此处只声明视觉。
+   宽度自适应：width:max-content 使浮层收缩到最长选项的宽度（此前 min-width
+   200px 令所有下拉等宽偏宽），由 max-width 防止超长选项撑出视口。 */
 .select-popup {
   background: var(--bg-module);
   border: 1px solid var(--border-light);
   border-radius: 12px;
   box-shadow: var(--shadow-elevated);
   padding: 6px;
-  min-width: 200px;
+  width: max-content;
+  min-width: 120px;
+  max-width: min(320px, calc(100vw - 32px));
   z-index: var(--z-dropdown);
 }
 .model-option {
   padding: 7px 10px;
   font-size: 13px;
   line-height: var(--leading-tight);
+  /* 选项单行展示：max-content 容器下若换行会把宽度撑到最大行，视觉不佳 */
+  white-space: nowrap;
   color: var(--text-secondary);
   cursor: pointer;
   border-radius: 8px;
@@ -493,11 +499,14 @@ body { font-family: var(--font-stack); background: var(--bg-page); color: var(--
   width: 50%;
   min-width: 360px;
 }
-/* html 产物（原型页面设计）：网页按 1440 基准等比缩小到面板宽度，面板过窄会把
-   缩放比压得过低；单独加宽以抬升缩放比、放大预览卡片（视频/图片域不受影响）。 */
+/* html 产物（原型页面设计）：原为 58% 加宽，但右栏 58% → 对话区仅剩 42%，
+   视觉上分割线明显偏左。现与主规则对齐为各 50%，分割线居中（左右等宽）。
+   代价：网页按 1440 基准等比缩放时面板略窄、缩放比稍低；若日后需要重新
+   加宽预览，在此单独调整 width 即可（对话区会自动取剩余比例）。
+   wide 类本身保留，供按能力域区分时使用。 */
 .panel-preview.expanded.wide {
-  width: 58%;
-  min-width: 480px;
+  width: 50%;
+  min-width: 360px;
 }
 .preview-header {
   padding: 12px 16px;
@@ -973,7 +982,9 @@ body { font-family: var(--font-stack); background: var(--bg-page); color: var(--
 /* ========== 响应式 ========== */
 @media (max-width: 1100px) {
   .panel-preview.expanded { width: 40%; min-width: 280px; }
-  .panel-preview.expanded.wide { width: 48%; min-width: 400px; }
+  /* 窄屏沿用「对话优先」的 40%；wide 与主规则同值，避免 html 域比其它域
+     额外偏宽（宽屏段同理，见上方 .panel-preview.expanded.wide 注释）。 */
+  .panel-preview.expanded.wide { width: 40%; min-width: 280px; }
   .page-detail.drawio-layout .panel-preview { min-width: 280px; }
   .drawio-preview-header { padding: 10px 12px; }
   .video-preview-header { padding: 10px 12px; }
