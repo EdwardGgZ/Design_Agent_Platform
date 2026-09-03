@@ -250,14 +250,14 @@ curl -s -H "X-User-Login-Name: <login>" \
 - `days` 默认 7、上限 1000（超过按 1000 处理，不报错）；`daily` 恰好含 n 天，无数据的日期各项为 0。
 - **实时聚合，无快照表**：每次请求直接从 `module_access_daily` / `module_access_user_mark` / `conversations` / `conversation_turns` 聚合 —— **没有刷新端点、没有定时任务**，数据永远与原始表一致（新增数据无需任何操作即刻可见）。
 - **查询量与天数无关**：窗口内一次性取数（访问 / 会话 / 轮次各 1 条查询）后在应用侧按「日期 × 模块」分桶，而非一天一天查。访问侧按 `day` 主键范围扫描，代价与点击次数无关。
-- 归日时区固定 `Asia/Shanghai`；窗口边界与时间戳折算都在 **Python 侧**完成，不使用数据库特有日期函数（保证 PostgreSQL 与测试用 SQLite 行为一致）。
+- 归日时区固定 `Asia/Shanghai`；窗口边界与时间戳折算都在 **Python 侧**完成，不使用数据库特有日期函数（生产与单测均为 PostgreSQL，语义一致）。
 - 按日统计依赖两个时间范围索引 `conversations(created_at)`、`conversation_turns(started_at)`，由后端启动时的**显式幂等 DDL** 创建 —— `create_all` 不会给已存在的表补索引，必须显式创建。
 - ⚠️ **两个用户指标的可加性不同**：`active_user_count`（活跃量）**可加**，区间为逐日之和（人次口径）；`actual_user_count`（实际量）**不可加**，区间在整个窗口内跨天去重（同一用户 3 天都实际使用 → 每天各 1，区间仍为 1）。
 - ⚠️ **按日 `turn_count` 与累计口径算法不同**：按日数的是 `conversation_turns` 行数（按 `started_at` 归日），而 `/v1/stats/overview` 的累计口径是 `SUM(conversations.turn_count)`；二者可能因中断 / 崩溃轮次存在偏差，上线后需对账。
 
 ## 测试
 
-- **后端**：`cd backend && pytest`（pytest-asyncio 配置见 `pyproject.toml`；离线单测依赖 `aiosqlite` / `fakeredis` 等 dev 依赖；分模块统计用例见 `backend/tests/test_module_stats.py`）。
+- **后端**：`cd backend && pytest`（pytest-asyncio 配置见 `pyproject.toml`；单测连真实 PostgreSQL，自动建独立测试库 `dap_test`；分模块统计用例见 `backend/tests/test_module_stats.py`）。
 - **前端**：`cd frontend && npm run lint`（eslint `--max-warnings 0`）；`npm run build`（`tsc -b && vite build`，产物在 `dist/`）。
 
 ## 说明

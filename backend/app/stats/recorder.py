@@ -3,15 +3,15 @@
 与读取侧（``app/stats/aggregator.py``）分离：本模块只负责把一次"进入模块"
 折算成对两张表的原子累加，**不写入每次点击的原始记录**。
 
-设计要点（取代原 ``module_access_log``，后者一行一次点击、无上界增长）：
+设计要点：
 
 - ``module_access_daily``：一天一模块一行（约 1.1k 行/年），``access_count``
   是次数累计器，``active_user_count`` 是当日去重后的活跃用户数；
 - ``module_access_user_mark``：一行一个用户（上界 = 用户数 × 模块数，恒定
   不增长）。``last_counted_day`` 用于判定"今天是否已计入"，实现**每天每人
   只去重一次** —— 不需要保存历史每一天的活跃明细；
-- 归日固定 Asia/Shanghai 且在 Python 侧完成，不使用数据库日期函数，
-  保证 PostgreSQL 与测试用 SQLite 行为一致；
+- 归日固定 Asia/Shanghai 且在 Python 侧完成，不使用数据库日期函数
+  （生产与单测均为 PostgreSQL，时区语义一致）；
 - 写入全部是单行原子语句（条件 UPDATE / ON CONFLICT DO NOTHING），
   **无读-改-写**，并发下不会漏计也不会重复计数。
 """
@@ -22,23 +22,10 @@ from datetime import date
 
 from sqlalchemy import update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import ModuleAccessDaily, ModuleAccessUserMark
+from app.db.models import ModuleAccessDaily, ModuleAccessUserMark
 from app.stats.aggregator import today_in_tz
-
-
-def _dialect_insert(db: AsyncSession, model: type):
-    """返回当前方言下支持 ``on_conflict_*`` 的 insert 构造。
-
-    PostgreSQL 与 SQLite 各自的 insert 构造都实现了 ``on_conflict_do_nothing``，
-    但不共用基类，需按方言挑选（项目无 Alembic，生产 PG / 测试 SQLite）。
-    """
-
-    if db.get_bind().dialect.name == "postgresql":
-        return pg_insert(model)
-    return sqlite_insert(model)
 
 
 async def record_access(
@@ -75,7 +62,7 @@ async def record_access(
         new_today = res.rowcount == 1
         if not new_today:
             res = await db.execute(
-                _dialect_insert(db, ModuleAccessUserMark)
+                pg_insert(ModuleAccessUserMark)
                 .values(
                     session_type=session_type,
                     login_name=login_name,
@@ -87,7 +74,7 @@ async def record_access(
 
     # 2) 按日计数：先幂等补行，再原子 +1（拆成两步以避免 INSERT/UPDATE 竞态）。
     await db.execute(
-        _dialect_insert(db, ModuleAccessDaily)
+        pg_insert(ModuleAccessDaily)
         .values(day=day, session_type=session_type, access_count=0, active_user_count=0)
         .on_conflict_do_nothing()
     )

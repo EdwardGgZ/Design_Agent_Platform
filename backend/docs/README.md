@@ -63,10 +63,13 @@ client ──WS──▶ gateway ──(WarmPoolBackend)──▶ pool_agent (�
 backend/
 ├── app/
 │   ├── config.py            # pydantic-settings 配置（无前缀，环境变量名 = 字段名大写）
-│   ├── db.py                # 异步 engine + SessionLocal 工厂
-│   ├── models.py            # ORM：conversations / conversation_turns / turn_artifacts / saved_artifacts
+│   ├── db/                  # 数据库层统一包（SQL：引擎 / 模型 / 初始化 / 会话依赖）
+│   │   ├── engine.py        # 异步 engine + SessionLocal 工厂
+│   │   ├── models.py        # ORM：conversations / conversation_turns / module_access_*
+│   │   ├── init.py          # 启动期幂等建表 + 补时间范围索引（无 Alembic，init_db）
+│   │   └── __init__.py      # 统一出口：engine / SessionLocal / get_db / init_db
 │   ├── schemas.py           # Pydantic 请求/响应 Schema
-│   ├── deps.py              # 依赖注入（X-User-Login-Name 身份提取 + DB 会话）
+│   ├── deps.py              # 依赖注入（X-User-Login-Name 身份提取；DB 会话在 app/db）
 │   ├── security.py          # extra_oh_args 白名单 + 取值校验
 │   ├── main.py              # FastAPI 应用 + 身份中间件 + 启动/关闭收敛
 │   ├── core/                # 协议层
@@ -175,7 +178,7 @@ uvicorn app.main:app --host 0.0.0.0 --port 8001 --workers 1
 
 ```bash
 cd backend
-pytest -v        # 需要 dev 依赖（pytest-asyncio / aiosqlite / fakeredis）
+pytest -v        # 需要 dev 依赖与可达的 PostgreSQL（自动建独立测试库 dap_test，见 tests/conftest.py）
 ```
 
 ## 关键配置（环境变量）

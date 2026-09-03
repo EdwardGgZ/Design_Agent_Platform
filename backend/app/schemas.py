@@ -8,7 +8,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field, field_validator
 
-from app.models import SessionStatus, SessionType, TurnStatus
+from app.db.models import SessionStatus, SessionType, TurnStatus
 from app.security import vet_extra_args, InvalidArgError
 
 

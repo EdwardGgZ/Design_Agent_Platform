@@ -14,8 +14,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app import db
-from app.deps import get_db
+from app.db import engine as db_engine, get_db
 from app.schemas import HealthResponse, ReadyResponse
 from app.session.supervisor import get_supervisor
 
@@ -61,7 +60,7 @@ async def _cached_probe(name: str, probe) -> bool:
 async def _db_ok() -> bool:
     async def _probe() -> bool:
         try:
-            async with db.engine.connect() as conn:
+            async with db_engine.connect() as conn:
                 await conn.execute(text("SELECT 1"))
             return True
         except Exception:

@@ -18,7 +18,7 @@
 - 活跃量**可加**（区间为逐日之和，人天口径）；
 - **同一用户多天实际使用时区间 actual_user_count 为 1（不可加）**；
 - 数据实时可见（新增数据后无需任何刷新即反映）；
-- 身份头缺失 401；刷新端点已随快照表一并移除（404）。
+- 身份头缺失 401；刷新端点不属于本接口面（404）。
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ from datetime import date, datetime, time, timedelta, timezone
 
 from sqlalchemy import select
 
-from app.models import (
+from app.db.models import (
     Conversation,
     ConversationTurn,
     ModuleAccessDaily,
@@ -283,8 +283,8 @@ async def test_empty_login_name_not_counted_as_user(client, db_session):
 def _at(day: date, hour: int = 10) -> datetime:
     """构造 Asia/Shanghai 某天某时对应的 **UTC 带时区** datetime。
 
-    与 ``aggregator.day_bounds`` 同一基准：PostgreSQL 按绝对时刻比较，
-    SQLite 按格式化后的 UTC 挂钟比较，两端行为一致。
+    与 ``aggregator.day_bounds`` 同一基准：TIMESTAMPTZ 按绝对时刻比较，
+    生产与单测语义一致。
     """
     return datetime.combine(day, time(hour=hour), tzinfo=_TZ).astimezone(timezone.utc)
 
@@ -439,6 +439,6 @@ async def test_daily_requires_identity_401(client, db_session):
 
 
 async def test_refresh_endpoint_removed(client):
-    """快照表与刷新端点已随方案 B 一并移除（breaking change，记录在案）。"""
+    """刷新端点不属于当前接口面：POST 恒返回 404（守护接口面不回归）。"""
     resp = await client.post("/v1/stats/daily/refresh", headers=HEADERS)
     assert resp.status_code == 404

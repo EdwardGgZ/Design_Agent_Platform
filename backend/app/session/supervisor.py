@@ -31,7 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
 from app.config import settings
-from app.models import (
+from app.db.models import (
     Conversation,
     ConversationTurn,
     SessionStatus,

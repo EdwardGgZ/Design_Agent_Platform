@@ -8,9 +8,8 @@
   再在 Python 侧按 ``(日期 × 模块)`` 分桶。代价是查询成本正比于**窗口内数据量**
   而非天数（小窗口极快，超大窗口需另做优化）。
 - 归日时区固定 ``Asia/Shanghai``，且在 **Python 侧**算 ``[start, end)`` 半开区间、
-  并在 Python 侧把时间戳折算成日期，**不使用数据库特有的日期函数** ——
-  生产是 PostgreSQL（TIMESTAMPTZ），测试是 SQLite（无 ``AT TIME ZONE``），
-  这样两端行为一致且可单测。
+  并在 Python 侧把时间戳折算成日期，**不使用数据库特有的日期函数**
+  （生产与单测均为 PostgreSQL TIMESTAMPTZ，语义一致、可单测）。
 - ``session_count`` / ``turn_count`` **不过滤软删除**（沿用累计口径）。
 - 按日 ``turn_count`` 数 ``conversation_turns`` 行数（按 ``started_at`` 归日），
   **不是** ``SUM(conversations.turn_count)`` —— 后者是每会话累计值，无法归日。
@@ -28,7 +27,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import (
+from app.db.models import (
     Conversation,
     ConversationTurn,
     ModuleAccessDaily,
@@ -60,11 +59,8 @@ def _st(value: object) -> str:
 def day_bounds(day: date) -> tuple[datetime, datetime]:
     """返回某日（Asia/Shanghai）对应的 ``[start, end)`` 半开区间。
 
-    两个返回值均为**带时区的 UTC** datetime：
-
-    - PostgreSQL 侧列是 TIMESTAMPTZ，与带时区值按绝对时刻精确比较；
-    - SQLite 侧 DATETIME 的 bind processor 忽略 tzinfo 并按挂钟时间格式化，
-      与 ``CURRENT_TIMESTAMP`` 写入的 UTC 挂钟值同基准，行为一致。
+    返回值为**带时区的 UTC** datetime —— 列类型是 TIMESTAMPTZ，
+    SQLAlchemy / 驱动按绝对时刻与数据库比较，时区语义由 Python 侧统一折算。
     """
     start_local = datetime.combine(day, time.min, tzinfo=_TZ)
     end_local = start_local + timedelta(days=1)
@@ -79,12 +75,9 @@ def today_in_tz() -> date:
 def _to_local_date(ts: datetime) -> date:
     """把数据库返回的时间戳折算成 Asia/Shanghai 日期（归日基准）。
 
-    PostgreSQL（TIMESTAMPTZ）返回**带时区**值；SQLite 返回**朴素**值，
-    其存储的是 UTC 挂钟（由 ``CURRENT_TIMESTAMP`` 写入），故按 UTC 解释。
-    与 ``day_bounds`` 的 UTC 边界同一基准。
+    TIMESTAMPTZ 返回带时区值，直接按绝对时刻折算；与 ``day_bounds``
+    的 UTC 边界同一基准。
     """
-    if ts.tzinfo is None:
-        ts = ts.replace(tzinfo=timezone.utc)
     return ts.astimezone(_TZ).date()
 
 

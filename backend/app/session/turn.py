@@ -25,7 +25,7 @@ from sqlalchemy import update
 from app.config import settings
 from app.core.adapter import ProtocolAdapter
 from app.core.protocol import BackendEvent
-from app.models import (
+from app.db.models import (
     Conversation,
     ConversationTurn,
     SessionStatus,

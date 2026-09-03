@@ -40,10 +40,10 @@ from app.core.document_parser import (
     is_supported,
     requirement_dir,
 )
-from app.deps import get_db, get_guip_user_info
+from app.db import get_db
 from app.pool.requirement_docs import reconcile_requirement_docs
-from app.deps import GuipUserInfo
-from app.models import (
+from app.deps import GuipUserInfo, get_guip_user_info
+from app.db.models import (
     Conversation,
     ConversationTurn,
     SessionStatus,

@@ -1,32 +1,75 @@
-"""共享 fixtures：内存 SQLite + 覆盖 get_db 的 ASGI 客户端。
+"""共享 fixtures：真实 PostgreSQL 测试库（默认 ``dap_test``）+ 覆盖 get_db 的 ASGI 客户端。
 
-stats 路由测试不触碰真实 PostgreSQL / MinIO / warm pool：
-- 用 aiosqlite 内存库（StaticPool）承载 module_access_daily / module_access_user_mark
-  / conversations 表；
-- 通过 ``app.dependency_overrides`` 覆盖 ``app.deps.get_db``；
-- 用 ``httpx.ASGITransport`` 直接调用 ASGI 应用（不触发 lifespan，避免连真实 DB）。
+stats 路由测试不触碰真实 ``dap`` 库 / MinIO / warm pool：
+- 测试库名默认把连接 URL 的数据库名替换为 ``dap_test``（可用
+  ``TEST_DATABASE_NAME`` / ``TEST_DATABASE_URL`` 覆盖）；库不存在时自动创建；
+- 每个用例 ``drop_all`` + ``create_all`` 重置表，用例间完全隔离 ——
+  每个用例都从全新空表开始（生产与单测同方言 PostgreSQL）；
+- 通过 ``app.dependency_overrides`` 覆盖 ``app.db.get_db``；
+- 用 ``httpx.ASGITransport`` 直接调用 ASGI 应用（不触发 lifespan，避免连真实依赖）。
 """
 
 from __future__ import annotations
 
+import os
+
+import asyncpg
 import httpx
 import pytest_asyncio
+from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from sqlalchemy.pool import StaticPool
 
-from app.deps import get_db
+from app.config import settings
+from app.db import get_db
+from app.db.models import Base
 from app.main import app
-from app.models import Base
+
+
+def _base_url() -> str:
+    """单测数据库连接 URL：显式 TEST_DATABASE_URL 优先，否则沿用 DB_URL 配置。"""
+    return os.getenv("TEST_DATABASE_URL") or settings.db_url
+
+
+def _test_url() -> str:
+    """指向测试库的连接（库名可经 TEST_DATABASE_NAME 覆盖）。"""
+    name = os.getenv("TEST_DATABASE_NAME", "dap_test")
+    return str(make_url(_base_url()).set(database=name))
+
+
+def _test_db_name() -> str:
+    return os.getenv("TEST_DATABASE_NAME", "dap_test")
+
+
+@pytest_asyncio.fixture(scope="session", autouse=True)
+async def _ensure_test_db():
+    """确保测试库存在（幂等：连 postgres 维护库，不存在才 CREATE DATABASE）。
+
+    直接用 asyncpg 连接：其连接在未显式开启事务时逐语句自动提交，
+    ``CREATE DATABASE`` 无需也不能包在显式事务内。
+    """
+    url = make_url(_base_url())
+    conn = await asyncpg.connect(
+        host=url.host,
+        port=url.port or 5432,
+        user=url.username,
+        password=url.password,
+        database="postgres",
+    )
+    try:
+        exists = await conn.fetchval(
+            "SELECT 1 FROM pg_database WHERE datname = $1", _test_db_name()
+        )
+        if not exists:
+            await conn.execute(f'CREATE DATABASE "{_test_db_name()}"')
+    finally:
+        await conn.close()
 
 
 @pytest_asyncio.fixture
-async def db_session():
-    engine = create_async_engine(
-        "sqlite+aiosqlite://",
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
+async def db_session(_ensure_test_db):
+    engine = create_async_engine(_test_url())
     async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.drop_all)
         await conn.run_sync(Base.metadata.create_all)
     Session = async_sessionmaker(engine, expire_on_commit=False)
     async with Session() as session:

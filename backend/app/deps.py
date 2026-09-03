@@ -1,4 +1,4 @@
-"""FastAPI 依赖注入与异常。
+"""FastAPI 依赖注入。
 
 用户身份（参考 ppt_agent）：
 - 中间件提取 X-User-Login-Name / X-User-Name 头，存入 ``request.state``，
@@ -7,17 +7,16 @@
   后端不做任何 body 兜底；身份缺失（空 login_name）直接拒绝（401）。
 - WebSocket 握手无法携带自定义头部，因此 user_login 走
   query param（前端 protocol.ts buildWsUrl 负责拼接）。
+
+数据库会话依赖 ``get_db`` 已随数据库层收敛到 ``app.db``（见 ``app/db/`` 包），
+本文件仅保留身份相关依赖。
 """
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator
 from dataclasses import dataclass
 
-from fastapi import Depends, HTTPException, Request
-from sqlalchemy.ext.asyncio import AsyncSession
-
-from app.db import SessionLocal
+from fastapi import HTTPException, Request
 
 
 @dataclass(slots=True)
@@ -50,9 +49,3 @@ async def get_guip_user_info(request: Request) -> GuipUserInfo:
         login_name=login_name,
         user_name=getattr(request.state, "user_name", ""),
     )
-
-
-async def get_db() -> AsyncGenerator[AsyncSession, None]:
-    """FastAPI 依赖注入：提供数据库会话，请求结束后自动关闭。"""
-    async with SessionLocal() as session:
-        yield session

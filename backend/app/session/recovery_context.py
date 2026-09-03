@@ -21,7 +21,7 @@ from typing import Any
 
 from sqlalchemy import or_, select
 
-from app.models import ConversationTurn, TurnStatus
+from app.db.models import ConversationTurn, TurnStatus
 
 log = logging.getLogger(__name__)
 

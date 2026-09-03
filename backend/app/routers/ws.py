@@ -27,8 +27,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.core.document_parser import build_requirement_context
-from app.deps import get_db
-from app.models import Conversation, SessionStatus
+from app.db import get_db
+from app.db.models import Conversation, SessionStatus
 from app.observability import metrics as obs_metrics
 from app.observability.metrics import (
     POOL_BACKENDS_LIVE,

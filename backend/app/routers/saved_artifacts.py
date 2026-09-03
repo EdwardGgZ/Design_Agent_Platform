@@ -21,9 +21,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.core.artifacts import saved_copy_key
-from app.deps import get_db, get_guip_user_info
-from app.deps import GuipUserInfo
-from app.models import (
+from app.db import get_db
+from app.deps import GuipUserInfo, get_guip_user_info
+from app.db.models import (
     artifact_kind_from_session_type,
     Conversation,
     ConversationTurn,

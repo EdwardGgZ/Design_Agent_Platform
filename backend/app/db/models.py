@@ -1,8 +1,10 @@
 """会话服务（spec D5）的 SQLAlchemy ORM 模型。
 
 四张表 —— ``conversations``、``conversation_turns``、``module_access_daily``、
-``module_access_user_daily`` —— 部署于共享 Postgres 实例。轮次的产物与收藏
+``module_access_user_mark`` —— 部署于共享 Postgres 实例。轮次的产物与收藏
 状态（``artifacts`` / ``saved_at`` 列）内嵌于轮次行，不再设独立表。
+
+模型统一收敛于数据库层包 ``app/db/``（原 ``app/models.py``，见包文档）。
 
 会话没有 ``lease_token`` —— 那是 ``service/`` 特有的无状态回放机制；
 有状态会话不可重放（spec 非目标）。
@@ -218,17 +220,18 @@ def artifact_kind_from_session_type(session_type: "SessionType | str") -> str:
 class ModuleAccessDaily(Base):
     """模块访问的按日聚合（``access_count`` / ``active_user_count`` 的数据源）。
 
-    一行 = (Asia/Shanghai 某日 × 某模块) 的进入次数，写入时原子累加，
-    **不再保存每次点击的原始记录** —— 行数只随天数增长（一天最多 3 行，
-    约 1.1k 行/年），取代原先无上界膨胀的 ``module_access_log``。
+    一行 = (Asia/Shanghai 某日 × 某模块) 的进入次数，写入时原子累加。
+    行数只随天数增长（一天最多 3 行，约 1.1k 行/年）—— 只存聚合计数，
+    不落每次点击的原始明细。
 
     ``day`` 由 Python 侧按 Asia/Shanghai 归日（口径见 ``app/stats/aggregator``
-    的时区约定），不使用数据库日期函数，保证 PostgreSQL 与测试用 SQLite
-    行为一致。``session_type`` 取值由 ``routers/stats.py`` 的 Pydantic
+    的时区约定），不使用数据库日期函数 —— 生产与单测均为 PostgreSQL，
+    时区语义一致。``session_type`` 取值由 ``routers/stats.py`` 的 Pydantic
     白名单校验保证合法。
 
-    建表与索引不依赖 ``Base.metadata.create_all``：由 ``main.py`` 启动路径
-    的显式幂等 DDL 迁移负责（项目无 Alembic，见设计决策）。
+    建表由 ``app/db/init.py`` 的 ``init_db()`` 启动时以 ``create_all`` 幂等
+    完成 —— 本表与全部模型同注册于 ``Base.metadata``，无独立手工建表 DDL
+    （项目无 Alembic，见设计决策）。
     """
 
     __tablename__ = "module_access_daily"

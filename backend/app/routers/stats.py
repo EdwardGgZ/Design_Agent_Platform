@@ -28,8 +28,9 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.deps import GuipUserInfo, get_db, get_guip_user_info
-from app.models import Conversation, ModuleAccessDaily
+from app.db import get_db
+from app.db.models import Conversation, ModuleAccessDaily
+from app.deps import GuipUserInfo, get_guip_user_info
 from app.schemas import (
     DailyStatsItem,
     ModuleAccessRequest,
