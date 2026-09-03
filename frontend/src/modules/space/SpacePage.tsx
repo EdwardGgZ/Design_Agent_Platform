@@ -17,12 +17,25 @@ import { moduleIconFor } from '../../shared/moduleIcon';
 import { formatSessionTime } from '../../utils/format';
 import { MediaPlayer } from '../workspace/MediaPlayer';
 import { SavedTab } from './SavedTab';
+import './spacePage.css';
 import { pageCount, pageSlice } from './paging';
 import { thumbTypeLabel } from './spaceLabels';
 import { useAgentAssets } from './useVideoAssets';
 
 /** 收藏分区 tab id（不属于任何能力域 agent）。 */
 const SAVED_TAB_ID = 'saved';
+const SAVED_LIMIT = 50;
+
+/**
+ * tab 栏悬浮时滚轮横向滚动：浏览器滚轮默认只作用于纵向，
+ * 这里把纵向滚轮增量映射为 scrollLeft，tab 超宽时无需按住 Shift。
+ * 仅在容器确有横向溢出时拦截默认行为，未溢出时放行（不阻断页面纵向滚动）。
+ * 注意：React 的 onWheel 是 passive 监听，preventDefault 会失效，故用原生监听。
+ * 实现走 useRef + useEffect（卸载时解绑）：callback ref 返回清理函数是
+ * React 19 专属语法，React 18 会触发「Unexpected return value from a
+ * callback ref」告警且不执行清理。
+ */
+const TAB_WHEEL_OPTIONS = { passive: false } as const;
 
 /** agent.id → 缩略图渐变类（thumb-ui/thumb-drawio/thumb-video）。 */
 const THUMB_CLASS: Record<string, string> = {
@@ -40,7 +53,11 @@ const SPACE_TAB_KEY = 'design-agent.space.active-tab';
  * 相比 useLayoutEffect + 固定 ref：网格元素晚于 effect 挂载时（loading 先行），
  * 后者会因 deps 不变而永不重跑、列数永远停在初始 1，导致全部单列。
  */
-function useGridColumns<T extends HTMLElement>(minCardWidth: number, gap: number) {
+function useGridColumns<T extends HTMLElement>(
+  minCardWidth: number,
+  gap: number,
+  maxColumns = Infinity,
+) {
   const [cols, setCols] = useState(1);
   const roRef = useRef<ResizeObserver | null>(null);
 
@@ -52,7 +69,10 @@ function useGridColumns<T extends HTMLElement>(minCardWidth: number, gap: number
       if (!el) return;
       const update = () => {
         const width = el.clientWidth;
-        const n = Math.max(1, Math.floor((width + gap) / (minCardWidth + gap)));
+        const n = Math.min(
+          maxColumns,
+          Math.max(1, Math.floor((width + gap) / (minCardWidth + gap))),
+        );
         setCols((prev) => (prev === n ? prev : n));
       };
       update();
@@ -60,7 +80,7 @@ function useGridColumns<T extends HTMLElement>(minCardWidth: number, gap: number
       ro.observe(el);
       roRef.current = ro;
     },
-    [minCardWidth, gap],
+    [minCardWidth, gap, maxColumns],
   );
 
   // 组件卸载时断开观察，避免泄漏
@@ -168,19 +188,20 @@ function AssetPreviewBody({
   onDownload: () => void;
 }) {
   if (mediaType.startsWith('video/')) {
-    return <MediaPlayer src={src} onDownload={onDownload} />;
-  }
-  if (mediaType.startsWith('image/')) {
+    // 16:9 容器：MediaPlayer 内部铺满，stage 负责整体居中
     return (
-      <div className="flex h-full w-full items-center justify-center overflow-auto bg-black/10 p-4">
-        <img src={src} alt="产物预览" className="max-h-full max-w-full object-contain" />
+      <div className="space-preview-video">
+        <MediaPlayer src={src} onDownload={onDownload} />
       </div>
     );
   }
+  if (mediaType.startsWith('image/')) {
+    return <img src={src} alt="产物预览" className="space-preview-image" />;
+  }
   if (mediaType.startsWith('text/html')) {
-    // 网页预览按内容等比伸缩，弹窗内需限高并允许滚动
+    // 网页预览自带工具栏 / 三端缩放与内部滚动，交给外层 stage 居中即可
     return (
-      <div className="max-h-[70vh] w-full overflow-auto">
+      <div className="space-preview-html">
         <HtmlPreview key={turnIndex} sid={sid} turnIndex={turnIndex} compact />
       </div>
     );
@@ -203,7 +224,9 @@ function AgentAssetsTab({
   const { refs, loading, error } = useAgentAssets(agent);
   const [page, setPage] = useState(1);
   const [previewRef, setPreviewRef] = useState<ArtifactRef | null>(null);
-  const { ref: gridRef, gridStyle } = useGridColumns<HTMLDivElement>(160, 12);
+  // 目标每行 3 列：min 310 保证 ~1080px 视口也能放下 3 列，max 3 钳制宽屏不再增列，
+  // 卡片宽（≥320px）大于高（缩略图 170px + 信息区），整体饱满。
+  const { ref: gridRef, gridStyle } = useGridColumns<HTMLDivElement>(310, 24, 3);
 
   // 聚合完成后回填 tab 计数徽章
   useEffect(() => {
@@ -312,21 +335,32 @@ function AgentAssetsTab({
           ariaLabel={`${thumbTypeLabel(previewRef.mediaType)} 预览`}
           overlayDimClass="bg-black/60"
           overlayPaddingClass="p-8"
-          containerClassName=""
-          containerStyle={{ width: 'min(960px, 100%)' }}
+          // 白底专属容器类（样式见 spacePage.css），不触碰 ModalShell 默认外观，
+          // ConfirmDialog 等其他接入点不受影响
+          containerClassName="space-preview-modal"
+          containerStyle={{ width: 'min(960px, 100%)', maxHeight: '85vh' }}
           closeOnOverlayClick
         >
-          <AssetPreviewBody
-            src={previewSrc}
-            mediaType={previewRef.mediaType}
-            sid={previewRef.sessionId}
-            turnIndex={previewRef.turnIndex}
-            onDownload={() => {
-              const url = agent.providers.artifacts.downloadUrl(previewRef);
-              if (url) window.open(url, '_blank', 'noopener');
-            }}
-          />
-          <div className="mt-3 flex items-center justify-center gap-3">
+          {/* 内容区：水平垂直居中，内容超限时出现纵横滚动条。
+              居中由内层 margin:auto 实现而非 flex 对齐：align-items:center
+              在内容高于可视区时会向上下两侧对称溢出，溢出到上方的部分
+              在滚动容器中永远不可达（顶部工具栏被裁切且滚不回来）。 */}
+          <div className="space-preview-stage">
+            <div className="space-preview-inner">
+              <AssetPreviewBody
+                src={previewSrc}
+                mediaType={previewRef.mediaType}
+                sid={previewRef.sessionId}
+                turnIndex={previewRef.turnIndex}
+                onDownload={() => {
+                  const url = agent.providers.artifacts.downloadUrl(previewRef);
+                  if (url) window.open(url, '_blank', 'noopener');
+                }}
+              />
+            </div>
+          </div>
+          {/* 操作栏：固定在弹窗最下方，居中显示 */}
+          <div className="space-preview-actions">
             {!previewRef.mediaType.startsWith('video/') && (
               <button
                 type="button"
@@ -334,7 +368,7 @@ function AgentAssetsTab({
                   const url = agent.providers.artifacts.downloadUrl(previewRef);
                   if (url) window.open(url, '_blank', 'noopener');
                 }}
-                className="preview-modal-close rounded-lg border border-white/40 px-4 py-1.5 text-sm text-white hover:bg-white/10"
+                className="space-preview-btn space-preview-btn-primary"
               >
                 下载
               </button>
@@ -343,7 +377,7 @@ function AgentAssetsTab({
               type="button"
               aria-label="关闭预览"
               onClick={() => setPreviewRef(null)}
-              className="preview-modal-close rounded-lg border border-white/40 px-4 py-1.5 text-sm text-white hover:bg-white/10"
+              className="space-preview-btn"
             >
               关闭
             </button>
@@ -372,6 +406,29 @@ export function SpacePage() {
       setCounts((prev) => (prev[activeAgentId] === count ? prev : { ...prev, [activeAgentId]: count })),
     [activeAgentId],
   );
+  // 「我的收藏」tab 计数（SavedTab 加载/取消收藏后回填）
+  const [savedCount, setSavedCount] = useState<number | null>(null);
+  const handleSavedCount = useCallback(
+    (count: number) => setSavedCount((prev) => (prev === count ? prev : count)),
+    [],
+  );
+
+  // tab 栏滚轮横滚监听：挂载时绑定、卸载时解绑（见 TAB_WHEEL_OPTIONS 处注释）。
+  // tabs 容器无条件渲染，effect 里直接从 ref 取元素即可。
+  const tabsWheelRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const el = tabsWheelRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (el.scrollWidth <= el.clientWidth) return;
+      // 横向已可滚动（shift+滚轮 / 触控板）时不劫持
+      if (e.deltaX !== 0) return;
+      e.preventDefault();
+      el.scrollLeft += e.deltaY;
+    };
+    el.addEventListener('wheel', onWheel, TAB_WHEEL_OPTIONS);
+    return () => el.removeEventListener('wheel', onWheel);
+  }, []);
 
   return (
     <section className="page-space visible view-fade-in">
@@ -380,7 +437,12 @@ export function SpacePage() {
         <div className="space-subtitle">您在各设计模块中的历史生成记录与产物文件</div>
       </div>
 
-      <div className="space-tabs" role="tablist" aria-label="能力域切换">
+      <div
+        className="space-tabs"
+        role="tablist"
+        aria-label="能力域切换"
+        ref={tabsWheelRef}
+      >
         {agents.map((agent) => {
           const TabIcon = moduleIconFor(agent.id);
           return (
@@ -415,11 +477,12 @@ export function SpacePage() {
             <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
           </svg>
           我的收藏
+          {savedCount != null && <span className="tab-count">{savedCount}/{SAVED_LIMIT}</span>}
         </button>
       </div>
 
       {isSavedTab ? (
-        <SavedTab />
+        <SavedTab onCount={handleSavedCount} />
       ) : (
         <AgentAssetsTab key={activeAgent.id} agent={activeAgent} onCount={handleCount} />
       )}

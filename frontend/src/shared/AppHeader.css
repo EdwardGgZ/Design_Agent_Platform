@@ -13,7 +13,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 20px 48px;
+  padding: 12px 48px;
   background: rgba(255, 255, 255, 0.72);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
@@ -31,8 +31,8 @@
 }
 
 .header-back{
-  width:42px;
-  height:42px;
+  width:34px;
+  height:34px;
   border-radius:50%;
   background:#fff;
   border:1.5px solid #DCE6F7;
@@ -50,8 +50,8 @@
   transform:translateX(-2px);
 }
 .header-back svg{
-  width:20px;
-  height:20px;
+  width:16px;
+  height:16px;
 }
 
 .header-back.visible {
@@ -75,9 +75,9 @@
 
 /* 品牌 logo 图标（等同 HTML .brand-logo） */
 .header-logo-icon {
-  width: 44px;
-  height: 44px;
-  border-radius: 12px;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
   background: linear-gradient(135deg, #E8F0FB 0%, #FFFFFF 100%);
   border: 1.5px solid #E8F0FB;
   display: flex;
@@ -88,8 +88,8 @@
   position: relative;
 }
 .header-logo-icon svg {
-  width: 26px;
-  height: 26px;
+  width: 20px;
+  height: 20px;
   color: #1B5BA8;
   stroke-width: 2;
 }
@@ -102,14 +102,14 @@
   line-height: 1.2;
 }
 .header-logo-name {
-  font-size: 20px;
+  font-size: 17px;
   font-weight: 700;
   color: #0D2B5C;
   letter-spacing: 0.5px;
   line-height: 1.2;
 }
 .header-logo-ename {
-  font-size: 11px;
+  font-size: 10px;
   font-weight: 500;
   color: #9CA3AF;
   letter-spacing: 2px;
@@ -135,12 +135,12 @@
 .header-library-btn {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  padding: 10px 20px;
+  gap: 6px;
+  padding: 7px 16px;
   background: #FFFFFF;
   border: 1.5px solid #E5E1D8;
   border-radius: 8px;
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 500;
   color: #1A1F36;
   cursor: pointer;
@@ -173,24 +173,13 @@
   transform: translateY(0);
 }
 .header-library-btn svg {
-  width: 18px;
-  height: 18px;
+  width: 15px;
+  height: 15px;
   flex-shrink: 0;
 }
 
 /* ===== 响应式 ===== */
-@media (max-width: 960px) {
-  .app-header {
-    padding: 16px 24px;
-  }
-}
 @media (max-width: 640px) {
-  .app-header {
-    padding: 14px 16px;
-  }
-  .header-logo-name {
-    font-size: 17px;
-  }
   .header-logo-ename {
     display: none;
   }
