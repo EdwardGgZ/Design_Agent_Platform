@@ -1022,181 +1022,7 @@ body { font-family: var(--font-stack); background: var(--bg-page); color: var(--
   .video-volume-slider { width: 40px; }
 }
 
-/* ========== 个人空间页面 ========== */
-.page-space {
-  display: none;
-  padding: 40px 32px;
-  /* 比工作台容器（--container-page: 1200px）更宽，充分利用宽屏空间展示产物卡片 */
-  max-width: 1600px;
-  margin: 0 auto;
-  min-height: calc(100vh - var(--header-height));
-}
-.page-space.visible { display: block; }
-.space-header { margin-bottom: 28px; }
-.space-title { font-size: 24px; font-weight: 700; color: var(--text-primary); margin-bottom: 6px; }
-.space-subtitle { font-size: 14px; color: var(--text-secondary); }
-
-.space-tabs {
-  display: flex; gap: 4px;
-  margin-bottom: 32px;
-  border-bottom: 1px solid var(--border-light);
-}
-.space-tab {
-  height: 42px; padding: 0 20px;
-  border: none; border-bottom: 3px solid transparent;
-  background: transparent; color: var(--text-secondary);
-  font-size: 14px; font-weight: 500; font-family: var(--font-stack);
-  cursor: pointer;
-  display: flex; align-items: center; gap: 8px;
-  transition: all var(--transition-base);
-  margin-bottom: -1px;
-}
-.space-tab:hover { color: var(--text-primary); }
-.space-tab.active { color: var(--text-primary); border-bottom-color: var(--accent); }
-.space-tab svg { width: 16px; height: 16px; }
-.space-tab .tab-count {
-  font-size: 12px; color: var(--text-tertiary);
-  background: var(--bg-input); border-radius: 10px;
-  padding: 1px 8px; font-weight: 400;
-}
-.space-tab.active .tab-count { background: var(--accent-light); color: var(--accent); }
-
-/* 「我的收藏」按能力域分组：组标题 + 计数徽章 */
-.space-groups { display: flex; flex-direction: column; }
-.space-group + .space-group { margin-top: 28px; }
-.space-group-head {
-  display: flex; align-items: center; gap: 8px;
-  margin: 0 0 14px;
-}
-.space-group-head svg { width: 17px; height: 17px; color: var(--accent); }
-.space-group-title { font-size: 15px; font-weight: 600; color: var(--text-primary); }
-.space-group-count {
-  font-size: 12px; color: var(--text-tertiary);
-  background: var(--bg-input); border-radius: 10px;
-  padding: 1px 8px; font-weight: 400;
-}
-
-.space-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
-  gap: 20px; min-height: 300px;
-}
-.space-card {
-  background: var(--bg-module); border-radius: var(--radius-card);
-  box-shadow: var(--shadow-card); overflow: hidden;
-  transition: all var(--transition-base);
-  display: flex; flex-direction: column;
-}
-.space-card:hover { box-shadow: var(--shadow-elevated); transform: translateY(-3px); }
-
-.space-card-thumb {
-  height: 150px; position: relative; overflow: hidden;
-  display: flex; align-items: center; justify-content: center;
-}
-.space-card-thumb::before {
-  content: ""; position: absolute; inset: 0;
-  background-image: radial-gradient(circle, rgba(255,255,255,0.1) 1px, transparent 1px);
-  background-size: 16px 16px;
-}
-.space-card-thumb svg {
-  width: 44px; height: 44px; color: rgba(255,255,255,0.85);
-  position: relative; z-index: 1;
-}
-.space-card-thumb .thumb-deco {
-  position: absolute; right: -16px; top: -16px;
-  width: 64px; height: 64px;
-  background: rgba(255,255,255,0.12); border-radius: 50%;
-}
-.space-card-thumb .thumb-deco2 {
-  position: absolute; right: 20px; bottom: -24px;
-  width: 48px; height: 48px;
-  background: rgba(255,255,255,0.08); border-radius: 50%;
-}
-.space-card-thumb .thumb-type {
-  position: absolute; bottom: 10px; left: 14px;
-  font-size: 10px; color: rgba(255,255,255,0.8);
-  background: rgba(0,0,0,0.25); padding: 2px 8px;
-  border-radius: 4px; font-weight: 500; z-index: 2;
-}
-.thumb-ui { background: linear-gradient(135deg, var(--app-accent) 0%, color-mix(in srgb, var(--app-accent) 70%, #fff 30%) 100%); }
-.thumb-drawio { background: linear-gradient(135deg, var(--app-success) 0%, color-mix(in srgb, var(--app-success) 70%, #fff 30%) 100%); }
-.thumb-video { background: linear-gradient(135deg, var(--app-warning) 0%, color-mix(in srgb, var(--app-warning) 70%, #fff 30%) 100%); }
-
-.space-card-body {
-  padding: 16px 18px;
-  display: flex; flex-direction: column; gap: 8px; flex: 1;
-}
-.space-card-name {
-  font-size: 14px; font-weight: 600; color: var(--text-primary);
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
-.space-card-meta {
-  display: flex; align-items: center; gap: 6px;
-  font-size: 12px; color: var(--text-tertiary);
-}
-.space-card-meta svg { width: 12px; height: 12px; }
-.space-card-footer {
-  display: flex; align-items: center; justify-content: space-between;
-  margin-top: auto; padding-top: 8px;
-}
-.space-card-type {
-  font-size: 11px; color: var(--text-tertiary);
-  background: var(--bg-input); padding: 3px 8px; border-radius: 4px;
-}
-.space-card-download {
-  height: 30px;
-  border: 1px solid var(--border-light);
-  border-radius: var(--radius-sm);
-  background: var(--bg-module); color: var(--text-secondary);
-  font-size: 12px; font-family: var(--font-stack);
-  padding: 0 12px; cursor: pointer;
-  display: flex; align-items: center; gap: 5px;
-  transition: all var(--transition-base); white-space: nowrap;
-}
-.space-card-download:hover { background: var(--accent); color: var(--text-on-accent); border-color: var(--accent); }
-.space-card-download svg { width: 14px; height: 14px; }
-
-.space-empty {
-  grid-column: 1 / -1;
-  display: flex; flex-direction: column;
-  align-items: center; justify-content: center;
-  padding: 80px 0; color: var(--text-tertiary); gap: 12px;
-}
-.space-empty svg { width: 48px; height: 48px; opacity: 0.4; }
-.space-empty-text { font-size: 14px; }
-
-.space-pagination {
-  display: flex; align-items: center; justify-content: center;
-  gap: 6px; margin-top: 32px; padding-bottom: 20px;
-}
-.space-page-btn {
-  height: 34px; min-width: 34px;
-  border: 1px solid var(--border-light); border-radius: var(--radius-sm);
-  background: var(--bg-module); color: var(--text-secondary);
-  font-size: 13px; font-family: var(--font-stack);
-  padding: 0 10px; cursor: pointer;
-  display: flex; align-items: center; justify-content: center;
-  transition: all var(--transition-base);
-}
-.space-page-btn:hover:not(:disabled) { background: var(--bg-hover); color: var(--text-primary); }
-.space-page-btn.active { background: var(--accent); color: var(--text-on-accent); border-color: var(--accent); }
-.space-page-btn:disabled { opacity: 0.4; cursor: not-allowed; }
-.space-page-btn svg { width: 14px; height: 14px; }
-.space-page-info { font-size: 12px; color: var(--text-tertiary); margin: 0 12px; }
-
-@media (max-width: 900px) {
-  .page-space { padding: 24px 16px; }
-  .space-grid { grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 16px; }
-  .space-tab { padding: 0 14px; font-size: 13px; }
-}
-@media (max-width: 640px) {
-  .page-space { padding: 20px 12px; }
-  .space-grid { grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 12px; }
-  .space-tabs { overflow-x: auto; gap: 2px; }
-  .space-tab { padding: 0 12px; }
-  .space-card-download .dl-text { display: none; }
-  .space-card-download { padding: 0 8px; }
-}
+/* 个人空间页面样式已迁出至 src/modules/space/spacePage.css（随组件按需导入）。 */
 
 /* ========== 过渡动画 ========== */
 .view-fade-in { animation: fadeIn 0.3s ease; }
@@ -1318,6 +1144,15 @@ body { font-family: var(--font-stack); background: var(--bg-page); color: var(--
   border-color: color-mix(in srgb, var(--app-accent) 50%, var(--app-border));
   color: var(--app-accent);
 }
+/* 收藏态：星星黄色实心点亮（fill 由组件按 saved 切 currentColor）；
+ * 文字保持中性色，仅星星着色；hover 不把星星染成主题蓝。 */
+.btn-video-action.saved { color: var(--app-text-muted); border-color: var(--app-border); }
+.btn-video-action.saved svg { color: var(--app-warning); }
+.btn-video-action.saved:hover {
+  border-color: color-mix(in srgb, var(--app-warning) 50%, var(--app-border));
+  color: var(--app-text-muted);
+}
+.btn-video-action.saved:hover svg { color: color-mix(in srgb, var(--app-warning) 85%, #000); }
 
 /* ════════════════════════════════════════════════════════════════════════
    对话页重设计（2026-08）：居中阅读列 + 悬浮输入卡 + 消息新排版

@@ -37,8 +37,10 @@ function ModuleCard({ iconClass, title, subtitle, description, tagText, onEnter,
         {icon}
       </div>
       <div className="card-content">
-        <span className="card-tag">{tagText}</span>
-        <h3 className="card-title">{title}</h3>
+        <div className="card-title-row">
+          <h3 className="card-title">{title}</h3>
+          <span className="card-tag">{tagText}</span>
+        </div>
         <p className="card-subtitle">{subtitle}</p>
         <p className="card-desc">{description}</p>
         <button
@@ -71,8 +73,7 @@ export function HomePage() {
           设计智能体<span className="accent">工作台</span>
         </h1>
         <p className="home-subtitle">
-          选择创作能力，开启 AI 智能设计<br />
-          让每一个创意都能快速落地
+          选择创作能力，开启 AI 智能设计，让每一个创意都能快速落地
         </p>
       </section>
 

@@ -37,6 +37,7 @@ function PlatformLayout() {
        * workspace 页 page-detail 是 height: 100%，不会撑高本容器，所以工作台页面无滚动；
    * homepage 等内容可能更高的页面，超出后滚动条在本容器最右侧出现。 */}
       <div
+        className="platform-content"
         style={{
           flex: 1,
           minHeight: 0,

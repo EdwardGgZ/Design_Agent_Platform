@@ -186,11 +186,16 @@ function SavedGroup({
   );
 }
 
-export function SavedTab() {
+export function SavedTab({ onCount }: { onCount?: (count: number) => void }) {
   const [items, setItems] = useState<SavedArtifact[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [previewItem, setPreviewItem] = useState<SavedArtifact | null>(null);
+
+  // 数量回填到「我的收藏」tab 徽章（加载完成与取消收藏后同步）
+  useEffect(() => {
+    if (!loading && !error) onCount?.(items.length);
+  }, [loading, error, items.length, onCount]);
 
   const reload = useCallback(async () => {
     setLoading(true);
@@ -254,10 +259,27 @@ export function SavedTab() {
 
   return (
     <>
-      <div className="space-subtitle mb-3">
-        收藏 {items.length} / {SAVED_LIMIT}
-        {items.length >= SAVED_LIMIT ? '（已达上限，请先取消部分收藏）' : ''}
-      </div>
+      {/* 收藏数量已回填到「我的收藏」tab 徽章；仅在达上限时提示（居中 + 感叹号） */}
+      {items.length >= SAVED_LIMIT && (
+        <div className="space-limit-hint" role="alert">
+          <svg
+            viewBox="0 0 24 24"
+            width="16"
+            height="16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            style={{ display: 'block', overflow: 'visible', flex: 'none' }}
+            aria-hidden
+          >
+            <circle cx="12" cy="12" r="10" />
+            <line x1="12" y1="8" x2="12" y2="12" />
+            <line x1="12" y1="16" x2="12.01" y2="16" />
+          </svg>
+          已达收藏上限（{SAVED_LIMIT}），请先取消部分收藏
+        </div>
+      )}
       {items.length === 0 ? (
         <div className="space-empty">
           <div className="space-empty-text">暂无收藏，可在工作台产物预览中收藏作品</div>
@@ -280,7 +302,9 @@ export function SavedTab() {
 
       {previewItem && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-8"
+          /* z 用全站模态令牌（200）：Tailwind z-50(50) 低于 AppHeader 的 z-index:100，
+           * 遮罩会压不住页面头部 */
+          className="fixed inset-0 z-[var(--z-modal)] flex items-center justify-center bg-black/60 p-8"
           role="dialog"
           aria-label="收藏作品预览"
           onClick={() => setPreviewItem(null)}
@@ -300,7 +324,7 @@ export function SavedTab() {
                 className="h-[70vh] w-full rounded-lg bg-white"
               />
             )}
-            <div className="mt-3 flex items-center justify-center gap-3">
+            <div className="mt-[10px] flex items-center justify-center gap-3">
               <button
                 type="button"
                 onClick={() =>
@@ -310,7 +334,7 @@ export function SavedTab() {
                     previewItem.filename ?? undefined,
                   )
                 }
-                className="preview-modal-close rounded-lg border border-white/40 px-4 py-1.5 text-sm text-white hover:bg-white/10"
+                className="space-preview-btn space-preview-btn-primary"
               >
                 下载
               </button>
@@ -318,7 +342,7 @@ export function SavedTab() {
                 type="button"
                 aria-label="关闭预览"
                 onClick={() => setPreviewItem(null)}
-                className="preview-modal-close rounded-lg border border-white/40 px-4 py-1.5 text-sm text-white hover:bg-white/10"
+                className="space-preview-btn space-preview-btn-ghost"
               >
                 关闭
               </button>

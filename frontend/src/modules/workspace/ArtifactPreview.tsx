@@ -404,10 +404,11 @@ export function ArtifactPreview({
             {playable && (
               <button
                 type="button"
-                className="btn-video-action"
+                className={`btn-video-action${saved ? ' saved' : ''}`}
                 onClick={() => void handleSave()}
                 aria-label={saved ? '已收藏' : '收藏到个人空间'}
               >
+                {/* 收藏后星星黄色实心点亮，未收藏为灰色空心（颜色见 demo.css .saved） */}
                 <svg
                   viewBox="0 0 24 24"
                   fill={saved ? 'currentColor' : 'none'}
