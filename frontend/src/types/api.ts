@@ -179,7 +179,7 @@ export interface SiteStats {
 
 // ── 分模块使用统计（GET /v1/stats/overview）────────────────────────
 
-/** 单模块三项统计（key 为展示短名 ui/drawio/video，session_type 为后端枚举值）。 */
+/** 单模块统计（key 为展示短名 ui/drawio/video，session_type 为后端枚举值）。 */
 export interface ModuleStatsItem {
   key: string;
   session_type: string;
@@ -189,6 +189,10 @@ export interface ModuleStatsItem {
   session_count: number;
   /** 对话轮数：累计产生的对话轮数（软删除不扣除）。 */
   turn_count: number;
+  /** 活跃量：进入过模块的去重用户数（点击侧，跨模块/跨天可加）。 */
+  active_user_count: number;
+  /** 实际量：产生过会话的去重用户数（会话侧，不可加）。 */
+  actual_user_count: number;
 }
 
 /** 分模块使用统计：三模块明细 + 合计。 */

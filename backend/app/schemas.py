@@ -323,21 +323,32 @@ class ModuleAccessRequest(BaseModel):
 
 
 class ModuleStatsItem(BaseModel):
-    """单个模块的四项统计（key 为展示短名，session_type 为后端枚举值）。"""
+    """单个模块的统计（key 为展示短名，session_type 为后端枚举值）。
+
+    用户维度拆成**两个互不包含**的口径，避免"点击用户"与"会话用户"求并集
+    （前者只有计数、没有身份，无法并集；且当天建会话的人几乎必然先进过
+    模块页，两者高度重叠，直接相加会把活跃人数近乎翻倍）：
+
+    - ``active_user_count``（活跃量）：进入过模块的去重用户，点击侧。
+      最小粒度（日 × 模块）内按人去重，**向上聚合可加**（跨模块、跨天求和
+      得到"人次/人天"）。
+    - ``actual_user_count``（实际量）：真正产生会话或轮次的去重用户，会话侧。
+      身份信息本来就有，故跨模块与跨天**均可去重，不可加**。
+    """
 
     key: str
     session_type: str
     access_count: int
     session_count: int
     turn_count: int
-    # 去重用户数（口径 A：使用过该模块）。不可加：跨模块/跨天总数须重新去重。
-    user_count: int
+    active_user_count: int
+    actual_user_count: int
 
 
 class ModuleStatsOverview(BaseModel):
     """分模块使用统计：三模块明细 + 合计。
 
-    ``totals.user_count`` 为跨模块整体去重值，MUST NOT 由三模块求和得到。
+    累计口径下两个用户指标均为跨模块整体去重值，MUST NOT 由三模块求和得到。
     """
 
     modules: list[ModuleStatsItem]
@@ -355,13 +366,15 @@ class StatsRange(BaseModel):
 
 
 class StatsTotals(BaseModel):
-    """四项计数汇总 + 三模块明细。"""
+    """计数汇总 + 三模块明细。"""
 
     access_count: int
     session_count: int
     turn_count: int
-    # 去重用户数（区间整体去重，非每日值求和）。
-    user_count: int
+    # 活跃量：区间为逐日之和（人天口径，可加）。
+    active_user_count: int
+    # 实际量：区间整体跨天去重，非每日值求和（不可加）。
+    actual_user_count: int
     by_module: list[ModuleStatsItem]
 
 

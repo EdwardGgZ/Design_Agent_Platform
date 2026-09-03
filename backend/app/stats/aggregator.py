@@ -1,6 +1,6 @@
 """分模块使用统计的聚合层（module-usage-daily-stats）。
 
-设计要点（详见 ``openspec/changes/add-module-usage-daily-stats/design.md``）：
+设计要点：
 
 - **无快照表**：按日统计不落库，每次请求直接从原始表聚合。因此不存在
   "快照过期 / 需要刷新 / 并发写冲突" 等一系列问题，数据永远实时准确。
@@ -14,21 +14,25 @@
 - ``session_count`` / ``turn_count`` **不过滤软删除**（沿用累计口径）。
 - 按日 ``turn_count`` 数 ``conversation_turns`` 行数（按 ``started_at`` 归日），
   **不是** ``SUM(conversations.turn_count)`` —— 后者是每会话累计值，无法归日。
-- ``user_count`` 是**去重值、不可加**：窗口总数 MUST 对整窗重新去重，
-  MUST NOT 由每日值求和。
+- 用户维度拆成两个指标，各有单一数据源，互不求并集：
+  - ``active_user_count``（活跃量）来自点击侧的按日聚合，最小粒度内去重、
+    **向上可加**（跨模块 / 跨天求和，属人次口径）；
+  - ``actual_user_count``（实际量）来自会话侧的 ``login_name``，身份信息
+    本来就有，跨模块与跨天**均可去重、不可加**。
 """
 
 from __future__ import annotations
 
 from datetime import date, datetime, time, timedelta, timezone
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import (
     Conversation,
     ConversationTurn,
-    ModuleAccessLog,
+    ModuleAccessDaily,
+    ModuleAccessUserMark,
     SessionType,
 )
 
@@ -42,10 +46,10 @@ MODULE_SESSION_TYPES: tuple[str, ...] = (
     "hyperframes",
 )
 
-# 汇总键：承载跨模块去重后的 user_count（非三模块之和）。
+# 汇总键：承载跨模块去重后的 actual_user_count（非三模块之和）。
 PLATFORM_KEY = "__platform__"
 
-_COUNT_FIELDS = ("access_count", "session_count", "turn_count")
+_COUNT_FIELDS = ("access_count", "active_user_count", "session_count", "turn_count")
 
 
 def _st(value: object) -> str:
@@ -84,47 +88,45 @@ def _to_local_date(ts: datetime) -> date:
     return ts.astimezone(_TZ).date()
 
 
-async def distinct_users(
-    db: AsyncSession,
-    *,
-    session_type: str | None = None,
-    start: datetime | None = None,
-    end: datetime | None = None,
-) -> int:
-    """去重用户数（口径 A：使用过任一模块 = 有访问记录 或 有过会话）。
+async def active_users(db: AsyncSession, *, session_type: str | None = None) -> int:
+    """活跃量：进入过模块的去重用户数（点击侧，供累计口径使用）。
 
-    **不可加**：跨天 / 跨模块的总数 MUST 由本函数在整个窗口内重新去重得到，
-    MUST NOT 由每日 ``user_count`` 求和得到。
-
-    ``start`` / ``end`` 省略时表示全量累计（供 ``/v1/stats/overview`` 使用）。
-    空 ``login_name`` 不计入。
+    数据源是**恒定大小**的 ``module_access_user_mark``（一行一个用户），
+    不随时间增长。``session_type`` 省略时为跨模块整体去重值，
+    MUST NOT 由三模块求和得到。
     """
-    access_q = select(ModuleAccessLog.login_name).where(
-        ModuleAccessLog.login_name != ""
-    )
-    conv_q = select(Conversation.login_name).where(Conversation.login_name != "")
-
+    q = select(ModuleAccessUserMark.login_name)
     if session_type is not None:
-        access_q = access_q.where(ModuleAccessLog.session_type == session_type)
-        conv_q = conv_q.where(
-            Conversation.session_type == SessionType(session_type)
-        )
-    if start is not None:
-        access_q = access_q.where(ModuleAccessLog.created_at >= start)
-        conv_q = conv_q.where(Conversation.created_at >= start)
-    if end is not None:
-        access_q = access_q.where(ModuleAccessLog.created_at < end)
-        conv_q = conv_q.where(Conversation.created_at < end)
+        q = q.where(ModuleAccessUserMark.session_type == session_type)
+    return len(set((await db.execute(q.distinct())).scalars().all()))
 
-    users: set[str] = set()
-    users |= set((await db.execute(access_q.distinct())).scalars().all())
-    users |= set((await db.execute(conv_q.distinct())).scalars().all())
-    return len(users)
+
+async def actual_users(db: AsyncSession, *, session_type: str | None = None) -> int:
+    """实际量：产生过会话的去重用户数（会话侧，供累计口径使用）。
+
+    沿用累计口径，**不过滤软删除**；空 ``login_name`` 不计入。
+    ``session_type`` 省略时为跨模块整体去重值，MUST NOT 由三模块求和得到。
+    """
+    q = select(Conversation.login_name).where(Conversation.login_name != "")
+    if session_type is not None:
+        q = q.where(Conversation.session_type == SessionType(session_type))
+    return len(set((await db.execute(q.distinct())).scalars().all()))
 
 
 def _new_bucket() -> dict:
-    """分桶初值：三项事件计数 + 一个去重用户集合。"""
-    return {"access_count": 0, "session_count": 0, "turn_count": 0, "users": set()}
+    """分桶初值：四项可加计数 + 一个实际用户去重集合。
+
+    ``users`` **只**由会话 / 轮次侧填充（这两侧本就有 ``login_name``）；
+    活跃量是点击侧聚合好的数字，直接进 ``active_user_count``，不进集合 ——
+    两者数据源不同，不做并集。
+    """
+    return {
+        "access_count": 0,
+        "active_user_count": 0,
+        "session_count": 0,
+        "turn_count": 0,
+        "users": set(),
+    }
 
 
 async def aggregate_window(
@@ -143,14 +145,19 @@ async def aggregate_window(
           "window": {session_type: counts},           # 整窗汇总，含 PLATFORM_KEY
         }
 
-    其中 ``counts`` = ``{"access_count", "session_count", "turn_count", "user_count"}``。
+    其中 ``counts`` = ``{"access_count", "active_user_count", "session_count",
+    "turn_count", "actual_user_count"}``。
 
     口径：
-    - 三项事件计数：按各自时间戳归日（访问/会话用 ``created_at``，轮次用 ``started_at``），
+    - 会话 / 轮次：按各自时间戳归日（会话用 ``created_at``，轮次用 ``started_at``），
       **不过滤软删除**；
-    - ``user_count``：**当日活跃用户**去重 = 当日有访问 ∪ 当日建会话 ∪ 当日有轮次
-      （空 ``login_name`` 不计）。平台汇总为跨模块去重，非三模块之和；
-      窗口级为跨天去重，非每日之和（**不可加**）。
+    - 访问侧不再扫描逐次点击，直接读 ``module_access_daily`` 聚合好的数字
+      （按 ``day`` 主键范围扫描，查询量与点击次数无关）；
+    - ``active_user_count``（活跃量）：点击侧数字，最小粒度内已按人去重，
+      **跨模块 / 跨天可加**（人次口径）；
+    - ``actual_user_count``（实际量）：当日建会话 ∪ 当日有轮次的去重用户
+      （空 ``login_name`` 不计）。平台汇总为跨模块去重、窗口级为跨天去重，
+      **不可加**。
     """
     win_start, _ = day_bounds(start_date)
     _, win_end = day_bounds(end_date)
@@ -158,12 +165,13 @@ async def aggregate_window(
     access_rows = (
         await db.execute(
             select(
-                ModuleAccessLog.session_type,
-                ModuleAccessLog.login_name,
-                ModuleAccessLog.created_at,
+                ModuleAccessDaily.day,
+                ModuleAccessDaily.session_type,
+                ModuleAccessDaily.access_count,
+                ModuleAccessDaily.active_user_count,
             )
-            .where(ModuleAccessLog.created_at >= win_start)
-            .where(ModuleAccessLog.created_at < win_end)
+            .where(ModuleAccessDaily.day >= start_date)
+            .where(ModuleAccessDaily.day <= end_date)
         )
     ).all()
 
@@ -201,7 +209,7 @@ async def aggregate_window(
     }
 
     def bump(day: date, session_type: str, field: str, login_name: str) -> None:
-        """累加一次事件，并把用户并入该模块与当日平台两个去重集合。"""
+        """累加一次会话 / 轮次事件，并把用户并入该模块与当日平台两个去重集合。"""
         day_bucket = buckets.get(day)
         if day_bucket is None or session_type not in day_bucket:
             return  # 窗口外的脏数据（如时区折算后越界），直接忽略
@@ -211,14 +219,22 @@ async def aggregate_window(
             target["users"].add(login_name)
             day_bucket[PLATFORM_KEY]["users"].add(login_name)
 
-    for session_type, login_name, ts in access_rows:
-        bump(_to_local_date(ts), _st(session_type), "access_count", login_name)
+    # 访问侧：读聚合值直接落桶，不逐行 bump，也不进 users 集合。
+    for day, session_type, access_count, active_user_count in access_rows:
+        session_type = _st(session_type)
+        day_bucket = buckets.get(day)
+        if day_bucket is None or session_type not in day_bucket:
+            continue  # 窗口外的脏数据，直接忽略
+        target = day_bucket[session_type]
+        target["access_count"] = access_count
+        target["active_user_count"] = active_user_count
+
     for session_type, login_name, ts in conv_rows:
         bump(_to_local_date(ts), _st(session_type), "session_count", login_name)
     for session_type, login_name, ts in turn_rows:
         bump(_to_local_date(ts), _st(session_type), "turn_count", login_name)
 
-    # 每日平台汇总：事件计数可加；user_count 走去重集合（不求和）
+    # 每日平台汇总：四项计数可加（活跃量为人次口径）；实际量走去重集合（不求和）
     for day in days:
         platform = buckets[day][PLATFORM_KEY]
         for field in _COUNT_FIELDS:
@@ -226,7 +242,7 @@ async def aggregate_window(
                 buckets[day][st][field] for st in MODULE_SESSION_TYPES
             )
 
-    # 窗口汇总：事件计数按天累加；user_count 对整窗去重（不可加）
+    # 窗口汇总：四项计数按天累加；实际量对整窗去重（不可加）
     window: dict[str, dict] = {st: _new_bucket() for st in keys}
     for day in days:
         for st in keys:
@@ -238,9 +254,10 @@ async def aggregate_window(
     def _out(bucket: dict) -> dict:
         return {
             "access_count": bucket["access_count"],
+            "active_user_count": bucket["active_user_count"],
             "session_count": bucket["session_count"],
             "turn_count": bucket["turn_count"],
-            "user_count": len(bucket["users"]),
+            "actual_user_count": len(bucket["users"]),
         }
 
     return {

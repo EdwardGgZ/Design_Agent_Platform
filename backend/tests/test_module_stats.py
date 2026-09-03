@@ -1,20 +1,22 @@
 """分模块使用统计的测试用例。
 
-覆盖 spec `module-usage-stats`（累计口径，含 `user_count`）：
+覆盖 spec `module-usage-stats`（累计口径）：
 - 初始三模块零值；
 - 埋点后 access_count 递增（累计，不按用户去重）；
 - 创建 Session 后 session_count 递增；
 - 多轮对话后 turn_count 递增；
 - **软删除 Session 后 session_count / turn_count 不减少**（不过滤 deleted）；
 - 三个模块各自独立统计；
-- `user_count` 去重、`totals` 跨模块整体去重、空 login_name 不计入；
+- 活跃量（点击侧）与实际量（会话侧）各自去重、互不求并集；
+- `totals` 跨模块整体去重、空 login_name 不计入；
 - 非法 session_type 422、身份头缺失 401。
 
 覆盖 spec `module-usage-daily-stats`（按日统计，**无快照表**，实时聚合）：
 - 按日 turn_count 数 `conversation_turns` 行数（而非累计 `SUM(turn_count)`）；
 - `daily` 日期升序、恰好 n 天、无数据日为 0；
 - `days` 默认 7 与上限 1000；
-- **同一用户多天活跃时区间 user_count 为 1（不可加）**；
+- 活跃量**可加**（区间为逐日之和，人天口径）；
+- **同一用户多天实际使用时区间 actual_user_count 为 1（不可加）**；
 - 数据实时可见（新增数据后无需任何刷新即反映）；
 - 身份头缺失 401；刷新端点已随快照表一并移除（404）。
 """
@@ -29,10 +31,11 @@ from sqlalchemy import select
 from app.models import (
     Conversation,
     ConversationTurn,
-    ModuleAccessLog,
+    ModuleAccessDaily,
     SessionType,
 )
 from app.stats.aggregator import today_in_tz
+from app.stats.recorder import record_access
 
 HEADERS = {"X-User-Login-Name": "test-user"}
 
@@ -40,10 +43,15 @@ HEADERS = {"X-User-Login-Name": "test-user"}
 _TZ = timezone(timedelta(hours=8))
 
 
+def _to_local_date(ts: datetime) -> date:
+    """把带时区时间折算成 Asia/Shanghai 日期（与 aggregator 同一归日基准）。"""
+    return ts.astimezone(_TZ).date()
+
+
 async def _record_access(db, session_type: str, count: int = 1) -> None:
+    """同一用户 "test-user" 在当天进入模块 count 次。"""
     for _ in range(count):
-        db.add(ModuleAccessLog(session_type=session_type, login_name="test-user"))
-    await db.commit()
+        await record_access(db, session_type, "test-user")
 
 
 async def _add_conversation(
@@ -59,6 +67,38 @@ async def _add_conversation(
             session_type=session_type,
             turn_count=turn_count,
             deleted=deleted,
+        )
+    )
+    await db.commit()
+
+
+async def _add_turn(
+    db,
+    session_type: SessionType,
+    login_name: str,
+    started_at: datetime,
+) -> None:
+    """建一个带 login_name 的会话 + 一轮，用于构造"实际使用量"数据。
+
+    会话与轮次都归到 ``started_at`` 这一天，使 ``session_count`` /
+    ``turn_count`` / ``actual_user_count`` 在同一天同时可见。
+    """
+    conv = Conversation(
+        id=uuid.uuid4(),
+        session_type=session_type,
+        login_name=login_name,
+        turn_count=1,
+        created_at=started_at,
+    )
+    db.add(conv)
+    await db.flush()
+    db.add(
+        ConversationTurn(
+            id=uuid.uuid4(),
+            conversation_id=conv.id,
+            turn_index=0,
+            prompt="生成一个页面",
+            started_at=started_at,
         )
     )
     await db.commit()
@@ -83,12 +123,13 @@ async def test_overview_initial_zero(client):
     for key in ("ui", "drawio", "video"):
         item = _by_key(data, key)
         assert (item["access_count"], item["session_count"], item["turn_count"]) == (0, 0, 0)
-        assert item["user_count"] == 0
+        assert (item["active_user_count"], item["actual_user_count"]) == (0, 0)
     assert data["totals"] == {
         "access_count": 0,
         "session_count": 0,
         "turn_count": 0,
-        "user_count": 0,
+        "active_user_count": 0,
+        "actual_user_count": 0,
     }
 
 
@@ -142,12 +183,13 @@ async def test_soft_deleted_not_deducted(client, db_session):
     data_after = await _overview(client)
     assert _by_key(data_after, "ui")["session_count"] == 2
     assert _by_key(data_after, "ui")["turn_count"] == 5
-    # 会话未设 login_name（空串）→ 不计入 user_count
+    # 会话未设 login_name（空串）→ 不计入实际用户量
     assert data_after["totals"] == {
         "access_count": 0,
         "session_count": 2,
         "turn_count": 5,
-        "user_count": 0,
+        "active_user_count": 0,
+        "actual_user_count": 0,
     }
 
 
@@ -165,13 +207,16 @@ async def test_modules_isolated(client, db_session):
     # drawio 会话虽被软删除，仍计入累计 session/turn（且与 access 无关）
     assert (drawio["access_count"], drawio["session_count"], drawio["turn_count"]) == (0, 1, 2)
     assert (video["access_count"], video["session_count"], video["turn_count"]) == (4, 0, 0)
-    # 访问记录的 login_name 为 "test-user"，会话未设 login_name（空串不计入）
-    assert (ui["user_count"], drawio["user_count"], video["user_count"]) == (0, 0, 1)
+    # 访问记录的 login_name 为 "test-user"，会话未设 login_name（空串不计入）：
+    # 活跃量只来自点击侧（video=1），实际量只来自会话侧（全为 0）。
+    assert (ui["active_user_count"], drawio["active_user_count"], video["active_user_count"]) == (0, 0, 1)
+    assert (ui["actual_user_count"], drawio["actual_user_count"], video["actual_user_count"]) == (0, 0, 0)
     assert data["totals"] == {
         "access_count": 4,
         "session_count": 2,
         "turn_count": 7,
-        "user_count": 1,
+        "active_user_count": 1,
+        "actual_user_count": 0,
     }
 
 
@@ -190,44 +235,46 @@ async def test_missing_identity_401(client, db_session):
     resp = await client.post("/v1/stats/module-access", json={"session_type": "drawio-skill"})
     assert resp.status_code == 401
     # 未写入任何记录
-    rows = (await db_session.execute(select(ModuleAccessLog))).scalars().all()
+    rows = (await db_session.execute(select(ModuleAccessDaily))).scalars().all()
     assert len(rows) == 0
 
 
 # ── ④user_count（去重口径）──────────────────────────────────────────
 
 
-async def test_overview_user_count_dedupes(client, db_session):
-    """access_count 按次数累计，user_count 按用户去重。"""
+async def test_overview_active_user_count_dedupes(client, db_session):
+    """access_count 按次数累计，活跃量按用户去重（每天每人只计一次）。"""
     now = _at(date(2026, 9, 1))
     await _record_access_at(db_session, "design-taste-frontend", "alice", now, count=3)
     await _record_access_at(db_session, "design-taste-frontend", "bob", now, count=1)
 
     ui = _by_key(await _overview(client), "ui")
     assert ui["access_count"] == 4
-    assert ui["user_count"] == 2
+    assert ui["active_user_count"] == 2
+    # 没有任何会话 → 实际量为 0（两个指标各有单一数据源，互不求并集）
+    assert ui["actual_user_count"] == 0
 
 
-async def test_overview_totals_user_count_platform_dedupe(client, db_session):
-    """totals.user_count 为跨模块整体去重，MUST NOT 为三模块之和。"""
+async def test_overview_totals_active_user_count_platform_dedupe(client, db_session):
+    """totals.active_user_count 为跨模块整体去重，MUST NOT 为三模块之和。"""
     now = _at(date(2026, 9, 1))
     await _record_access_at(db_session, "design-taste-frontend", "alice", now)
     await _record_access_at(db_session, "drawio-skill", "alice", now)
 
     data = await _overview(client)
-    assert _by_key(data, "ui")["user_count"] == 1
-    assert _by_key(data, "drawio")["user_count"] == 1
-    assert data["totals"]["user_count"] == 1  # 非 2
+    assert _by_key(data, "ui")["active_user_count"] == 1
+    assert _by_key(data, "drawio")["active_user_count"] == 1
+    assert data["totals"]["active_user_count"] == 1  # 非 2
 
 
 async def test_empty_login_name_not_counted_as_user(client, db_session):
-    """空 login_name 计入事件计数，但不计入 user_count。"""
+    """空 login_name 计入事件计数，但不计入活跃量。"""
     now = _at(date(2026, 9, 1))
     await _record_access_at(db_session, "design-taste-frontend", "", now, count=2)
 
     ui = _by_key(await _overview(client), "ui")
     assert ui["access_count"] == 2
-    assert ui["user_count"] == 0
+    assert ui["active_user_count"] == 0
 
 
 # ── 按日统计（GET /v1/stats/daily，无快照表 / 实时聚合）─────────────
@@ -245,15 +292,14 @@ def _at(day: date, hour: int = 10) -> datetime:
 async def _record_access_at(
     db, session_type: str, login_name: str, created_at: datetime, count: int = 1
 ) -> None:
+    """在 `created_at` 对应的 Asia/Shanghai 日期上报 count 次进入模块。
+
+    埋点已改为按日聚合：``created_at`` 只用于折算归日，不再落库成逐次记录。
+    """
     for _ in range(count):
-        db.add(
-            ModuleAccessLog(
-                session_type=session_type,
-                login_name=login_name,
-                created_at=created_at,
-            )
+        await record_access(
+            db, session_type, login_name, day=_to_local_date(created_at)
         )
-    await db.commit()
 
 
 async def _daily(client, **params) -> dict:
@@ -292,11 +338,13 @@ async def test_daily_turn_count_counts_turn_rows(client, db_session):
     video = next(m for m in data["daily"][-1]["by_module"] if m["key"] == "video")
     assert video["turn_count"] == 1
     assert video["session_count"] == 1
-    assert video["user_count"] == 1
+    # 实际量来自会话侧；无点击记录 → 活跃量为 0
+    assert video["actual_user_count"] == 1
+    assert video["active_user_count"] == 0
 
 
-async def test_daily_user_count_not_summable(client, db_session):
-    """核心：同一用户多天活跃，区间 user_count 为 1，MUST NOT 为天数之和。"""
+async def test_daily_active_user_count_is_summable(client, db_session):
+    """活跃量为点击侧聚合数字，向上可加：同一用户三天活跃 → 区间为 3（人天）。"""
     today = today_in_tz()
     for offset in (2, 1, 0):
         await _record_access_at(
@@ -309,9 +357,31 @@ async def test_daily_user_count_not_summable(client, db_session):
     data = await _daily(client, days=3)
 
     assert len(data["daily"]) == 3
-    assert [d["totals"]["user_count"] for d in data["daily"]] == [1, 1, 1]
-    assert data["totals"]["user_count"] == 1     # 不可加
-    assert data["totals"]["access_count"] == 3   # 可加
+    assert [d["totals"]["active_user_count"] for d in data["daily"]] == [1, 1, 1]
+    assert data["totals"]["active_user_count"] == 3   # 可加（人天口径）
+    assert data["totals"]["access_count"] == 3        # 可加
+
+
+async def test_daily_actual_user_count_not_summable(client, db_session):
+    """核心：同一用户多天实际使用，区间 actual_user_count 为 1，MUST NOT 为天数之和。
+
+    会话侧本就有 ``login_name``，跨天去重是免费的 —— 该不变量被完整保留。
+    """
+    today = today_in_tz()
+    for offset in (2, 1, 0):
+        await _add_turn(
+            db_session,
+            SessionType.DESIGN_TASTE_FRONTEND,
+            "alice",
+            _at(today - timedelta(days=offset)),
+        )
+
+    data = await _daily(client, days=3)
+
+    assert len(data["daily"]) == 3
+    assert [d["totals"]["actual_user_count"] for d in data["daily"]] == [1, 1, 1]
+    assert data["totals"]["actual_user_count"] == 1   # 不可加
+    assert data["totals"]["access_count"] == 0        # 纯会话，无点击
 
 
 async def test_daily_ascending_and_zero_filled(client, db_session):
@@ -327,7 +397,8 @@ async def test_daily_ascending_and_zero_filled(client, db_session):
         assert item["totals"]["access_count"] == 0
         assert item["totals"]["session_count"] == 0
         assert item["totals"]["turn_count"] == 0
-        assert item["totals"]["user_count"] == 0
+        assert item["totals"]["active_user_count"] == 0
+        assert item["totals"]["actual_user_count"] == 0
         assert len(item["by_module"]) == 3
 
 
@@ -357,7 +428,9 @@ async def test_daily_is_realtime_without_refresh(client, db_session):
     second = await _daily(client, days=1)
     video = next(m for m in second["daily"][-1]["by_module"] if m["key"] == "video")
     assert video["access_count"] == 5        # 2 + 3，实时
-    assert second["totals"]["user_count"] == 1
+    # 同一用户当天进入 5 次，活跃量仍为 1（每天每人只去重一次）
+    assert video["active_user_count"] == 1
+    assert second["totals"]["active_user_count"] == 1
 
 
 async def test_daily_requires_identity_401(client, db_session):

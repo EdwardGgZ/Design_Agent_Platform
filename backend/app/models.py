@@ -1,8 +1,8 @@
 """会话服务（spec D5）的 SQLAlchemy ORM 模型。
 
-三张表 —— ``conversations``、``conversation_turns``、``module_access_log``
-—— 部署于共享 Postgres 实例。轮次的产物与收藏状态（``artifacts`` /
-``saved_at`` 列）内嵌于轮次行，不再设独立表。
+四张表 —— ``conversations``、``conversation_turns``、``module_access_daily``、
+``module_access_user_daily`` —— 部署于共享 Postgres 实例。轮次的产物与收藏
+状态（``artifacts`` / ``saved_at`` 列）内嵌于轮次行，不再设独立表。
 
 会话没有 ``lease_token`` —— 那是 ``service/`` 特有的无状态回放机制；
 有状态会话不可重放（spec 非目标）。
@@ -12,11 +12,12 @@ from __future__ import annotations
 
 import enum
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 
 from sqlalchemy import (
     BigInteger,
     Boolean,
+    Date,
     DateTime,
     Enum,
     ForeignKey,
@@ -214,38 +215,66 @@ def artifact_kind_from_session_type(session_type: "SessionType | str") -> str:
     return mapping.get(str(session_type), "other")
 
 
-class ModuleAccessLog(Base):
-    """模块访问埋点（分模块使用统计 access_count 的数据源）。
+class ModuleAccessDaily(Base):
+    """模块访问的按日聚合（``access_count`` / ``active_user_count`` 的数据源）。
 
-    每条记录代表一次"进入模块"（前端埋点上报，每次进入 +1，不做用户去重）。
-    ``session_type`` 存储 ``SessionType`` 枚举的字符串值（与
-    ``Conversation.session_type`` 对齐，如 ``design-taste-frontend``），
-    插入值由 ``routers/stats.py`` 的 Pydantic 白名单校验保证合法。
+    一行 = (Asia/Shanghai 某日 × 某模块) 的进入次数，写入时原子累加，
+    **不再保存每次点击的原始记录** —— 行数只随天数增长（一天最多 3 行，
+    约 1.1k 行/年），取代原先无上界膨胀的 ``module_access_log``。
+
+    ``day`` 由 Python 侧按 Asia/Shanghai 归日（口径见 ``app/stats/aggregator``
+    的时区约定），不使用数据库日期函数，保证 PostgreSQL 与测试用 SQLite
+    行为一致。``session_type`` 取值由 ``routers/stats.py`` 的 Pydantic
+    白名单校验保证合法。
 
     建表与索引不依赖 ``Base.metadata.create_all``：由 ``main.py`` 启动路径
     的显式幂等 DDL 迁移负责（项目无 Alembic，见设计决策）。
     """
 
-    __tablename__ = "module_access_log"
-    __table_args__ = (
-        Index("ix_module_access_log_session_created", "session_type", "created_at"),
-        # 按日统计按时间窗口全量扫描（不按 session_type 过滤），需 created_at 单列索引。
-        Index("ix_module_access_log_created_at", "created_at"),
-    )
+    __tablename__ = "module_access_daily"
 
-    # SQLite（测试/内存库）不支持 BIGINT 自增主键，降级为 INTEGER 以保留
-    # autoincrement 语义；PostgreSQL 上仍为 BIGSERIAL。
-    id: Mapped[int] = mapped_column(
-        BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True
-    )
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
     session_type: Mapped[str] = mapped_column(
         String(32),
-        nullable=False,
+        primary_key=True,
         comment="SessionType 枚举值（design-taste-frontend / drawio-skill / hyperframes）",
     )
-    login_name: Mapped[str] = mapped_column(
-        String(128), nullable=False, comment="GUIP 登录名"
+    access_count: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, default=0, comment="当日进入次数（累计器）"
     )
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default=func.now()
+    active_user_count: Mapped[int] = mapped_column(
+        BigInteger,
+        nullable=False,
+        default=0,
+        comment="当日进入模块的去重用户数（活跃量，每天每人只 +1）",
+    )
+
+
+class ModuleAccessUserMark(Base):
+    """模块访问的用户去重标记（累计活跃量 ``active_user_count`` 的数据源）。
+
+    一行 = 某用户曾进入过某模块，``last_counted_day`` 记录其**最近一次**被
+    计入的日期。行数上界 = 用户数 × 模块数（内网规模数百行），**恒定不增长**。
+
+    用途是「当天是否已计入」的判定：只有上次计入日期早于今天时才 +1，
+    从而实现**每天每人只去重一次**——不需要保存历史每一天的活跃明细。
+
+    行永不删除，因此本表同时就是"所有曾访问过该模块的用户全集"，累计
+    ``active_user_count`` 直接来自本表（点击侧）；实际使用量
+    ``actual_user_count`` 另由会话侧（``conversations``）统计，二者
+    各有单一数据源、互不求并集。
+
+    空 ``login_name`` 不写入本表 —— 沿用"空名计入事件计数、不计入用户数"口径。
+    """
+
+    __tablename__ = "module_access_user_mark"
+
+    session_type: Mapped[str] = mapped_column(String(32), primary_key=True)
+    login_name: Mapped[str] = mapped_column(
+        String(128), primary_key=True, comment="GUIP 登录名"
+    )
+    last_counted_day: Mapped[date] = mapped_column(
+        Date,
+        nullable=False,
+        comment="最近一次计入 active_user_count（活跃量）的 Asia/Shanghai 日期",
     )

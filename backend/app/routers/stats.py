@@ -7,9 +7,12 @@ OpenSpec change add-module-usage-stats / spec module-usage-stats）：
   ``session_type`` 分组，**不过滤 ``deleted``**——Session 被软删除也不扣除）。
 - ``turn_count``：累计对话轮数（``SUM(conversations.turn_count)``，**同样
   不过滤 ``deleted``**——软删除不影响历史统计）。
-- ``user_count``：**去重**用户数（``COUNT(DISTINCT login_name)``），口径 A
-  （使用过任一模块 = 有访问记录或有会话）。**不可加**：``totals.user_count``
-  为跨模块整体去重值，MUST NOT 由三模块求和得到。
+- 用户维度拆成两个指标，各有单一数据源，**互不求并集**：
+  - ``active_user_count``（活跃量）：进入过模块的去重用户（点击侧）。累计值
+    来自恒定大小的 ``module_access_user_mark``；按日值来自 ``module_access_daily``
+    的聚合列，**向上可加**（人次口径）。
+  - ``actual_user_count``（实际量）：产生过会话的去重用户（会话侧，
+    ``COUNT(DISTINCT login_name)``）。跨模块 / 跨天**均可去重、不可加**。
 
 按日统计见 ``GET /v1/stats/daily``（spec module-usage-daily-stats）：
 **无快照表**，每次请求按 ``Asia/Shanghai`` 归日、在 Python 侧算
@@ -26,7 +29,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.deps import GuipUserInfo, get_db, get_guip_user_info
-from app.models import Conversation, ModuleAccessLog
+from app.models import Conversation, ModuleAccessDaily
 from app.schemas import (
     DailyStatsItem,
     ModuleAccessRequest,
@@ -38,10 +41,12 @@ from app.schemas import (
 )
 from app.stats.aggregator import (
     PLATFORM_KEY,
+    active_users,
+    actual_users,
     aggregate_window,
-    distinct_users,
     today_in_tz,
 )
+from app.stats.recorder import record_access
 
 router = APIRouter(prefix="/v1", tags=["stats"])
 
@@ -63,14 +68,12 @@ async def record_module_access(
     user: GuipUserInfo = Depends(get_guip_user_info),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    """前端进入模块时写入一条访问记录（埋点，每次进入 +1）。"""
-    db.add(
-        ModuleAccessLog(
-            session_type=body.session_type.value,
-            login_name=user.login_name,
-        )
-    )
-    await db.commit()
+    """前端进入模块时上报一次访问（埋点）。
+
+    不保存每次点击的原始记录：只把 ``module_access_daily`` 当天那一行
+    ``access_count`` +1，并在该用户当天首次进入时把 ``active_user_count`` +1。
+    """
+    await record_access(db, body.session_type.value, user.login_name)
     return {"ok": True}
 
 
@@ -80,12 +83,14 @@ async def stats_overview(
     db: AsyncSession = Depends(get_db),
 ) -> ModuleStatsOverview:
     """分模块返回访问数 / 会话数 / 对话轮数 / 用户数（累计口径，软删除不扣除）。"""
-    # 1) access_count：module_access_log 按 session_type 计数
+    # 1) access_count：module_access_daily 按 session_type 求和
+    #    （读按日聚合值，不再对逐次点击全表 COUNT）
     access_rows = (
         await db.execute(
-            select(ModuleAccessLog.session_type, func.count(ModuleAccessLog.id)).group_by(
-                ModuleAccessLog.session_type
-            )
+            select(
+                ModuleAccessDaily.session_type,
+                func.coalesce(func.sum(ModuleAccessDaily.access_count), 0),
+            ).group_by(ModuleAccessDaily.session_type)
         )
     ).all()
     access_map = {str(r[0]): int(r[1]) for r in access_rows}
@@ -117,8 +122,9 @@ async def stats_overview(
                 access_count=access_map.get(session_type, 0),
                 session_count=session_map.get(session_type, 0),
                 turn_count=turn_map.get(session_type, 0),
-                # 3) user_count：该模块去重用户数（口径 A，累计）
-                user_count=await distinct_users(db, session_type=session_type),
+                # 3) 活跃量（点击侧）/ 实际量（会话侧），各自独立统计不做并集。
+                active_user_count=await active_users(db, session_type=session_type),
+                actual_user_count=await actual_users(db, session_type=session_type),
             )
         )
 
@@ -126,8 +132,9 @@ async def stats_overview(
         "access_count": sum(m.access_count for m in modules),
         "session_count": sum(m.session_count for m in modules),
         "turn_count": sum(m.turn_count for m in modules),
-        # 跨模块整体去重，MUST NOT 为三个模块 user_count 之和。
-        "user_count": await distinct_users(db),
+        # 两个用户指标均为跨模块整体去重，MUST NOT 由三模块求和得到。
+        "active_user_count": await active_users(db),
+        "actual_user_count": await actual_users(db),
     }
     return ModuleStatsOverview(modules=modules, totals=totals)
 
@@ -144,8 +151,8 @@ async def stats_daily(
     ``daily`` 恰好含 n 天。
 
     每次请求实时聚合（无快照表）：窗口内一次性取数后在 Python 侧分桶，
-    查询量与天数无关。``user_count`` **不可加** —— 区间总数对整窗重新去重，
-    MUST NOT 由每日值求和。
+    查询量与天数无关。``actual_user_count`` **不可加** —— 区间总数对整窗重新
+    去重，MUST NOT 由每日值求和；``active_user_count`` 则相反，区间为逐日之和。
     """
     span = min(max(days, 1), MAX_DAYS)
     today = today_in_tz()
@@ -174,8 +181,9 @@ async def stats_daily(
                     access_count=platform["access_count"],
                     session_count=platform["session_count"],
                     turn_count=platform["turn_count"],
+                    active_user_count=platform["active_user_count"],
                     # 当天跨模块去重值（非三模块之和）
-                    user_count=platform["user_count"],
+                    actual_user_count=platform["actual_user_count"],
                     by_module=modules,
                 ),
             )
@@ -194,7 +202,9 @@ async def stats_daily(
         access_count=window[PLATFORM_KEY]["access_count"],
         session_count=window[PLATFORM_KEY]["session_count"],
         turn_count=window[PLATFORM_KEY]["turn_count"],
-        user_count=window[PLATFORM_KEY]["user_count"],
+        active_user_count=window[PLATFORM_KEY]["active_user_count"],
+        # 区间整体跨天去重值（非每日之和）
+        actual_user_count=window[PLATFORM_KEY]["actual_user_count"],
         by_module=by_module,
     )
     return StatsDailyResponse(

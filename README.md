@@ -165,10 +165,15 @@ cd frontend && npm install && npm run build
 
 | 指标 | 口径 | 数据源 |
 | --- | --- | --- |
-| 访问数 `access_count` | 每次进入模块 +1，累计（不按用户去重） | `module_access_log`（前端埋点写入） |
+| 访问数 `access_count` | 每次进入模块 +1，累计（不按用户去重） | `module_access_daily`（按日聚合，前端埋点写入） |
 | 会话数 `session_count` | 累计创建的 Session 数；**软删除不扣除**（不过滤 `deleted`） | `conversations` |
 | 对话轮数 `turn_count` | 累计产生的对话轮数；**软删除不扣除** | `conversations.turn_count` 求和 |
-| 用户数 `user_count` | **去重**用户数（`COUNT(DISTINCT login_name)`），口径为"使用过任一模块"；**不可加**，跨模块/跨天总数须重新去重 | `module_access_log.login_name` ∪ `conversations.login_name` |
+| 活跃量 `active_user_count` | 进入过模块的**去重用户数**（点击侧）；最小粒度（日 × 模块）内按人去重，**向上可加**（人次口径） | `module_access_daily` 聚合列；累计值来自 `module_access_user_mark` |
+| 实际量 `actual_user_count` | 产生过会话的**去重用户数**（会话侧）；跨模块/跨天**均去重、不可加** | `conversations.login_name` |
+
+> 两个用户指标**互不求并集**：点击侧只存每日数字、无身份信息，无法与
+> 会话侧求并集；且当天建会话的人几乎必然先进过模块页，两者高度重叠。
+> 纯浏览者（只进入未建会话）计入 `active_user_count`，不计入 `actual_user_count`。
 
 ### 读取：`GET /v1/stats/overview`
 
@@ -183,15 +188,16 @@ curl -s -H "X-User-Login-Name: <login>" http://localhost:8848/design_agent/v1/st
 ```json
 {
   "modules": [
-    {"key": "ui",     "session_type": "design-taste-frontend", "access_count": 12, "session_count": 5, "turn_count": 30, "user_count": 8},
-    {"key": "drawio", "session_type": "drawio-skill",          "access_count": 8,  "session_count": 3, "turn_count": 17, "user_count": 5},
-    {"key": "video",  "session_type": "hyperframes",           "access_count": 4,  "session_count": 2, "turn_count": 9,  "user_count": 4}
+    {"key": "ui",     "session_type": "design-taste-frontend", "access_count": 12, "session_count": 5, "turn_count": 30, "active_user_count": 8, "actual_user_count": 5},
+    {"key": "drawio", "session_type": "drawio-skill",          "access_count": 8,  "session_count": 3, "turn_count": 17, "active_user_count": 5, "actual_user_count": 3},
+    {"key": "video",  "session_type": "hyperframes",           "access_count": 4,  "session_count": 2, "turn_count": 9,  "active_user_count": 4, "actual_user_count": 2}
   ],
-  "totals": {"access_count": 24, "session_count": 10, "turn_count": 56, "user_count": 12}
+  "totals": {"access_count": 24, "session_count": 10, "turn_count": 56, "active_user_count": 12, "actual_user_count": 8}
 }
 ```
 
-> `totals.user_count` 为**跨模块整体去重**值，不等于三模块之和（同一用户可能使用多个模块）。
+> 累计口径下 `totals.active_user_count` / `totals.actual_user_count` 均为**跨模块整体去重**值，
+> 不等于三模块之和（同一用户可能使用多个模块）。
 
 ### 埋点：`POST /v1/stats/module-access`
 
@@ -204,8 +210,11 @@ curl -s -X POST -H "X-User-Login-Name: <login>" -H "Content-Type: application/js
 ```
 
 - 前端埋点实现：`frontend/src/modules/workspace/ModuleWorkspacePage.tsx` 挂载时 fire-and-forget 上报（失败静默，不阻塞导航），经统一客户端 `frontend/src/api/stats.ts`（`API_BASE_PATH=/design_agent`，自动注入身份头）。
-- `module_access_log` 表由后端启动时**显式幂等 DDL 迁移**自动创建（项目无 Alembic；见 `backend/app/main.py`），含 `(session_type, created_at)` 联合索引。
-- `access_count` 自埋点上线起累计，无历史数据；`session_count` / `turn_count` 自 `conversations` 即时可查（含历史数据）。
+- 埋点**不保存逐次点击记录**：每次进入只把 `module_access_daily` 当天那一行
+  `access_count` +1，并在该用户当天首次进入时 `active_user_count` +1（去重判定
+  靠 `module_access_user_mark.last_counted_day`，一行一个用户，恒定不增长）。
+- 两张统计表由后端启动时**显式幂等 DDL 迁移**自动创建（项目无 Alembic；见 `backend/app/main.py`）。
+- `access_count` / `active_user_count` 自埋点上线起累计，无历史数据；`session_count` / `turn_count` 自 `conversations` 即时可查（含历史数据）。
 
 ### 按日读取：`GET /v1/stats/daily?days=n`
 
@@ -220,17 +229,18 @@ curl -s -H "X-User-Login-Name: <login>" \
 {
   "range": {"days": 7, "start_date": "2026-08-26", "end_date": "2026-09-01"},
   "totals": {
-    "access_count": 100, "session_count": 40, "turn_count": 250, "user_count": 12,
+    "access_count": 100, "session_count": 40, "turn_count": 250,
+    "active_user_count": 80, "actual_user_count": 12,
     "by_module": [
-      {"key": "ui", "session_type": "design-taste-frontend", "access_count": 50, "session_count": 20, "turn_count": 130, "user_count": 8}
+      {"key": "ui", "session_type": "design-taste-frontend", "access_count": 50, "session_count": 20, "turn_count": 130, "active_user_count": 40, "actual_user_count": 8}
     ]
   },
   "daily": [
     {
       "date": "2026-08-26",
-      "totals": {"access_count": 10, "session_count": 4, "turn_count": 25, "user_count": 3},
+      "totals": {"access_count": 10, "session_count": 4, "turn_count": 25, "active_user_count": 8, "actual_user_count": 3},
       "by_module": [
-        {"key": "ui", "session_type": "design-taste-frontend", "access_count": 5, "session_count": 2, "turn_count": 12, "user_count": 2}
+        {"key": "ui", "session_type": "design-taste-frontend", "access_count": 5, "session_count": 2, "turn_count": 12, "active_user_count": 4, "actual_user_count": 2}
       ]
     }
   ]
@@ -238,11 +248,11 @@ curl -s -H "X-User-Login-Name: <login>" \
 ```
 
 - `days` 默认 7、上限 1000（超过按 1000 处理，不报错）；`daily` 恰好含 n 天，无数据的日期各项为 0。
-- **实时聚合，无快照表**：每次请求直接从 `module_access_log` / `conversations` / `conversation_turns` 聚合 —— **没有刷新端点、没有定时任务**，数据永远与原始表一致（新增数据无需任何操作即刻可见）。
-- **查询量与天数无关**：窗口内一次性取数（3 条查询）后在应用侧按「日期 × 模块」分桶，而非一天一天查。代价是成本正比于**窗口内数据量**，超大窗口（如 `days=1000` 且日活高）会变慢。
+- **实时聚合，无快照表**：每次请求直接从 `module_access_daily` / `module_access_user_mark` / `conversations` / `conversation_turns` 聚合 —— **没有刷新端点、没有定时任务**，数据永远与原始表一致（新增数据无需任何操作即刻可见）。
+- **查询量与天数无关**：窗口内一次性取数（访问 / 会话 / 轮次各 1 条查询）后在应用侧按「日期 × 模块」分桶，而非一天一天查。访问侧按 `day` 主键范围扫描，代价与点击次数无关。
 - 归日时区固定 `Asia/Shanghai`；窗口边界与时间戳折算都在 **Python 侧**完成，不使用数据库特有日期函数（保证 PostgreSQL 与测试用 SQLite 行为一致）。
-- 按日统计依赖三个时间范围索引 `module_access_log(created_at)`、`conversations(created_at)`、`conversation_turns(started_at)`，由后端启动时的**显式幂等 DDL** 创建 —— `create_all` 不会给已存在的表补索引，必须显式创建。
-- ⚠️ **`user_count` 不可加**：`totals.user_count` 是在整个窗口内重新 `COUNT(DISTINCT)` 得到的，不等于每日值之和（同一用户 3 天都活跃 → 每天各 1，区间仍为 1）。
+- 按日统计依赖两个时间范围索引 `conversations(created_at)`、`conversation_turns(started_at)`，由后端启动时的**显式幂等 DDL** 创建 —— `create_all` 不会给已存在的表补索引，必须显式创建。
+- ⚠️ **两个用户指标的可加性不同**：`active_user_count`（活跃量）**可加**，区间为逐日之和（人次口径）；`actual_user_count`（实际量）**不可加**，区间在整个窗口内跨天去重（同一用户 3 天都实际使用 → 每天各 1，区间仍为 1）。
 - ⚠️ **按日 `turn_count` 与累计口径算法不同**：按日数的是 `conversation_turns` 行数（按 `started_at` 归日），而 `/v1/stats/overview` 的累计口径是 `SUM(conversations.turn_count)`；二者可能因中断 / 崩溃轮次存在偏差，上线后需对账。
 
 ## 测试

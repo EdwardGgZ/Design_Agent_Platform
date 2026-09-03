@@ -1,7 +1,8 @@
 """共享 fixtures：内存 SQLite + 覆盖 get_db 的 ASGI 客户端。
 
 stats 路由测试不触碰真实 PostgreSQL / MinIO / warm pool：
-- 用 aiosqlite 内存库（StaticPool）承载 module_access_log / conversations 表；
+- 用 aiosqlite 内存库（StaticPool）承载 module_access_daily / module_access_user_mark
+  / conversations 表；
 - 通过 ``app.dependency_overrides`` 覆盖 ``app.deps.get_db``；
 - 用 ``httpx.ASGITransport`` 直接调用 ASGI 应用（不触发 lifespan，避免连真实 DB）。
 """

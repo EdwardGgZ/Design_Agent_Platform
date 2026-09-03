@@ -28,46 +28,52 @@ async def lifespan(app: FastAPI):
     except Exception as exc:
         logger.warning("自动建表跳过: %s", exc)
 
-    # 显式幂等迁移：module_access_log（分模块使用统计的埋点表）。
-    # 项目无 Alembic，本表不依赖 create_all 隐式建表，用幂等 DDL 显式保证
-    # 表与索引存在（可安全重复执行，重启不报错）。
-    try:
-        from sqlalchemy import text as sa_text
-
-        async with db_engine.begin() as conn:
-            await conn.execute(
-                sa_text(
-                    """
-                    CREATE TABLE IF NOT EXISTS module_access_log (
-                        id BIGSERIAL PRIMARY KEY,
-                        session_type VARCHAR(32) NOT NULL,
-                        login_name VARCHAR(128) NOT NULL,
-                        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-                    )
-                    """
-                )
-            )
-            await conn.execute(
-                sa_text(
-                    "CREATE INDEX IF NOT EXISTS ix_module_access_log_session_created "
-                    "ON module_access_log (session_type, created_at)"
-                )
-            )
-        logger.info("module_access_log 迁移就绪")
-    except Exception as exc:
-        logger.warning("module_access_log 迁移跳过: %s", exc)
-
-    # 显式幂等迁移：按日统计（GET /v1/stats/daily）所需的三个时间范围索引。
-    # 注意 ``create_all`` **只建缺失的表，不会给已存在的表补索引**，所以这三个
-    # 索引必须显式创建（项目无 Alembic）。按日统计按时间窗口扫描，且不带
-    # login_name / session_type 前缀，既有复合索引无法命中。
+    # 显式幂等迁移：模块访问的按日聚合表（access_count / active_user_count 数据源）
+    # 与用户去重标记表（累计活跃量 active_user_count 数据源）。项目无 Alembic，
+    # 用幂等 DDL
+    # 显式保证表存在（可安全重复执行，重启不报错）。
+    #
+    # 取代原 module_access_log（一行一次点击，无上界增长）：现在每次进入模块
+    # 只原子累加一个数字，行数只随天数增长（一天最多 3 行，约 1.1k 行/年）；
+    # 用户去重标记一行一个用户，恒定不增长。
     try:
         from sqlalchemy import text as sa_text
 
         async with db_engine.begin() as conn:
             for ddl in (
-                "CREATE INDEX IF NOT EXISTS ix_module_access_log_created_at "
-                "ON module_access_log (created_at)",
+                """
+                CREATE TABLE IF NOT EXISTS module_access_daily (
+                    day DATE NOT NULL,
+                    session_type VARCHAR(32) NOT NULL,
+                    access_count BIGINT NOT NULL DEFAULT 0,
+                    active_user_count BIGINT NOT NULL DEFAULT 0,
+                    PRIMARY KEY (day, session_type)
+                )
+                """,
+                """
+                CREATE TABLE IF NOT EXISTS module_access_user_mark (
+                    session_type VARCHAR(32) NOT NULL,
+                    login_name VARCHAR(128) NOT NULL,
+                    last_counted_day DATE NOT NULL,
+                    PRIMARY KEY (session_type, login_name)
+                )
+                """,
+            ):
+                await conn.execute(sa_text(ddl))
+        logger.info("模块访问统计表迁移就绪")
+    except Exception as exc:
+        logger.warning("模块访问统计表迁移跳过: %s", exc)
+
+    # 显式幂等迁移：按日统计（GET /v1/stats/daily）所需的时间范围索引。
+    # 注意 ``create_all`` **只建缺失的表，不会给已存在的表补索引**，所以这两个
+    # 索引必须显式创建（项目无 Alembic）。按日统计按时间窗口扫描，且不带
+    # login_name / session_type 前缀，既有复合索引无法命中。
+    # （模块访问侧已改为按 day 主键范围扫描，不再需要额外索引。）
+    try:
+        from sqlalchemy import text as sa_text
+
+        async with db_engine.begin() as conn:
+            for ddl in (
                 "CREATE INDEX IF NOT EXISTS ix_conversations_created_at "
                 "ON conversations (created_at)",
                 "CREATE INDEX IF NOT EXISTS ix_conversation_turns_started_at "
