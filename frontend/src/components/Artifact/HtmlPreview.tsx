@@ -418,28 +418,36 @@ export function HtmlPreview({
           背景取 --app-surface-alt（原型 .toolbar 的 --surface-2 层），与下方画布
           形成「面板 / 次级面板 / 画布」三级层次；此前与卡片同色，融为一体。 */}
       <div
+        data-html-preview-toolbar
         // v2 原型 .toolbar 为 height 58 / padding 0 18 / gap 12；但产物面板由
         // 58% 收窄为 50% 后该尺寸在中等窗口下会挤不下（控件被裁/触发横向滚动）。
         // 故整体等比缩小约 15%：height 50 / padding 0 12 / gap 8，各控件同比例收敛
         //（见下方 itemPadding、胶囊内边距与按钮尺寸），保持原型观感与可点面积。
-        className="border-line bg-raised flex flex-none items-center border-b [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        className="border-line bg-raised flex flex-none items-center border-b"
         // 空间不足时横向滚动而非裁剪：原型用 overflow:hidden，窄屏会直接裁掉
-        // 最右侧的缩放控件（功能性损失），故保留 auto 并隐藏滚动条。
+        // 最右侧的缩放控件（功能性损失），故保留 auto。滚动条改为可见的
+        // 细条（此前 scrollbar-width:none + ::-webkit-scrollbar:hidden 会让人
+        // 完全看不出可滚动，缩放被切掉时表现为「显示不全/被遮住」）。
         style={{
           overflowX: 'auto',
           height: 50,
           minHeight: 50,
           paddingLeft: 12,
           paddingRight: 12,
-          gap: 8,
+          gap: 6,
+          scrollbarWidth: 'thin',
+          scrollbarColor: 'rgba(100,116,139,.35) transparent',
         }}
       >
-        {/* 视图组：原型 7px 18px / 14 → 5px 13px / 13 */}
+        {/* 细滚动条样式（内联 <style>，避免影响全局） */}
+        <style>{`div[data-html-preview-toolbar]::-webkit-scrollbar{height:6px}div[data-html-preview-toolbar]::-webkit-scrollbar-thumb{background:rgba(100,116,139,.3);border-radius:3px}div[data-html-preview-toolbar]::-webkit-scrollbar-track{background:transparent}`}</style>
+        {/* 视图组：原型 7px 18px / 14 → 5px 11px / 13（较旧 13px 再收窄，
+            让整条工具栏在中宽面板下免横向滚动，缩放控件完整可见） */}
         <Segmented
           items={VIEWS}
           activeKey={view}
           onSelect={setView}
-          itemPadding="5px 13px"
+          itemPadding="5px 11px"
           itemFontSize={13}
         />
         {/* 分隔线：原型 .divider 1×26px → 1×20px（配合更矮的工具栏） */}
@@ -452,24 +460,24 @@ export function HtmlPreview({
         <span className="flex-none text-[11px]" style={{ color: PROTO_COLOR.text3 }}>
           设备
         </span>
-        {/* 设备组：原型 7px 12px / 13 / 图标 15·17 → 5px 9px / 12 / 图标 13·15 */}
+        {/* 设备组：原型 7px 12px / 13 / 图标 15·17 → 5px 8px / 12 / 图标 13·15 */}
         <Segmented
           items={deviceItems}
           activeKey={device}
           onSelect={selectDevice}
-          itemPadding="5px 9px"
+          itemPadding="5px 8px"
           itemFontSize={12}
         />
-        {/* 「分辨率」胶囊：原型 padding 6/12、字号 13 → 4/9、字号 12 */}
+        {/* 「分辨率」胶囊：原型 padding 6/12、字号 13 → 3/8、字号 12 */}
         <div
           className="flex flex-none items-center whitespace-nowrap"
           style={{
             background: PROTO_COLOR.surface,
             border: `1px solid ${PROTO_COLOR.border}`,
-            padding: '4px 9px',
+            padding: '3px 8px',
             borderRadius: 8,
             fontSize: 12,
-            gap: 5,
+            gap: 4,
           }}
         >
           <span style={{ color: PROTO_COLOR.text2 }}>分辨率</span>
@@ -510,7 +518,7 @@ export function HtmlPreview({
           </button>
           <span
             className="text-center font-semibold tabular-nums"
-            style={{ minWidth: 44, fontSize: 12, color: PROTO_COLOR.text1 }}
+            style={{ minWidth: 40, fontSize: 12, color: PROTO_COLOR.text1 }}
           >
             {zoomPct}%
           </span>
