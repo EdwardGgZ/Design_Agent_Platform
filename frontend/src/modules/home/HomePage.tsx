@@ -63,10 +63,10 @@ export function HomePage() {
     <section className="page-home view-fade-in">
       {/* 标题区（hero） */}
       <section className="hero">
-        <div className="hero-eyebrow">
+        {/* <div className="hero-eyebrow">
           <span className="dot" />
           <span>交通银行 · AI设计创作平台</span>
-        </div>
+        </div> */}
         <h1 className="home-title">
           设计智能体<span className="accent">工作台</span>
         </h1>

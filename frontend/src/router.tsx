@@ -33,7 +33,9 @@ function PlatformLayout() {
     >
       <AppHeader />
       <ErrorBanner />
-      {/* 内容区：占据 header 之下全部空间；超出时在本区域内滚动（滚动条出现在 header 下方） */}
+      {/* 内容区：占据 header 之下全部空间；超出时在内容区滚动（滚动条出现在最右侧）。
+       * workspace 页 page-detail 是 height: 100%，不会撑高本容器，所以工作台页面无滚动；
+   * homepage 等内容可能更高的页面，超出后滚动条在本容器最右侧出现。 */}
       <div
         style={{
           flex: 1,
@@ -42,6 +44,7 @@ function PlatformLayout() {
           flexDirection: 'column',
           backgroundColor: 'rgb(235, 245, 251)',
           overflowY: 'auto',
+          overflowX: 'hidden',
         }}
       >
         <Suspense fallback={<PageFallback />}>

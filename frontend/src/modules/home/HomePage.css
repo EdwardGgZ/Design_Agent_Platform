@@ -10,21 +10,26 @@
 .page-home {
   position: relative;
   z-index: 1;
+  width: 100%;
   max-width: 1200px;
   margin: 0 auto;
-  padding: 64px 48px 80px;
-  min-height: auto;
-  display: block;
-  flex: none;
-  justify-content: flex-start;
+  padding: clamp(36px, 5vw, 64px) clamp(20px, 3.6vw, 48px) clamp(28px, 4vw, 48px);
+  /* min-height 让内容不足时铺满父容器（无滚动）；
+   * 内容超出（卡片变多行 / 屏幕太小）时不限制高度，
+   * 由 PlatformLayout 内容区滚动（滚动条在页面最右侧）。 */
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
   text-align: left;
 }
 
 /* ===== 标题区 ===== */
 .hero {
   text-align: center;
-  margin-bottom: 56px;
+  margin-bottom: clamp(28px, 4vw, 56px);
   animation: homeFadeInUp 0.8s ease both;
+  flex-shrink: 0;
 }
 
 .hero-eyebrow {
@@ -50,7 +55,7 @@
 }
 
 .home-title {
-  font-size: 48px;
+  font-size: clamp(32px, 3.6vw, 48px);
   font-weight: 900;
   color: #0D2B5C;
   letter-spacing: 2px;
@@ -89,10 +94,12 @@
 .module-grid {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
-  gap: 28px;
-  margin-bottom: 48px;
-  flex: none;
-  max-height: none;
+  gap: clamp(16px, 2vw, 28px);
+  margin-bottom: 32px;
+  /* 不强行 flex: 1：让卡片按内容自然高度撑开，
+   * 浏览器放大缩放 / 内容变化时卡片不会被压缩；屏幕很高时由 .page-home 的
+   * min-height 100% + 内部 padding 控制上下间距，避免内容堆顶 */
+  align-content: start;
 }
 
 /* ===== 功能卡片 ===== */
@@ -101,7 +108,7 @@
   background: #FFFFFF;
   border: 1.5px solid #F0EDE6;
   border-radius: 20px;
-  padding: 36px 32px 32px;
+  padding: clamp(24px, 2.6vw, 36px) clamp(22px, 2.4vw, 32px) clamp(24px, 2.6vw, 32px);
   cursor: default;
   transition: all 0.35s cubic-bezier(0.4, 0, 0.2, 1);
   overflow: hidden;
@@ -109,6 +116,11 @@
   flex-direction: column;
   box-shadow: none;
   animation: homeFadeInUp 0.8s ease both;
+  /* 最小高度兜底：保证标题/副标题/描述/按钮始终完整可见；
+   * 用 clamp 在普通屏 (~280px) 与大屏 (~340px) 之间平滑过渡。
+   * 浏览器放大缩放时：视口缩小 → grid 自然高度下降 → 但卡片 min-height 保证不被压垮，
+   * 内容超出部分由 PlatformLayout 内容区滚动（最右侧滚动条）。 */
+  min-height: clamp(280px, 32vh, 340px);
 }
 .module-card:nth-child(1) { animation-delay: 0.1s; }
 .module-card:nth-child(2) { animation-delay: 0.2s; }
@@ -171,14 +183,14 @@
 
 /* ===== 卡片图标（HTML .card-icon） ===== */
 .card-icon {
-  width: 64px;
-  height: 64px;
+  width: clamp(52px, 5vw, 64px);
+  height: clamp(52px, 5vw, 64px);
   border-radius: 14px;
   background: #E8F0FB;
   display: flex;
   align-items: center;
   justify-content: center;
-  margin-bottom: 24px;
+  margin-bottom: clamp(16px, 1.6vw, 24px);
   transition: all 0.35s ease;
   position: relative;
   z-index: 1;
@@ -186,8 +198,8 @@
   padding: 0;
 }
 .card-icon svg {
-  width: 32px;
-  height: 32px;
+  width: 60%;
+  height: 60%;
   stroke: #1B5BA8;
   stroke-width: 1.8;
   fill: none;
@@ -241,19 +253,19 @@
 
 .card-tag {
   display: inline-block;
-  font-size: 11px;
+  font-size: clamp(11px, 0.78vw, 12px);
   font-weight: 500;
   color: #E08A3C;
   background: #FDF3E7;
   padding: 3px 10px;
   border-radius: 100px;
   letter-spacing: 0.5px;
-  margin-bottom: 12px;
+  margin-bottom: clamp(8px, 0.9vw, 12px);
   align-self: flex-start;
 }
 
 .card-title {
-  font-size: 22px;
+  font-size: clamp(18px, 1.6vw, 22px);
   font-weight: 700;
   color: #1A1F36;
   margin-bottom: 8px;
@@ -262,18 +274,18 @@
 }
 
 .card-subtitle {
-  font-size: 13px;
+  font-size: clamp(12px, 0.95vw, 13px);
   font-weight: 500;
   color: #1B5BA8;
-  margin-bottom: 14px;
+  margin-bottom: clamp(10px, 1.1vw, 14px);
   letter-spacing: 0.3px;
 }
 
 .card-desc {
-  font-size: 14px;
+  font-size: clamp(13px, 1vw, 14px);
   line-height: 1.75;
   color: #6B7280;
-  margin-bottom: 28px;
+  margin-bottom: clamp(18px, 2vw, 28px);
   flex: 1;
 }
 
@@ -282,11 +294,11 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  padding: 10px 22px;
+  padding: clamp(8px, 0.8vw, 10px) clamp(18px, 1.8vw, 22px);
   background: transparent;
   border: 1.5px solid #1B5BA8;
   border-radius: 8px;
-  font-size: 14px;
+  font-size: clamp(13px, 1vw, 14px);
   font-weight: 500;
   color: #1B5BA8;
   cursor: pointer;
@@ -327,9 +339,11 @@
 .footer-hint {
   text-align: center;
   animation: homeFadeInUp 0.8s ease 0.5s both;
+  flex-shrink: 0;
+  padding-top: 8px;
 }
 .footer-hint p {
-  font-size: 13px;
+  font-size: clamp(12px, 0.95vw, 13px);
   color: #9CA3AF;
   letter-spacing: 0.3px;
   display: inline-flex;
@@ -381,7 +395,7 @@
     margin-right: auto;
   }
   .page-home {
-    padding: 48px 24px 64px;
+    padding: 24px;
   }
   .home-title {
     font-size: 36px;

@@ -2,9 +2,9 @@
 // 默认收起（宽 0）、展开至 50%（min 360px），新产物轮到达由上层 ModuleWorkspacePage
 // 自动展开；一个会话多轮产物时，轮次选择在标题栏以 TurnSelect 下拉呈现。
 
-import { useEffect, useRef, useState } from 'react';
 import { artifactStreamUrl, downloadArtifact, saveArtifact } from '../../api/sessions';
 import { extractErrorDetail } from '../../api/client';
+import { useEffect, useRef, useState } from 'react';
 import { HtmlPreview } from '../../components/Artifact/HtmlPreview';
 import { VideoModuleIcon } from '../../shared/icons';
 import { MediaPlayer } from './MediaPlayer';
