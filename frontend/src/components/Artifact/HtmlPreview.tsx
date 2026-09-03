@@ -1,13 +1,25 @@
 // html 产物预览（原型页面设计域专用）：顶层「预览 / 源码」两个独立视图，
 // 预览视图内再做三端设备切换（网页 1440 / 平板 768 / 手机 375）。
-// 预览画布按设备基准宽度渲染 iframe，读取其文档真实高度后整体等比缩放到容器
-// 宽度 —— 视觉结果与在浏览器同宽度窗口下打开一致（等价于浏览器 zoom out，非
-// 响应式重排），卡片宽高比即网页宽高比，不会被拉长或留白；
+// 预览画布按设备基准宽度渲染 iframe，整体等比缩放 —— 视觉结果与在浏览器同
+// 宽度窗口下打开一致（等价于浏览器 zoom out，非响应式重排），卡片宽高比即
+// 网页宽高比，不会被拉长或留白；
 // 源码视图独立撑满内容区，不参与设备宽度约束。
 // 右栏产物面板 / 空间弹窗嵌入传 compact（隐藏下载按钮，高度随内容伸缩）。
+//
+// v2 布局（参照 产物预览界面原型v2.html）：单行工具栏（视图分段 + 设备分段 +
+// 分辨率 + 缩放控件）、画布区（浏览器仿制栏 + iframe，顶部对齐）、底部状态栏。
+// 缩放可手动调（±0.1，0.2~2.0），切换设备或首次测量到可视区时自动适配。
 
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Code2, Eye, Monitor, Smartphone, Tablet } from 'lucide-react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
+import { Minus, Plus } from 'lucide-react';
 import { artifactSourceUrl, artifactStreamUrl } from '../../api/sessions';
 import { DownloadButton } from './DownloadButton';
 
@@ -18,26 +30,134 @@ import { DownloadButton } from './DownloadButton';
  * 会与 iframe 高度形成正反馈（越高→内容越高→越高），画布会被无限拉长。
  */
 const DEVICES = [
-  { key: 'web', label: '网页', width: 1440, height: 900, Icon: Monitor },
-  { key: 'tablet', label: '平板', width: 768, height: 1024, Icon: Tablet },
-  { key: 'phone', label: '手机', width: 375, height: 812, Icon: Smartphone },
+  { key: 'web', label: '网页', width: 1440, height: 900, iconSize: 15 },
+  { key: 'tablet', label: '平板', width: 768, height: 1024, iconSize: 17 },
+  { key: 'phone', label: '手机', width: 375, height: 812, iconSize: 15 },
 ] as const;
 
-/** 顶层视图：预览（含三端切换）与源码各自独立成视图。 */
+/** 顶层视图：预览（含三端切换）与源码各自独立成视图。
+ *  纯文字、无图标 —— 对齐 v2 原型 .seg（其 HTML 按钮内只有文字）。 */
 const VIEWS = [
-  { key: 'preview', label: '预览', Icon: Eye },
-  { key: 'source', label: '源码', Icon: Code2 },
+  { key: 'preview', label: '预览' },
+  { key: 'source', label: '源码' },
 ] as const;
 
 type DeviceKey = (typeof DEVICES)[number]['key'];
 type ViewKey = (typeof VIEWS)[number]['key'];
+
+/**
+ * v2 原型（产物预览界面原型v2.html）的精确色值，集中定义便于整体维护。
+ *
+ * 工具栏按需求像素级对齐原型，故不走 --app-* 令牌 —— 预览区是独立悬浮窗口，
+ * 原型为其定义了一套自成体系的表面色。代价：换主题时该区保持原型观感，不随
+ * 主题联动。若日后要回到令牌方案，只改此对象即可，无需翻找各处样式。
+ */
+const PROTO_COLOR = {
+  /** .seg / .device 槽底 —— 未激活按钮为 transparent，视觉上透出此色 */
+  track: '#e9ebef',
+  /** --surface：激活按钮白底、胶囊白底 */
+  surface: '#ffffff',
+  /** --border：胶囊与缩放按钮边框 */
+  border: '#e7e8ec',
+  /** --border-strong：分隔线 */
+  borderStrong: '#d6d8dd',
+  /** --text-1：激活按钮文字、强调数字 */
+  text1: '#1c1f26',
+  /** --text-2：未激活按钮文字、胶囊次级文字 */
+  text2: '#5f6472',
+  /** --text-3：「设备」「缩放」label */
+  text3: '#9aa0ad',
+} as const;
+
+/**
+ * 设备图标：直接沿用 v2 原型的 SVG 路径。
+ * lucide 的 Tablet / Smartphone 形状与原型不同（平板缺底部横线与 home 圆点、
+ * 手机为 width=14 x=5 而非 width=10 x=7），故不使用图标库，按原型逐路径还原。
+ */
+function DeviceIcon({
+  device,
+  size,
+  className,
+}: {
+  device: DeviceKey;
+  size: number;
+  className?: string;
+}) {
+  const svg = {
+    className,
+    width: size,
+    height: size,
+    viewBox: '0 0 24 24',
+    fill: 'none',
+    stroke: 'currentColor',
+    strokeWidth: 2,
+    strokeLinecap: 'round' as const,
+    strokeLinejoin: 'round' as const,
+  };
+  if (device === 'web') {
+    return (
+      <svg {...svg}>
+        <rect x="2" y="3" width="20" height="14" rx="2" />
+        <line x1="8" y1="21" x2="16" y2="21" />
+        <line x1="12" y1="17" x2="12" y2="21" />
+      </svg>
+    );
+  }
+  if (device === 'tablet') {
+    return (
+      <svg {...svg}>
+        <rect x="3.5" y="2.5" width="17" height="19" rx="2" />
+        <line x1="9.5" y1="20.5" x2="14.5" y2="20.5" />
+        <circle cx="12" cy="19" r="1.3" fill="currentColor" stroke="none" />
+      </svg>
+    );
+  }
+  return (
+    <svg {...svg}>
+      <rect x="7" y="2" width="10" height="20" rx="2" />
+      <circle cx="12" cy="19" r="1" />
+    </svg>
+  );
+}
+
+/** 浏览器仿制栏高度（px）：三个窗口圆点 + 地址条，随画布整体缩放。 */
+const MINI_BAR_H = 32;
+/** 画布区内边距（px）：缩放适配时按可用空间扣除此值。 */
+const STAGE_PAD = 18;
+/** 缩放步进与边界。 */
+const ZOOM_STEP = 0.1;
+const ZOOM_MIN = 0.2;
+const ZOOM_MAX = 2;
 
 /** 消息内嵌模式的源码视图高度（较原 320px 放大，便于多读几行）。 */
 const INLINE_CANVAS_H = 560;
 /** 嵌入模式的最小高度：源码视图撑满内容区需要确定高度，短网页预览也据此居中。 */
 const COMPACT_MIN_H = 480;
 
-/** 源码视图：独立撑满内容区，深色代码块呈现（不受三端宽度约束）。 */
+const clampZoom = (v: number) => Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, v));
+
+/** 按可视区等比适配：宽高同时取较小值，画布完整可见，留 2% 余量。 */
+function fitZoom(availW: number, availH: number, w: number, h: number): number {
+  if (availW <= 0 || availH <= 0) return 1;
+  return clampZoom(Math.min(availW / w, availH / h) * 0.98);
+}
+
+/**
+ * 源码视图配色 —— 对齐 v2 原型 #codeView / .ln：
+ *   容器 #0f172a 底 + #cbd5e1 字，13px / 行高 1.75 / padding 20px 24px
+ *   .ln  行号 #475569（不可选中）
+ * 不做语法着色：统一用前景色，仅行号以弱化色区分。
+ */
+const CODE_COLOR = {
+  bg: '#0f172a',
+  fg: '#cbd5e1',
+  line: '#475569',
+} as const;
+
+/**
+ * 源码视图：无标题栏（对齐 v2 原型 #codeView —— 直接是深色代码区，上方没有
+ * 任何标题行），逐行渲染行号，不做语法着色，独立撑满内容区。
+ */
 function SourcePanel({ src, compact = false }: { src: string; compact?: boolean }) {
   const [code, setCode] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -62,24 +182,127 @@ function SourcePanel({ src, compact = false }: { src: string; compact?: boolean 
     };
   }, [src]);
 
+  const lines = useMemo(() => (code === null ? null : code.split('\n')), [code]);
+
   return (
     <div
       className={`flex flex-col overflow-hidden${compact ? ' min-h-0 flex-1' : ''}`}
       style={compact ? undefined : { height: INLINE_CANVAS_H }}
     >
-      <div className="border-line bg-surface flex items-center justify-between border-b px-3 py-1.5">
-        <span className="text-muted text-xs">HTML 源码</span>
-        {code !== null && (
-          <span className="text-muted text-[11px] tabular-nums">{(code.length / 1024).toFixed(1)} KB</span>
-        )}
-      </div>
       {error ? (
         <div className="text-err px-3 py-2 text-xs">{error}</div>
       ) : (
-        <pre className="html-source-code min-h-0 flex-1 overflow-auto px-3 py-2 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap">
-          {code ?? '加载中…'}
-        </pre>
+        <div
+          className="min-h-0 flex-1 overflow-auto font-mono"
+          style={{
+            background: CODE_COLOR.bg,
+            color: CODE_COLOR.fg,
+            fontSize: 13,
+            lineHeight: 1.75,
+            padding: '20px 24px',
+          }}
+        >
+          {lines === null
+            ? '加载中…'
+            : lines.map((text, i) => (
+                <div key={i}>
+                  {/* 行号：弱化色 + 不可选中，避免复制代码时把行号一起带走。
+                      代码正文统一用前景色，不做语法着色。 */}
+                  <span
+                    className="select-none"
+                    style={{ color: CODE_COLOR.line, paddingRight: 14 }}
+                  >
+                    {i + 1}
+                  </span>
+                  {text}
+                </div>
+              ))}
+        </div>
       )}
+    </div>
+  );
+}
+
+/**
+ * 分段控件：灰底槽 + 白色激活滑块。
+ * 逐项对齐 v2 原型 .seg / .device：
+ *   槽    —— background #e9ebef、radius 10px、padding 3px、gap 0（按钮紧邻）
+ *   按钮  —— 无边框、radius 8px、transition all .15s、white-space nowrap
+ *   激活  —— 白底 + text-1 + font-weight 600 + shadow 0 1px 3px rgba(16,24,40,.08)
+ * 两组仅内边距与字号不同（视图组 7/18px·14px，设备组 7/12px·13px），由
+ * itemPadding / itemFontSize 区分；图标尺寸由各条目自带（平板 17，其余 15）。
+ */
+function Segmented<K extends string>({
+  items,
+  activeKey,
+  onSelect,
+  itemPadding,
+  itemFontSize,
+}: {
+  items: readonly {
+    key: K;
+    label: string;
+    Icon?: (p: { size: number; className?: string }) => ReactNode;
+    iconSize?: number;
+  }[];
+  activeKey: K;
+  onSelect: (key: K) => void;
+  /** 按钮内边距（v2 原型：视图组 7px 18px，设备组 7px 12px）。 */
+  itemPadding: string;
+  /** 按钮字号 px（v2 原型：视图组 14，设备组 13）。 */
+  itemFontSize: number;
+}) {
+  return (
+    <div
+      className="flex flex-none items-center rounded-[10px] p-[3px]"
+      // 槽底取原型 --chip-bg #e9ebef（偏蓝的中性灰）。此前用令牌 10% 混合得
+      // #e9e9eb，B 通道差 4，与原型并排可见轻微色偏。
+      style={{ background: PROTO_COLOR.track }}
+    >
+      {items.map(({ key, label, Icon, iconSize = 15 }) => {
+        const isActive = activeKey === key;
+        return (
+          <button
+            key={key}
+            type="button"
+            onClick={() => onSelect(key)}
+            className="flex flex-none items-center rounded-lg border-none whitespace-nowrap transition-all duration-150"
+            style={{
+              padding: itemPadding,
+              fontSize: itemFontSize,
+              gap: Icon ? 5 : undefined,
+              // 未激活：transparent，透出槽色 #e9ebef（原型 .seg button）
+              // 激活：白底 + text-1 + font-weight 600 + 原型阴影
+              // 阴影精确取原型值；Tailwind 的 shadow-sm 与之不同（更小的模糊与透明度）
+              background: isActive ? PROTO_COLOR.surface : 'transparent',
+              color: isActive ? PROTO_COLOR.text1 : PROTO_COLOR.text2,
+              fontWeight: isActive ? 600 : undefined,
+              boxShadow: isActive ? '0 1px 3px rgba(16,24,40,0.08)' : 'none',
+            }}
+          >
+            {/* flex-none：防止图标在窄容器里被挤压变形 */}
+            {Icon && <Icon size={iconSize} className="flex-none" />}
+            {label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/** 浏览器仿制栏：窗口三色圆点 + 地址条（装饰性语义色，不随主题变化）。 */
+function MiniBar({ label }: { label: string }) {
+  return (
+    <div
+      className="border-line bg-raised flex flex-none items-center gap-2 border-b px-3"
+      style={{ height: MINI_BAR_H }}
+    >
+      <span className="h-[10px] w-[10px] flex-none rounded-full" style={{ background: '#fb7185' }} />
+      <span className="h-[10px] w-[10px] flex-none rounded-full" style={{ background: '#fbbf24' }} />
+      <span className="h-[10px] w-[10px] flex-none rounded-full" style={{ background: '#34d399' }} />
+      <div className="bg-base text-muted h-5 max-w-[340px] flex-1 overflow-hidden rounded-md px-2 text-[11px] leading-5 whitespace-nowrap">
+        {label}
+      </div>
     </div>
   );
 }
@@ -97,58 +320,221 @@ export function HtmlPreview({
   const src = artifactStreamUrl(sid, turnIndex);
   const [view, setView] = useState<ViewKey>('preview');
   const [device, setDevice] = useState<DeviceKey>('web');
-  const stageRef = useRef<HTMLDivElement>(null);
-  const [stageW, setStageW] = useState(0);
+  const [zoom, setZoom] = useState(1);
+  const [loaded, setLoaded] = useState(false);
+  // 画布可视区尺寸（已扣除内边距），用于自动适配缩放
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const [avail, setAvail] = useState({ w: 0, h: 0 });
+  // 用户是否手动调过缩放：调过后不再被自动适配覆盖，直到切换设备
+  const userAdjustedRef = useRef(false);
 
   const active = DEVICES.find((d) => d.key === device) ?? DEVICES[0];
   const { width: deviceWidth, height: deviceHeight } = active;
+  // 画布总高 = 仿制栏 + 视口高度；分辨率指示的是 iframe 视口，不含仿制栏
+  const frameW = deviceWidth;
+  const frameH = MINI_BAR_H + deviceHeight;
 
-  // 画布宽度：面板宽度变化（展开/收起、窗口缩放）时重算缩放比
+  // 测量画布可视区：面板展开/收起、窗口缩放时重算
   useLayoutEffect(() => {
     if (view !== 'preview') return;
-    const el = stageRef.current;
+    const el = viewportRef.current;
     if (!el) return;
-    const measure = () => setStageW((prev) => (prev === el.clientWidth ? prev : el.clientWidth));
+    const measure = () => {
+      const w = el.clientWidth - STAGE_PAD * 2;
+      const h = el.clientHeight - STAGE_PAD * 2;
+      setAvail((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+    };
     measure();
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
   }, [view]);
 
-  // 只缩不放：容器窄于基准宽度时整体等比缩小（等同于浏览器 zoom out），
-  // 容器宽于基准宽度时按 1:1 呈现，避免放大失真。
-  const scale = stageW > 0 ? Math.min(1, stageW / deviceWidth) : 1;
-  const ready = view === 'preview' && stageW > 0;
-  // 画布尺寸 = 设备视口 × 缩放比：宽高同比例，卡片即浏览器窗口的等比缩小版
-  const stageH = Math.round(deviceHeight * scale);
+  // 自动适配：首次测量到尺寸或切换设备时贴合可视区；用户手动调过则保持其选择
+  useEffect(() => {
+    if (view !== 'preview') return;
+    if (userAdjustedRef.current) return;
+    if (avail.w <= 0 || avail.h <= 0) return;
+    setZoom(fitZoom(avail.w, avail.h, frameW, frameH));
+  }, [view, avail.w, avail.h, frameW, frameH]);
+
+  const selectDevice = useCallback((key: DeviceKey) => {
+    // 换设备即重新贴合（清除手动缩放标记）
+    userAdjustedRef.current = false;
+    setDevice(key);
+    // iframe 带 key={device}，切换设备会重新挂载并重载页面：
+    // 视口尺寸变了，需让页面按新视口重新布局与播放入场动画。若不重载，
+    // 页面动画在首次加载时早已播完，切换后只剩静态终态（看起来「没有动画」）。
+    // 重载期间状态栏显示「加载中…」。
+    setLoaded(false);
+  }, []);
+
+  const zoomBy = useCallback((delta: number) => {
+    userAdjustedRef.current = true;
+    setZoom((z) => clampZoom(Number((z + delta).toFixed(2))));
+  }, []);
+
+  const ready = view === 'preview' && avail.w > 0;
+  const zoomPct = Math.round(zoom * 100);
+  // 占位尺寸 = 画布 × 缩放比，使滚动区域与视觉一致，不产生多余空白或遮挡
+  const holderW = Math.round(frameW * zoom);
+  const holderH = Math.round(frameH * zoom);
+  // 为设备项挂上原型 SVG 图标（定义在 DEVICES 之外，避免静态数组里塞 JSX）
+  const deviceItems = DEVICES.map((d) => ({
+    ...d,
+    Icon: (p: { size: number; className?: string }) => (
+      <DeviceIcon device={d.key} size={p.size} className={p.className} />
+    ),
+  }));
 
   return (
     <div
-      className={`border-line bg-raised flex flex-col overflow-hidden rounded-lg border${
-        compact ? ' m-auto w-full' : ' mt-2'
+      // 卡片根：对齐 v2 原型 .proto —— 白底（--app-surface）+ 16px 圆角 +
+      // 原型阴影 0 10px 30px rgba(22,28,45,.10)，悬浮窗口观感。
+      // 阴影取原型精确值：Tailwind 的 shadow-lg/xl 模糊与透明度都与之不同。
+      className={`border-line bg-surface flex flex-col overflow-hidden border${
+        // self-stretch：右栏 .video-preview-body 为 align-items:center 的 flex 容器，
+        // 内容决定高度的卡片会被垂直居中，在画布上方留出大块空白；stretch 让卡片
+        // 撑满内容区高度、画布紧贴工具栏。弹窗父容器为非 flex block，此属性不
+        // 生效，行为不变（仍由 minHeight 下限 + 内容高度决定）。
+        compact ? ' w-full self-stretch' : ' mt-2'
       }`}
-      // 嵌入模式高度由内容决定（保证等比）；给出下限，使源码视图也能撑满内容区
-      style={compact ? { minHeight: COMPACT_MIN_H } : undefined}
+      style={{
+        borderRadius: 16,
+        boxShadow: '0 10px 30px rgba(22,28,45,0.10)',
+        // 嵌入模式高度由内容决定（保证等比）；给出下限，使源码视图也能撑满内容区
+        ...(compact ? { minHeight: COMPACT_MIN_H } : null),
+        // contain: paint — 对齐原型 .proto 的 overflow:hidden 语义。任何子
+        // 元素（包括 iframe 卡片的圆角阴影、画布区溢出）都被裁剪在卡片根边
+        // 界内，绝不会延伸到状态栏或卡片外。比依赖 flex 高度计算更可靠：
+        // flex-1 在右栏 abs 定位容器里偶尔拿不到剩余高度，会让 iframe 直接
+        // 撑开卡片根，把状态栏挤到底部仍画在卡片之外的几何位置。
+        contain: 'paint',
+      }}
     >
-      {/* 顶层：预览 / 源码 视图切换 */}
-      <div className="border-line flex items-center gap-1 border-b px-2 py-1.5">
-        <div className="flex items-center gap-0.5">
-          {VIEWS.map(({ key, label, Icon }) => (
-            <button
-              key={key}
-              type="button"
-              title={label}
-              onClick={() => setView(key)}
-              className={`flex items-center gap-1 rounded px-2 py-1 text-xs ${
-                view === key ? 'bg-accent/10 text-accent' : 'text-muted hover:text-fg'
-              }`}
-            >
-              <Icon size={13} />
-              {label}
-            </button>
-          ))}
+      {/* 单行工具栏：视图 | 设备 + 分辨率 | 缩放
+          背景取 --app-surface-alt（原型 .toolbar 的 --surface-2 层），与下方画布
+          形成「面板 / 次级面板 / 画布」三级层次；此前与卡片同色，融为一体。 */}
+      <div
+        // 对齐 v2 原型 .toolbar：height 58px + padding 0 18px + gap 12px。
+        // 高度固定后垂直居中由 items-center 承担，不再用 py 撑开（此前 8px 内边距
+        // 使整条偏矮、gap 8px 也偏紧，是观感与原型不符的原因之一）。
+        className="border-line bg-raised flex flex-none items-center border-b [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        // 空间不足时横向滚动而非裁剪：原型用 overflow:hidden，窄屏会直接裁掉
+        // 最右侧的缩放控件（功能性损失），故保留 auto 并隐藏滚动条。
+        style={{
+          overflowX: 'auto',
+          height: 58,
+          minHeight: 58,
+          paddingLeft: 18,
+          paddingRight: 18,
+          gap: 12,
+        }}
+      >
+        {/* 视图组：padding 7px 18px / 字号 14（原型 .seg） */}
+        <Segmented
+          items={VIEWS}
+          activeKey={view}
+          onSelect={setView}
+          itemPadding="7px 18px"
+          itemFontSize={14}
+        />
+        {/* 分隔线：原型 .divider —— 1×26px，--border-strong #d6d8dd */}
+        <span
+          aria-hidden
+          className="h-[26px] w-px flex-none"
+          style={{ background: PROTO_COLOR.borderStrong }}
+        />
+        {/* 「设备」弱化 label：原型 .lbl —— 12px / --text-3 #9aa0ad */}
+        <span className="flex-none text-[12px]" style={{ color: PROTO_COLOR.text3 }}>
+          设备
+        </span>
+        {/* 设备组：padding 7px 12px / 字号 13（原型 .device，因带图标而更紧凑） */}
+        <Segmented
+          items={deviceItems}
+          activeKey={device}
+          onSelect={selectDevice}
+          itemPadding="7px 12px"
+          itemFontSize={13}
+        />
+        {/* 「分辨率」胶囊：原型 .res —— 白底 + 1px --border + 9px 圆角 + 6/12px
+            内边距 + 13px 字号，内嵌「分辨率」次级文字 + 加粗的「1440 × 900」。 */}
+        <div
+          className="flex flex-none items-center whitespace-nowrap"
+          style={{
+            background: PROTO_COLOR.surface,
+            border: `1px solid ${PROTO_COLOR.border}`,
+            padding: '6px 12px',
+            borderRadius: 9,
+            fontSize: 13,
+            gap: 6,
+          }}
+        >
+          <span style={{ color: PROTO_COLOR.text2 }}>分辨率</span>
+          <b className="font-semibold tabular-nums" style={{ color: PROTO_COLOR.text1 }}>
+            {deviceWidth} × {deviceHeight}
+          </b>
         </div>
-        <div className="ml-auto flex items-center gap-1">
+        <span
+          aria-hidden
+          className="h-[26px] w-px flex-none"
+          style={{ background: PROTO_COLOR.borderStrong }}
+        />
+        {/* 「缩放」弱化 label：同「设备」—— 12px / --text-3 #9aa0ad */}
+        <span className="flex-none text-[12px]" style={{ color: PROTO_COLOR.text3 }}>
+          缩放
+        </span>
+        {/* 缩放胶囊：原型 .zoom —— 32×32 圆角按钮 + 52px 等宽百分比，
+            按钮 hover 时边框/文字变 accent，禁用态透明度降低。 */}
+        <div className="flex flex-none items-center" style={{ gap: 4 }}>
+          <button
+            type="button"
+            onClick={() => zoomBy(-ZOOM_STEP)}
+            disabled={zoom <= ZOOM_MIN}
+            aria-label="缩小"
+            title="缩小"
+            className="hover:border-accent hover:text-accent flex flex-none items-center justify-center disabled:opacity-40"
+            style={{
+              width: 32,
+              height: 32,
+              background: PROTO_COLOR.surface,
+              border: `1px solid ${PROTO_COLOR.border}`,
+              borderRadius: 9,
+              fontSize: 17,
+              lineHeight: 1,
+              color: PROTO_COLOR.text2,
+            }}
+          >
+            <Minus size={15} />
+          </button>
+          <span
+            className="text-center font-semibold tabular-nums"
+            style={{ minWidth: 52, fontSize: 13, color: PROTO_COLOR.text1 }}
+          >
+            {zoomPct}%
+          </span>
+          <button
+            type="button"
+            onClick={() => zoomBy(ZOOM_STEP)}
+            disabled={zoom >= ZOOM_MAX}
+            aria-label="放大"
+            title="放大"
+            className="hover:border-accent hover:text-accent flex flex-none items-center justify-center disabled:opacity-40"
+            style={{
+              width: 32,
+              height: 32,
+              background: PROTO_COLOR.surface,
+              border: `1px solid ${PROTO_COLOR.border}`,
+              borderRadius: 9,
+              fontSize: 17,
+              lineHeight: 1,
+              color: PROTO_COLOR.text2,
+            }}
+          >
+            <Plus size={15} />
+          </button>
+        </div>
+        <div className="ml-auto flex flex-none items-center gap-1">
           {!compact && <DownloadButton sid={sid} turnIndex={turnIndex} />}
         </div>
       </div>
@@ -157,57 +543,94 @@ export function HtmlPreview({
         <SourcePanel src={artifactSourceUrl(sid, turnIndex)} compact={compact} />
       ) : (
         <>
-          {/* 预览：三端设备切换 + 当前基准宽度与缩放比 */}
-          <div className="border-line flex items-center gap-1 border-b px-2 py-1.5">
-            <div className="flex items-center gap-0.5">
-              {DEVICES.map(({ key, label, width, height, Icon }) => (
-                <button
-                  key={key}
-                  type="button"
-                  title={`${label}（${width}×${height}）`}
-                  onClick={() => setDevice(key)}
-                  className={`flex items-center gap-1 rounded px-2 py-1 text-xs ${
-                    device === key ? 'bg-accent/10 text-accent' : 'text-muted hover:text-fg'
-                  }`}
-                >
-                  <Icon size={13} />
-                  {label}
-                </button>
-              ))}
-            </div>
-            <span className="text-muted ml-auto text-[11px] tabular-nums">
-              {deviceWidth}×{deviceHeight} · {Math.round(scale * 100)}%
-            </span>
-          </div>
-
-          {/* 预览画布：iframe 按设备基准宽度渲染后整体等比缩放 */}
+          {/* 画布区：顶部对齐 + 内部滚动，超高时在此滚动而非挤动外层布局 */}
           <div
-            ref={stageRef}
-            className="bg-base relative w-full overflow-hidden"
-            style={{ height: stageH }}
+            ref={viewportRef}
+            className={`bg-base min-h-0 w-full overflow-auto${compact ? ' flex-1' : ''}`}
+            style={{
+              padding: STAGE_PAD,
+              // 预留滚动条槽位：避免滚动条出现/消失导致可视宽度抖动、缩放反复重算
+              scrollbarGutter: 'stable',
+              ...(compact ? undefined : { height: INLINE_CANVAS_H }),
+            }}
           >
             {ready && (
+              // overflow:hidden 是此处的关键（此前遗漏）：
+              // transform:scale() 只改变视觉尺寸，**不改变布局尺寸** —— 内层
+              // frame 的布局盒子仍为 frameW×frameH（如 1440×932），远超 holder
+              // 的 holderW×holderH（如 720×466）。没有 overflow 时，该布局盒子
+              // 连同 shadow-lg 阴影（向下偏移 10px + 模糊 15px）会溢出 holder，
+              // 沿画布区向下蔓延并压在状态栏上，表现为左下角/右下角被圆角阴影
+              // 遮住。此前的 contain:paint 与 z-index 均无法解决，因为问题出在
+              // 布局盒子溢出，而非层叠顺序或绘制裁剪。
               <div
-                style={{ width: Math.round(deviceWidth * scale), marginInline: 'auto' }}
+                className="mx-auto"
+                style={{ width: holderW, height: holderH, overflow: 'hidden' }}
               >
                 <div
-                  className="border-line bg-surface overflow-hidden rounded-xl border shadow-lg"
+                  className="border-line bg-surface flex flex-col overflow-hidden rounded-xl border shadow-lg"
                   style={{
-                    width: deviceWidth,
-                    height: deviceHeight,
-                    transform: `scale(${scale})`,
+                    width: frameW,
+                    height: frameH,
+                    transform: `scale(${zoom})`,
                     transformOrigin: 'top left',
+                    // 对齐 v2 原型 #frame：position+z-index=1
+                    position: 'relative',
+                    zIndex: 1,
                   }}
                 >
+                  <MiniBar label={`第 ${turnIndex + 1} 轮产物`} />
                   <iframe
+                    // key 绑定设备：切换设备时重新挂载 iframe，页面重新加载，
+                    // 使入场动画（CSS keyframes / JS 动效）在新视口下重头播放。
+                    // 不重载的话页面仅在首次加载时播一次动画，切换后只剩终态。
+                    key={device}
                     title="产物预览"
                     src={src}
-                    className="h-full w-full border-0"
+                    className="w-full flex-none border-0"
+                    style={{ height: deviceHeight }}
+                    onLoad={() => setLoaded(true)}
                     sandbox="allow-scripts allow-same-origin allow-popups allow-forms"
                   />
                 </div>
               </div>
             )}
+          </div>
+
+          {/* 底部状态栏：渲染状态 / 缩放 / 设备与视口尺寸。
+              完整对齐 v2 原型 .statusbar：height 30px / padding 0 18px /
+              font-size 12px / gap 16px / color --text-3。
+              padding 0 18px 尤为关键：卡片根圆角为 16px，若左右内边距小于
+              16px（此前为 12px），状态栏两端内容会落进圆角裁剪区被切掉 ——
+              这正是左下角绿点与右下角尺寸文字被裁的原因。原型取 18px > 16px，
+              内容自然避开圆角。
+              另加不透明背景与 z-index=2：确保画布内容意外溢出也不透出。 */}
+          <div
+            className="border-line flex flex-none items-center border-t"
+            style={{
+              height: 30,
+              minHeight: 30,
+              padding: '0 18px',
+              gap: 16,
+              fontSize: 12,
+              color: PROTO_COLOR.text3,
+              position: 'relative',
+              zIndex: 2,
+              background: PROTO_COLOR.surface,
+            }}
+          >
+            <span className="flex items-center whitespace-nowrap">
+              <span
+                className="mr-1.5 inline-block h-[7px] w-[7px] rounded-full"
+                style={{ background: loaded ? '#34d399' : 'var(--app-border)' }}
+              />
+              {loaded ? '渲染完成' : '加载中…'}
+            </span>
+            <span className="whitespace-nowrap tabular-nums">缩放 {zoomPct}%</span>
+            <span className="flex-1" />
+            <span className="whitespace-nowrap tabular-nums">
+              {active.label} · {deviceWidth} × {deviceHeight}
+            </span>
           </div>
         </>
       )}

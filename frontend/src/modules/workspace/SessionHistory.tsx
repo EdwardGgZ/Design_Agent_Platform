@@ -24,6 +24,8 @@ export interface SessionHistoryProps {
   onNewSession?: () => void;
   /** 创建会话进行中（按钮 loading）。 */
   creating?: boolean;
+  /** 收起面板（产物预览展开时）：宽度归零让位给对话区，关闭预览后恢复。 */
+  collapsed?: boolean;
 }
 
 /** 会话状态圆点：live 呼吸绿点，其余空心灰点。 */
@@ -37,7 +39,11 @@ function StatusDot({ status }: { status: string }) {
   );
 }
 
-export function SessionHistory({ onNewSession, creating = false }: SessionHistoryProps) {
+export function SessionHistory({
+  onNewSession,
+  creating = false,
+  collapsed = false,
+}: SessionHistoryProps) {
   const navigate = useNavigate();
   const location = useLocation();
   const agent = getAgentByRoute(location.pathname);
@@ -59,7 +65,36 @@ export function SessionHistory({ onNewSession, creating = false }: SessionHistor
   };
 
   return (
-    <aside className="panel-history" aria-label="历史会话">
+    <aside
+      className="panel-history"
+      aria-label="历史会话"
+      // 收起时宽度归零，把空间让给对话区（panel-chat 为 flex:1，自然左移贴边）。
+      //
+      // 内联 style 而非工具类的原因：demo.css 在 index.css 中于 Tailwind 之后
+      // import，同为单类选择器时后者胜出，.panel-history 的固定 240px 会覆盖
+      // 任何 Tailwind 宽度类。展开态不设内联值，继续走 demo.css 的响应式断点。
+      //
+      // visibility 收尾：宽度动画走完后置 hidden，一次性隔离鼠标、键盘 Tab 与
+      // 读屏（比 aria-hidden + pointer-events 更彻底，且规避「aria-hidden 内含
+      // 可聚焦元素」的反模式）。延迟 0.35s 与 --transition-panel 时长一致。
+      style={
+        collapsed
+          ? {
+              width: 0,
+              minWidth: 0,
+              borderRightWidth: 0,
+              opacity: 0,
+              visibility: 'hidden',
+              transition:
+                'width var(--transition-panel), min-width var(--transition-panel), border-width var(--transition-panel), opacity var(--transition-panel), visibility 0s linear 0.35s',
+            }
+          : {
+              visibility: 'visible',
+              transition:
+                'width var(--transition-panel), min-width var(--transition-panel), border-width var(--transition-panel), opacity var(--transition-panel), visibility 0s',
+            }
+      }
+    >
       <div className="panel-history-header">
         <button
           type="button"

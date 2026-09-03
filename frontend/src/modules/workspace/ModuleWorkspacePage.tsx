@@ -502,7 +502,12 @@ export function ModuleWorkspacePage() {
       // 不可见的 WS 状态测试钩子（e2e 依赖，视觉零影响）
       data-ws-status={wsStatus}
     >
-      <SessionHistory onNewSession={() => void createSession()} creating={creating} />
+      {/* 产物预览展开时收起会话列表：三域统一，对话区随之左移占满 */}
+      <SessionHistory
+        onNewSession={() => void createSession()}
+        creating={creating}
+        collapsed={previewOpen}
+      />
 
       <div className="panel-chat">
         {session && currentId ? (
