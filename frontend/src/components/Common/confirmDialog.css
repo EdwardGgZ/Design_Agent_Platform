@@ -1,0 +1,138 @@
+/* ConfirmDialog 弹框样式（参考图片设计）
+ * change: confirm-dialog-styling — 卡片化容器、居中标题、蓝色主按钮。
+ * 仅修改样式，不触碰组件方法逻辑。
+ */
+
+/* ---------- 容器：覆盖 ModalShell 默认卡片外观 ----------
+ * div[...] 提高特异性（高于 ModalShell 的 w-full / max-w-md class），
+ * 以可靠覆写默认宽度。width 收紧到 400px。 */
+div[data-testid='confirm-dialog'] {
+  width: min(400px, 100%);
+  max-width: 400px;
+  background: #ffffff;
+  border: 1px solid rgba(15, 23, 42, 0.04);
+  border-radius: 14px;
+  padding: 24px 28px 20px;
+  box-shadow:
+    0 20px 60px rgba(15, 23, 42, 0.12),
+    0 4px 12px rgba(15, 23, 42, 0.06);
+  font-family: var(--font-stack, ui-sans-serif, system-ui, sans-serif);
+}
+
+/* ---------- 标题：居中、加粗、深色 ---------- */
+.confirm-dialog-title {
+  margin: 0;
+  text-align: center;
+  font-size: 17px;
+  line-height: 1.5;
+  font-weight: 600;
+  color: #1f2937;
+  letter-spacing: 0.2px;
+}
+
+/* ---------- 描述：居中、灰色、行高宽松 ---------- */
+.confirm-dialog-message {
+  margin: 10px 0 0;
+  text-align: center;
+  font-size: 14px;
+  line-height: 1.7;
+  color: #6b7280;
+}
+
+/* ---------- 按钮区域：底部两端分布 ---------- */
+.confirm-dialog-actions {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  margin-top: 20px;
+}
+
+/* ---------- 取消按钮：白底灰边 ---------- */
+.confirm-dialog-cancel-btn {
+  flex: 1;
+  background: #ffffff;
+  border: 1px solid #e2e6ec;
+  border-radius: 8px;
+  padding: 8px 14px;
+  font-size: 14px;
+  font-weight: 500;
+  color: #1f2937;
+  cursor: pointer;
+  transition:
+    border-color 0.15s ease,
+    background-color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+
+.confirm-dialog-cancel-btn:hover {
+  border-color: #9ca3af;
+  background-color: #f9fafb;
+}
+
+.confirm-dialog-cancel-btn:active {
+  background-color: #f3f4f6;
+}
+
+.confirm-dialog-cancel-btn:focus-visible {
+  outline: none;
+  border-color: #1a56db;
+  box-shadow: 0 0 0 3px rgba(26, 86, 219, 0.18);
+}
+
+/* ---------- 确认按钮：蓝色渐变主按钮 ---------- */
+.confirm-dialog-confirm-btn {
+  flex: 1;
+  background: linear-gradient(135deg, #1a56db 0%, #2563eb 100%);
+  border: none;
+  border-radius: 8px;
+  padding: 8px 14px;
+  font-size: 14px;
+  font-weight: 500;
+  color: #ffffff;
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgba(26, 86, 219, 0.28);
+  transition:
+    transform 0.1s ease,
+    box-shadow 0.15s ease,
+    filter 0.15s ease;
+}
+
+.confirm-dialog-confirm-btn:hover {
+  box-shadow: 0 6px 18px rgba(26, 86, 219, 0.36);
+  filter: brightness(1.04);
+}
+
+.confirm-dialog-confirm-btn:active {
+  transform: translateY(1px);
+  box-shadow: 0 2px 8px rgba(26, 86, 219, 0.28);
+}
+
+.confirm-dialog-confirm-btn:focus-visible {
+  outline: none;
+  box-shadow:
+    0 0 0 3px rgba(26, 86, 219, 0.28),
+    0 4px 14px rgba(26, 86, 219, 0.28);
+}
+
+/* ---------- 窄屏适配 ---------- */
+@media (max-width: 480px) {
+  div[data-testid='confirm-dialog'] {
+    margin: 0 16px;
+    padding: 20px 20px 16px;
+    border-radius: 12px;
+  }
+
+  .confirm-dialog-title {
+    font-size: 16px;
+  }
+
+  .confirm-dialog-message {
+    font-size: 13px;
+  }
+
+  .confirm-dialog-actions {
+    gap: 8px;
+    margin-top: 16px;
+  }
+}

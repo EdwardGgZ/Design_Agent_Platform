@@ -85,11 +85,19 @@ def _sanitize_filename(name: str) -> str:
 def _attachment_disposition(name: str) -> str:
     """attachment 的 Content-Disposition：兼容中文等非 ASCII 文件名。
 
-    `filename=` 只放 ASCII 安全回退（防头部注入，见 _sanitize_filename）；
+    `filename=` 只放 **ASCII** 安全回退（HTTP 头必须 latin-1 可编码；原实现用
+    _sanitize_filename，其 `[^\\w\\-.]` 中的 `\\w` 在 Python 3 匹配中文等 Unicode
+    字符，导致 filename=\"我的作品.html\" 直接含中文 → starlette 以 latin-1 编码
+    头部时抛 UnicodeEncodeError（下载 500 根因）。此处改回退名为纯 ASCII）；
     真实文件名（UTF-8）走 RFC 5987 `filename*=UTF-8''<percent-encoded>`，
     浏览器下载时可保留中文名；纯 ASCII 名保持原行为不变。
     """
-    fallback = _sanitize_filename(name) or "artifact"
+    fallback = name.encode("ascii", "ignore").decode("ascii")
+    if not fallback:  # 全中文文件名 → 通用 ASCII 兜底
+        fallback = "artifact"
+    # 前缀可能被滤空（如「欢送.html」→「.html」），补一个可读主干
+    if fallback.startswith("."):
+        fallback = f"artifact{fallback}"
     if name.isascii():
         return f'attachment; filename="{fallback}"'
     return f"attachment; filename=\"{fallback}\"; filename*=UTF-8''{quote(name, safe='')}"

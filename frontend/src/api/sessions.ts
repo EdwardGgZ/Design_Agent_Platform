@@ -152,11 +152,12 @@ export function savedArtifactStreamUrl(sid: string, turnIndex: number): string {
   return savedArtifactUrl(sid, turnIndex, 'stream');
 }
 
-/** 触发浏览器下载收藏产物。 */
+/** 触发浏览器下载收藏产物：文件名同 downloadArtifact —— 交给服务端
+ *  Content-Disposition（收藏接口同样返回 attachment + 真实文件名）。 */
 export function downloadSavedArtifact(sid: string, turnIndex: number, filename?: string): void {
   const a = document.createElement('a');
   a.href = savedArtifactUrl(sid, turnIndex);
-  a.download = filename || `${sid}_${turnIndex}.bin`;
+  if (filename) a.download = filename;
   document.body.appendChild(a);
   a.click();
   a.remove();
@@ -170,11 +171,18 @@ export function artifactSourceUrl(sid: string, turnIndex: number): string {
 /**
  * 触发浏览器下载产物：<a download> 直链由浏览器流式落盘
  *（不再 fetch→blob 全量内存缓冲；A2/C1）。
+ *
+ * 不设 a.download（除非调用方显式传 filename）：后端下载接口已带正确的
+ * Content-Disposition: attachment; filename="<真实文件名>"（如 index.html /
+ * diagram.svg / output.mp4），显式 a.download 会覆盖服务端文件名 —— 此前
+ * 兜底写成 .mp4，导致 HTML/SVG 产物也存成 .mp4 无法打开。
+ * 跨域下载场景下 a.download 本就被忽略（同源策略），走服务端文件名最稳。
  */
 export function downloadArtifact(sid: string, turnIndex: number, filename?: string): void {
   const a = document.createElement('a');
   a.href = artifactUrl(sid, turnIndex);
-  a.download = filename || `${sid}_${turnIndex}.mp4`;
+  // 仅当调用方确知目标文件名时显式命名；默认交给 Content-Disposition
+  if (filename) a.download = filename;
   document.body.appendChild(a);
   a.click();
   a.remove();

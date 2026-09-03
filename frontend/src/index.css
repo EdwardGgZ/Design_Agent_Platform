@@ -13,9 +13,9 @@
   --app-border: #e2e6ec;
   --app-text: #1f2937;
   --app-text-muted: #6b7280;
-  --app-accent: #1a56db;
+  --app-accent: rgb(74, 124, 247);
   --app-accent-fg: #ffffff;
-  --app-success: #16a34a;
+  --app-success: rgb(102, 204, 153);
   --app-warning: #d97706;
   --app-error: #dc2626;
   --app-assistant-bubble: #ffffff;
@@ -45,6 +45,32 @@ body,
 body {
   @apply bg-base text-fg antialiased;
   font-family: var(--font-stack, ui-sans-serif, system-ui, sans-serif);
+}
+
+/*
+ * PlatformLayout 内容区滚动条（router.tsx）：全宽滚动容器 → 滚动条贴视口最右侧，
+ * 内部 .page-home 通过 max-width + margin auto 保持居中。
+ * 浅色样式：与页面浅蓝背景融合，悬停时稍深提示可滚动。
+ */
+.platform-content {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(27, 91, 168, 0.12) transparent;
+}
+.platform-content::-webkit-scrollbar {
+  width: 8px;
+}
+.platform-content::-webkit-scrollbar-track {
+  background: transparent;
+}
+.platform-content::-webkit-scrollbar-thumb {
+  background: rgba(27, 91, 168, 0.12);
+  border-radius: 8px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+.platform-content::-webkit-scrollbar-thumb:hover {
+  background: rgba(27, 91, 168, 0.18);
+  background-clip: padding-box;
 }
 
 /* 流式回复的打字光标动画 */

@@ -9,6 +9,7 @@ import type { AgentDescriptor } from '../../platform/types';
 import { moduleIconFor } from '../../shared/moduleIcon';
 import { ModelSelector } from './ModelSelector';
 import { PolicySelector } from '../../components/Chat/PolicySelector';
+import './startView.css';
 
 export interface StartViewProps {
   /** 当前能力域描述符（hero 文案与示例提示词来源）。 */
@@ -46,7 +47,7 @@ export function StartView({ agent, disabled, onFirstMessage }: StartViewProps) {
         <p className="start-desc">{agent.description}</p>
       </div>
 
-      <div className="start-options">
+      {/* <div className="start-options">
         <div className="start-option-item">
           <span className="start-option-label">模型</span>
           <ModelSelector disabled={disabled} />
@@ -56,7 +57,7 @@ export function StartView({ agent, disabled, onFirstMessage }: StartViewProps) {
           <span className="start-option-label">执行策略</span>
           <PolicySelector disabled={disabled} />
         </div>
-      </div>
+      </div> */}
 
       <form
         className="chat-input empty-composer"
@@ -70,7 +71,7 @@ export function StartView({ agent, disabled, onFirstMessage }: StartViewProps) {
           value={text}
           disabled={disabled}
           placeholder={`描述您的需求，开始${agent.title}创作…`}
-          rows={2}
+          rows={3}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.shiftKey) {
@@ -79,21 +80,25 @@ export function StartView({ agent, disabled, onFirstMessage }: StartViewProps) {
             }
           }}
         />
-        <button
-          type="submit"
-          className="btn-send"
-          disabled={disabled || !text.trim()}
-          aria-label="发送"
-        >
-          {disabled ? <Loader2 size={16} className="spin" /> : <SendHorizontal size={16} />}
-        </button>
+        <div className="composer-toolbar">
+          <ModelSelector disabled={disabled} />
+          <PolicySelector disabled={disabled} />
+          <button
+            type="submit"
+            className="btn-send"
+            disabled={disabled || !text.trim()}
+            aria-label="发送"
+          >
+            {disabled ? <Loader2 size={16} className="spin" /> : <SendHorizontal size={16} />}
+          </button>
+        </div>
       </form>
 
       {agent.examples && agent.examples.length > 0 && (
         <div className="start-examples" style={{ marginTop: 4 }}>
           <span className="start-examples-label">
             <Sparkles size={13} />
-            试试这样开始
+            试试这样开始：
           </span>
           <div className="start-examples-chips">
             {agent.examples.map((example) => (

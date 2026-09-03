@@ -1,0 +1,418 @@
+/* ===========================================================
+ * 主页（依据「饺小创 Dumpling Work」HTML 主内容区视觉）。
+ * 包含：hero（标题区） / cards-grid（卡片网格） / feature-card（功能卡片） /
+ *       footer-hint（底部提示）。
+ * 保留 React 端 className 命名（home-title / module-grid / module-card），
+ * 仅按 HTML 视觉重写样式并新增 HTML 对应的子元素命名。
+ * =========================================================== */
+
+/* ===== 主内容区 ===== */
+.page-home {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: clamp(24px, 2vw, 40px) clamp(20px, 3.6vw, 48px) 0;
+  /* min-height 让内容不足时铺满父容器（无滚动）；
+   * 内容超出（卡片变多行 / 屏幕太小）时不限制高度，
+   * 由 PlatformLayout 内容区滚动（滚动条在页面最右侧）。 */
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  text-align: left;
+}
+
+/* ===== 标题区 ===== */
+.hero {
+  text-align: center;
+  margin-bottom: clamp(16px, 2vw, 28px);
+  animation: homeFadeInUp 0.8s ease both;
+  flex-shrink: 0;
+}
+
+.hero-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 16px;
+  background: #E8F0FB;
+  border-radius: 100px;
+  font-size: 12px;
+  font-weight: 500;
+  color: #1B5BA8;
+  letter-spacing: 1px;
+  margin-bottom: 24px;
+}
+
+.hero-eyebrow .dot {
+  width: 6px;
+  height: 6px;
+  background: #E08A3C;
+  border-radius: 50%;
+  animation: homePulse 2s ease-in-out infinite;
+}
+
+.home-title {
+  font-size: clamp(32px, 3.6vw, 48px);
+  font-weight: 900;
+  color: #0D2B5C;
+  letter-spacing: 2px;
+  line-height: 1.2;
+  margin-bottom: 16px;
+  text-align: center;
+}
+.home-title .accent {
+  color: #E08A3C;
+  position: relative;
+}
+.home-title .accent::after {
+  content: '';
+  position: absolute;
+  bottom: 4px;
+  left: 0;
+  right: 0;
+  height: 8px;
+  background: #FDF3E7;
+  z-index: -1;
+  border-radius: 4px;
+}
+
+.home-subtitle {
+  font-size: 16px;
+  font-weight: 400;
+  color: #6B7280;
+  letter-spacing: 0.5px;
+  max-width: 480px;
+  margin: 0 auto 0;
+  line-height: 1.7;
+  text-align: center;
+}
+
+/* ===== 卡片网格 ===== */
+.module-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: clamp(16px, 2vw, 28px);
+  margin-bottom: 32px;
+  /* 不强行 flex: 1：让卡片按内容自然高度撑开，
+   * 浏览器放大缩放 / 内容变化时卡片不会被压缩；屏幕很高时由 .page-home 的
+   * min-height 100% + 内部 padding 控制上下间距，避免内容堆顶 */
+  align-content: start;
+}
+
+/* ===== 功能卡片 ===== */
+.module-card {
+  position: relative;
+  background: #FFFFFF;
+  border: 1.5px solid #F0EDE6;
+  border-radius: 20px;
+  padding: clamp(24px, 2.6vw, 36px) clamp(22px, 2.4vw, 32px) clamp(24px, 2.6vw, 32px);
+  cursor: default;
+  transition: all 0.35s cubic-bezier(0.4, 0, 0.2, 1);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  box-shadow: none;
+  animation: homeFadeInUp 0.8s ease both;
+  /* 最小高度兜底：保证标题/副标题/描述/按钮始终完整可见；
+   * 用 clamp 在普通屏 (~280px) 与大屏 (~340px) 之间平滑过渡。
+   * 浏览器放大缩放时：视口缩小 → grid 自然高度下降 → 但卡片 min-height 保证不被压垮，
+   * 内容超出部分由 PlatformLayout 内容区滚动（最右侧滚动条）。 */
+  min-height: clamp(280px, 32vh, 340px);
+}
+.module-card:nth-child(1) { animation-delay: 0.1s; }
+.module-card:nth-child(2) { animation-delay: 0.2s; }
+.module-card:nth-child(3) { animation-delay: 0.3s; }
+.module-card:nth-child(4) { animation-delay: 0.4s; }
+
+.module-card::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 4px;
+  background: linear-gradient(90deg, #1B5BA8, #E08A3C);
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform 0.4s ease;
+  z-index: 2;
+}
+.module-card::after {
+  content: '';
+  position: absolute;
+  top: -60px;
+  right: -60px;
+  width: 160px;
+  height: 160px;
+  border-radius: 50%;
+  background: radial-gradient(circle, #E8F0FB 0%, transparent 70%);
+  opacity: 0;
+  transition: opacity 0.4s ease;
+  pointer-events: none;
+}
+
+.module-card:hover {
+  transform: translateY(-8px);
+  box-shadow: 0 12px 40px rgba(26, 31, 54, 0.12);
+  border-color: #1B5BA8;
+}
+.module-card:hover::before {
+  transform: scaleX(1);
+}
+.module-card:hover::after {
+  opacity: 1;
+}
+.module-card:hover .card-icon {
+  transform: scale(1.08) rotate(-3deg);
+  background: #1B5BA8;
+}
+.module-card:hover .card-icon svg {
+  stroke: #FFFFFF;
+}
+.module-card:hover .card-btn {
+  background: #1B5BA8;
+  color: #FFFFFF;
+  border-color: #1B5BA8;
+}
+.module-card:hover .card-btn svg {
+  transform: translateX(4px);
+}
+
+/* ===== 卡片图标（HTML .card-icon） ===== */
+.card-icon {
+  width: clamp(52px, 5vw, 64px);
+  height: clamp(52px, 5vw, 64px);
+  border-radius: 14px;
+  background: #E8F0FB;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: clamp(16px, 1.6vw, 24px);
+  transition: all 0.35s ease;
+  position: relative;
+  z-index: 1;
+  flex-shrink: 0;
+  padding: 0;
+}
+.card-icon svg {
+  width: 60%;
+  height: 60%;
+  stroke: #1B5BA8;
+  stroke-width: 1.8;
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: all 0.35s ease;
+  margin-bottom: 0;
+  color: #1B5BA8;
+}
+/* 在主页 grid 内覆盖原 demo.css 的渐变背景，统一 HTML 视觉 */
+.module-grid .card-icon.icon-ui,
+.module-grid .card-icon.icon-drawio,
+.module-grid .card-icon.icon-video,
+.module-grid .card-icon.icon-space {
+  background: #E8F0FB;
+}
+/* hover 时统一变深蓝（HTML 风格），覆盖 demo.css 中的渐变 */
+.module-grid .module-card:hover .card-icon.icon-ui,
+.module-grid .module-card:hover .card-icon.icon-drawio,
+.module-grid .module-card:hover .card-icon.icon-video,
+.module-grid .module-card:hover .card-icon.icon-space {
+  background: #1B5BA8;
+}
+
+/* 兼容：旧结构 .module-card-icon（无 className 改名时仍能工作） */
+.module-card-icon {
+  padding: 0;
+  display: flex;
+  align-items: center;
+  margin-bottom: 24px;
+  position: relative;
+}
+.module-card-icon::after {
+  display: none;
+}
+.module-card-icon svg {
+  width: 32px;
+  height: 32px;
+  color: #1B5BA8;
+  margin-bottom: 0;
+}
+
+/* ===== 卡片内容 ===== */
+.card-content {
+  position: relative;
+  z-index: 1;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+
+/* title 与 tag 同行：title 在左，tag 紧随其后 */
+.card-title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.card-tag {
+  display: inline-block;
+  font-size: clamp(11px, 0.78vw, 12px);
+  font-weight: 500;
+  color: #E08A3C;
+  background: #FDF3E7;
+  padding: 3px 10px;
+  border-radius: 100px;
+  letter-spacing: 0.5px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.card-title {
+  font-size: clamp(18px, 1.6vw, 22px);
+  font-weight: 700;
+  color: #1A1F36;
+  letter-spacing: 0.5px;
+  line-height: 1.3;
+}
+
+.card-subtitle {
+  font-size: clamp(12px, 0.95vw, 13px);
+  font-weight: 500;
+  color: #1B5BA8;
+  margin-bottom: clamp(10px, 1.1vw, 14px);
+  letter-spacing: 0.3px;
+}
+
+.card-desc {
+  font-size: clamp(13px, 1vw, 14px);
+  color: #6B7280;
+  margin-bottom: clamp(10px, 1.2vw, 16px);
+  flex: 1;
+}
+
+/* ===== 卡片按钮 ===== */
+.card-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: clamp(8px, 0.8vw, 10px) clamp(18px, 1.8vw, 22px);
+  background: transparent;
+  border: 1.5px solid #1B5BA8;
+  border-radius: 8px;
+  font-size: clamp(13px, 1vw, 14px);
+  font-weight: 500;
+  color: #1B5BA8;
+  cursor: pointer;
+  transition: all 0.3s ease;
+  font-family: inherit;
+  align-self: flex-start;
+}
+.card-btn svg {
+  width: 16px;
+  height: 16px;
+  transition: transform 0.3s ease;
+  flex-shrink: 0;
+}
+
+/* 兼容：旧 .module-card-body / .module-card-enter（保留旧 className 时的样式兜底） */
+.module-card-body {
+  padding: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+.module-card-desc {
+  font-size: 14px;
+  line-height: 1.75;
+  color: #6B7280;
+  margin-bottom: 28px;
+  flex: 1;
+}
+.module-card-enter {
+  display: none;
+}
+.module-card-icon-title,
+.module-card-icon-desc {
+  display: none;
+}
+
+/* ===== 底部提示 ===== */
+.footer-hint {
+  text-align: center;
+  animation: homeFadeInUp 0.8s ease 0.5s both;
+  flex-shrink: 0;
+}
+.footer-hint p {
+  font-size: clamp(12px, 0.95vw, 13px);
+  color: #9CA3AF;
+  letter-spacing: 0.3px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+}
+.footer-hint svg {
+  width: 16px;
+  height: 16px;
+  stroke: #E08A3C;
+  stroke-width: 1.8;
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex-shrink: 0;
+}
+
+/* ===== 动画 ===== */
+@keyframes homeFadeInUp {
+  from {
+    opacity: 0;
+    transform: translateY(24px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes homePulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.6;
+    transform: scale(1.3);
+  }
+}
+
+/* ===== 响应式 ===== */
+@media (max-width: 960px) {
+  .module-grid {
+    grid-template-columns: 1fr;
+    max-width: 480px;
+    margin-left: auto;
+    margin-right: auto;
+  }
+  .home-title {
+    font-size: 36px;
+  }
+}
+
+@media (max-width: 640px) {
+  .home-title {
+    font-size: 28px;
+    letter-spacing: 1px;
+  }
+  .home-subtitle {
+    font-size: 14px;
+  }
+  .module-card {
+    padding: 28px 24px;
+  }
+}

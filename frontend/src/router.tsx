@@ -22,10 +22,32 @@ function PageFallback() {
 
 function PlatformLayout() {
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+    <div
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        height: '100%',
+        minHeight: 0,
+        overflow: 'hidden',
+      }}
+    >
       <AppHeader />
       <ErrorBanner />
-      <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+      {/* 内容区：占据 header 之下全部空间；超出时在内容区滚动（滚动条出现在最右侧）。
+       * workspace 页 page-detail 是 height: 100%，不会撑高本容器，所以工作台页面无滚动；
+   * homepage 等内容可能更高的页面，超出后滚动条在本容器最右侧出现。 */}
+      <div
+        className="platform-content"
+        style={{
+          flex: 1,
+          minHeight: 0,
+          display: 'flex',
+          flexDirection: 'column',
+          backgroundColor: 'rgb(235, 245, 251)',
+          overflowY: 'auto',
+          overflowX: 'hidden',
+        }}
+      >
         <Suspense fallback={<PageFallback />}>
           <Outlet />
         </Suspense>

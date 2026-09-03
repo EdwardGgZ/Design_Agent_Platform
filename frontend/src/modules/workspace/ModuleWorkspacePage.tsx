@@ -45,7 +45,11 @@ const TERMINAL_NOTICE: Partial<Record<SessionStatus, string>> = {
 function LifecycleNotice({ session }: { session: Session }) {
   if (session.status === 'cold') {
     return (
-      <div className="text-warn flex items-center gap-2 px-4 py-2 text-xs" role="status">
+      /* 提示内容在对话区宽度内水平居中（相对上方居中标题同一条中心线） */
+      <div
+        className="text-warn flex items-center justify-center gap-2 px-4 py-2 text-xs"
+        role="status"
+      >
         <Snowflake size={13} />
         会话已冷却，提交新消息将自动唤醒（首轮响应较慢）
       </div>
@@ -54,7 +58,11 @@ function LifecycleNotice({ session }: { session: Session }) {
   const notice = TERMINAL_NOTICE[session.status];
   if (notice) {
     return (
-      <div className="text-muted bg-raised px-4 py-2 text-xs" role="status">
+      /* 终态提示与冷却/唤醒提示同排居中，保持顶部提示区视觉一致 */
+      <div
+        className="text-muted bg-raised flex items-center justify-center px-4 py-2 text-xs"
+        role="status"
+      >
         {notice}
       </div>
     );
@@ -74,7 +82,11 @@ function WakeupNotice({ status }: { status: SessionStatus }) {
       ? '正在尝试恢复会话（从快照重建容器，可能需要数十秒）…'
       : '正在唤醒会话（拉起容器并恢复数据，可能需要数十秒）…';
   return (
-    <div className="text-warn flex items-center gap-2 px-4 py-2 text-xs" role="status">
+    /* 与冷却提示一致：内容在对话区宽度内水平居中 */
+    <div
+      className="text-warn flex items-center justify-center gap-2 px-4 py-2 text-xs"
+      role="status"
+    >
       <Loader2 size={13} className="animate-spin" />
       {text}
       {slow && <span className="text-muted">仍在排队/冷启动中，请耐心等待</span>}
@@ -502,16 +514,26 @@ export function ModuleWorkspacePage() {
       // 不可见的 WS 状态测试钩子（e2e 依赖，视觉零影响）
       data-ws-status={wsStatus}
     >
-      <SessionHistory onNewSession={() => void createSession()} creating={creating} />
+      {/* 产物预览展开时收起会话列表：三域统一，对话区随之左移占满 */}
+      <SessionHistory
+        onNewSession={() => void createSession()}
+        creating={creating}
+        collapsed={previewOpen}
+      />
 
       <div className="panel-chat">
         {session && currentId ? (
           <>
-            <div className="chat-header">
-              <div className="chat-header-title" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            {/* 标题绝对居中于对话区宽度、操作按钮（产物预览等）靠右缘：
+                标题 position:absolute + left:50% + translateX(-50%)，不参与
+                flex 布局，左右两侧由按钮容器独占；chat-header 需 position:
+                relative（demo.css 已提供）。为让标题相对「对话区全宽」居中，
+                需撤掉 header 的 860 内边距限宽 —— 在 demo.css 中处理。 */}
+            <div className="chat-header" style={{ position: 'relative' }}>
+              <div className="chat-header-title" style={{ position: 'absolute', left: '50%', transform: 'translateX(-50%)', display: 'flex', alignItems: 'center', gap: 10, whiteSpace: 'nowrap' }}>
                 {sessionDisplayTitle(session.title, agent)}
               </div>
-              <div className="chat-header-right">
+              <div className="chat-header-right" style={{ marginLeft: 'auto' }}>
                 <button
                   type="button"
                   className={`btn-preview-toggle${previewOpen ? ' active' : ''}`}

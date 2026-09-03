@@ -1,0 +1,100 @@
+/* 全局错误横幅（task 7.10）样式：从 ErrorBanner.tsx 的 Tailwind 类迁移而来。
+ * 视觉优化：固定宽度、水平居中、悬浮（fixed）于页面顶部，不挤占文档流。 */
+
+.error-banner {
+  position: fixed;
+  top: calc(var(--header-height, 56px) + 12px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: var(--z-toast, 300);
+
+  width: 560px;
+  max-width: calc(100vw - 32px);
+
+  display: flex;
+  align-items: center;
+  gap: 8px;
+
+  padding: 10px 14px;
+  font-size: 15px;
+  font-family: var(--font-stack, inherit);
+
+  border-radius: 10px;
+  border: 1px solid var(--app-border, #d0d7de);
+  box-shadow: var(--shadow-elevated, 0 4px 16px rgba(0, 0, 0, 0.12));
+  pointer-events: auto;
+
+  animation: error-banner-in 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* 文本溢出省略 */
+.error-banner-text {
+  flex: 1;
+  min-width: 0;
+  word-break: break-word;
+}
+
+/* 关闭按钮 */
+.error-banner-close {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  transition: opacity 0.15s ease, background 0.15s ease;
+}
+.error-banner-close:hover { opacity: 0.7; background: rgba(0, 0, 0, 0.06); }
+
+/* ===== 分级配色（派生自 --app-* 主题令牌，跟随主题） ===== */
+.error-banner--info {
+  background: color-mix(in srgb, var(--app-accent, #2563eb) 10%, var(--app-surface, #fff));
+  color: var(--app-accent, #2563eb);
+  border-color: color-mix(in srgb, var(--app-accent, #2563eb) 30%, transparent);
+}
+.error-banner--warning {
+  background: color-mix(in srgb, var(--app-warning, #d97706) 10%, var(--app-surface, #fff));
+  color: var(--app-warning, #d97706);
+  border-color: color-mix(in srgb, var(--app-warning, #d97706) 30%, transparent);
+}
+.error-banner--error {
+  background: color-mix(in srgb, var(--app-error, #dc2626) 10%, var(--app-surface, #fff));
+  color: var(--app-error, #dc2626);
+  border-color: color-mix(in srgb, var(--app-error, #dc2626) 30%, transparent);
+}
+.error-banner--fatal {
+  background: var(--app-error, #dc2626);
+  color: var(--app-accent-fg, #fff);
+  border-color: var(--app-error, #dc2626);
+}
+.error-banner--fatal .error-banner-close:hover { background: rgba(255, 255, 255, 0.15); }
+
+/* 入场动画：自顶部滑入 */
+@keyframes error-banner-in {
+  from {
+    opacity: 0;
+    transform: translateX(-50%) translateY(-12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
+}
+
+/* 窄屏兜底：小屏占满宽度 */
+@media (max-width: 640px) {
+  .error-banner {
+    width: auto;
+    left: 16px;
+    right: 16px;
+    transform: none;
+  }
+  @keyframes error-banner-in {
+    from { opacity: 0; transform: translateY(-12px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+}

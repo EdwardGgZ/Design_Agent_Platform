@@ -10,6 +10,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ChevronDown, Loader2 } from 'lucide-react';
 import { useUiStore } from '../../store/uiStore';
 import { DEFAULT_MODEL_LABEL } from '../../utils/model';
+import { SelectPopup } from '../../components/Chat/SelectPopup';
 
 export interface ModelSelectorProps {
   /** busy / 只读时禁用切换入口。 */
@@ -31,6 +32,7 @@ export function ModelSelector({ disabled, onRuntimeSwitch }: ModelSelectorProps)
   const loadModelOptions = useUiStore((s) => s.loadModelOptions);
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
 
   // 挂载时拉取后端模型列表；失败时保持前端硬编码候选兜底
   useEffect(() => {
@@ -48,7 +50,11 @@ export function ModelSelector({ disabled, onRuntimeSwitch }: ModelSelectorProps)
   useEffect(() => {
     if (!open) return;
     const onPointerDown = (e: PointerEvent) => {
-      if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false);
+      const target = e.target as Node | null;
+      // 浮层（Portal 到 body）不在 rootRef 内：命中其自身或内部选项时不算
+      // 「外部点击」，让 click 正常派发（否则先关浮层 → 节点卸载 → click 丢失）
+      if (target instanceof Element && target.closest('[data-select-popup="true"]')) return;
+      if (rootRef.current && !rootRef.current.contains(target)) setOpen(false);
     };
     document.addEventListener('pointerdown', onPointerDown);
     return () => document.removeEventListener('pointerdown', onPointerDown);
@@ -77,6 +83,7 @@ export function ModelSelector({ disabled, onRuntimeSwitch }: ModelSelectorProps)
   return (
     <div ref={rootRef} style={{ display: 'inline-flex' }}>
       <button
+        ref={triggerRef}
         type="button"
         className={`select-trigger${open ? ' active' : ''}`}
         disabled={disabled || modelSwitching}
@@ -101,34 +108,35 @@ export function ModelSelector({ disabled, onRuntimeSwitch }: ModelSelectorProps)
         </svg>
         {currentLabel}
         <ChevronDown size={13} className="select-caret" />
-        {open &&
-          (modelOptionsLoading ? (
-            <div className="model-dropdown show" role="listbox" aria-label="模型候选">
-              <div className="model-option" aria-disabled="true">
-                <Loader2 size={13} className="spin" style={{ flexShrink: 0 }} />
-                <span className="model-option-label">模型列表加载中…</span>
-              </div>
-            </div>
-          ) : (
-            <div className="model-dropdown show" role="listbox" aria-label="模型候选">
-              {modelOptions.map((option) => (
-                <div
-                  key={option.value ?? 'default'}
-                  role="option"
-                  aria-selected={option.value === selectedModel}
-                  className={`model-option${option.value === selectedModel ? ' active' : ''}`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    handleSelect(option.value);
-                  }}
-                >
-                  <span className="model-option-dot" />
-                  <span className="model-option-label">{option.label}</span>
-                </div>
-              ))}
-            </div>
-          ))}
       </button>
+
+      {/* 下拉浮层：SelectPopup 用 Portal + fixed 脱离 input-box 层叠上下文，
+          使用独立 .select-popup 样式（与 .model-dropdown 同款视觉），避免被
+          「.select-trigger .model-dropdown」后代选择器在 Portal 下失配。 */}
+      <SelectPopup open={open} ariaLabel="模型候选" anchorRef={triggerRef}>
+        {modelOptionsLoading ? (
+          <div className="model-option" aria-disabled="true">
+            <Loader2 size={13} className="spin" style={{ flexShrink: 0 }} />
+            <span className="model-option-label">模型列表加载中…</span>
+          </div>
+        ) : (
+          modelOptions.map((option) => (
+            <div
+              key={option.value ?? 'default'}
+              role="option"
+              aria-selected={option.value === selectedModel}
+              className={`model-option${option.value === selectedModel ? ' active' : ''}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                handleSelect(option.value);
+              }}
+            >
+              <span className="model-option-dot" />
+              <span className="model-option-label">{option.label}</span>
+            </div>
+          ))
+        )}
+      </SelectPopup>
     </div>
   );
 }

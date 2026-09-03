@@ -32,20 +32,45 @@ export interface ChatViewProps {
   onOpenArtifact?: (turnIndex: number) => void;
 }
 
-/** 「思考中」占位：头像 + 跳动指示（非气泡），与居中列对齐。 */
-function ThinkingRow({ text }: { text: string }) {
-  const agentAvatar = getAgentByRoute(useLocation().pathname)?.avatar || undefined;
-  return (
-    <div className="chat-col msg-agent-row" role="status">
-      <Avatar variant="agent" fallback="设计" src={agentAvatar} className="thinking" />
-      <div className="msg-agent-wrap">
-        <span className="msg-agent-name">设计智能体</span>
+/**
+ * 「思考中」占位，由 MessageList 以 trailing 插槽渲染在虚拟列表末尾、随消息
+ * 一起滚动。父级已提供 860 列宽度与居中约束。
+ *
+ * 双形态（由 withIdentity 决定）：
+ * - 该轮尚无任何智能体内容（正文/工具都还没出现，组头行也未插入消息流）时
+ *   思考行充当「回复开始」标识 —— 首行头像 + 「设计智能体」，跳动点单独成行在其下；
+ * - 智能体已开始回复（组头已入流）后，仅显示跳动点，不重复头像。
+ *
+ * 提示形态不带文字，仅三个闪烁的跳动点。
+ */
+function ThinkingRow({ withIdentity }: { withIdentity: boolean }) {
+  if (!withIdentity) {
+    return (
+      <div role="status">
         <div className="msg-thinking">
           <span className="msg-thinking-dot" />
           <span className="msg-thinking-dot" />
           <span className="msg-thinking-dot" />
-          <span className="msg-thinking-text">{text}</span>
         </div>
+      </div>
+    );
+  }
+  const agentAvatar = getAgentByRoute(useLocation().pathname)?.avatar || undefined;
+  return (
+    <div role="status">
+      {/* 两段式：首行同组头 TurnHeaderRow（头像 + 名字垂直居中并排）；
+          跳动点单独成行、位于头像/名字下方，与名字文本左对齐
+          （paddingLeft = 头像 32px + gap 6px）。头像不加 absolute 类。 */}
+      <div className="msg-agent-row" style={{ minHeight: 34, alignItems: 'center' }}>
+        <Avatar variant="agent" src={agentAvatar} />
+        <span className="msg-agent-name" style={{ lineHeight: 1 }}>
+          设计智能体
+        </span>
+      </div>
+      <div className="msg-thinking" style={{ paddingLeft: 38, marginTop: 6 }}>
+        <span className="msg-thinking-dot" />
+        <span className="msg-thinking-dot" />
+        <span className="msg-thinking-dot" />
       </div>
     </div>
   );
@@ -87,6 +112,11 @@ export function ChatView({
   return (
     <div className="chat-main">
       <TodoPanel markdown={conversation.todoMarkdown} />
+      {/* 思考行（ThinkingRow）与正常消息的头像都悬在列左缘外 26px：
+          不在此处加 overflow-x-clip —— 那会把头像裁掉（曾导致「看不到
+          智能体头像」）。头像可见性由聊天区宽度保证（≥886px 时列居中后
+          左侧留白 ≥26px）。极窄聊天区（<886px）头像左缘会贴边被裁，
+          属可接受的降级。 */}
       <div className="chat-body">
         {hydrating && (
           <div className="chat-hint" role="status">
@@ -114,18 +144,37 @@ export function ChatView({
           sid={sid}
           onOpenArtifact={onOpenArtifact}
           onApprove={conversation.approve}
+          // 思考行作为消息流末尾：渲染在滚动区内、紧跟最后一条消息。
+          // withIdentity：该轮（最后一条 user 消息之后）尚未出现任何智能体
+          // 内容时思考行带头像+名字（充当回复开始标识）；否则纯思考中。
+          trailing={
+            !readonly && !hydrating && (() => {
+              const msgs = conversation.messages;
+              const lastMsg = msgs[msgs.length - 1];
+              // 文本是否正在流式输出以 store 的 streaming 字段为准（append 置
+              // true、收到 delta.final/assistant_complete 置 false），而非 text
+              // 非空 —— 文本段完结（final 已到）但本轮仍在活动（模型可能继续
+              // 调工具或输出下一段）时，应显示思考中而不是停在光标处。
+              const assistantStreaming = lastMsg?.kind === 'assistant' && lastMsg.streaming;
+              if (assistantStreaming) return null;
+              if (!conversation.turnActive && session.status !== 'creating') return null;
+              // 从末尾向前找最后一条 user；其后再无任何智能体内容 → withIdentity
+              let i = msgs.length - 1;
+              while (i >= 0 && msgs[i].kind !== 'user') i--;
+              let hasContent = false;
+              for (let j = i + 1; j < msgs.length; j++) {
+                const k = msgs[j];
+                if (k.kind !== 'system' && k.kind !== 'user') {
+                  hasContent = true;
+                  break;
+                }
+              }
+              return (
+                <ThinkingRow withIdentity={!hasContent} />
+              );
+            })()
+          }
         />
-        {!readonly && !hydrating && (() => {
-          const lastMsg = conversation.messages[conversation.messages.length - 1];
-          const assistantStreaming = lastMsg?.kind === 'assistant' && lastMsg.text.trim().length > 0;
-          if (assistantStreaming) return null;
-          if (!conversation.turnActive && session.status !== 'creating') return null;
-          return (
-            <ThinkingRow
-              text={session.status === 'creating' ? '正在准备会话…' : '思考中…'}
-            />
-          );
-        })()}
       </div>
       <div className="chat-input-dock">
         <InputBar

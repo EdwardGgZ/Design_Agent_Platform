@@ -9,6 +9,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ChevronDown, ShieldCheck } from 'lucide-react';
 import { useUiStore } from '../../store/uiStore';
 import type { ExecutionPolicy } from '../../store/uiStore';
+import { SelectPopup } from './SelectPopup';
 
 const POLICY_OPTIONS: ReadonlyArray<{ value: ExecutionPolicy; label: string }> = [
   { value: 'full_auto', label: '全自动' },
@@ -25,12 +26,16 @@ export function PolicySelector({ disabled }: PolicySelectorProps) {
   const setPolicy = useUiStore((s) => s.setExecutionPolicy);
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
 
   // 点击外部关闭下拉
   useEffect(() => {
     if (!open) return;
     const onPointerDown = (e: PointerEvent) => {
-      if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false);
+      const target = e.target as Node | null;
+      // 浮层（Portal 到 body）不在 rootRef 内：命中其自身或内部选项时不算外部点击
+      if (target instanceof Element && target.closest('[data-select-popup="true"]')) return;
+      if (rootRef.current && !rootRef.current.contains(target)) setOpen(false);
     };
     document.addEventListener('pointerdown', onPointerDown);
     return () => document.removeEventListener('pointerdown', onPointerDown);
@@ -46,6 +51,7 @@ export function PolicySelector({ disabled }: PolicySelectorProps) {
   return (
     <div ref={rootRef} style={{ display: 'inline-flex' }}>
       <button
+        ref={triggerRef}
         type="button"
         className={`select-trigger${open ? ' active' : ''}`}
         disabled={disabled}
@@ -59,26 +65,26 @@ export function PolicySelector({ disabled }: PolicySelectorProps) {
         <ShieldCheck size={14} />
         {current.label}
         <ChevronDown size={13} className="select-caret" />
-        {open && (
-          <div className="model-dropdown show" role="listbox" aria-label="执行策略">
-            {POLICY_OPTIONS.map((option) => (
-              <div
-                key={option.value}
-                role="option"
-                aria-selected={option.value === policy}
-                className={`model-option${option.value === policy ? ' active' : ''}`}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  select(option.value);
-                }}
-              >
-                <span className="model-option-dot" />
-                {option.label}
-              </div>
-            ))}
-          </div>
-        )}
       </button>
+
+      {/* 下拉浮层：与模型下拉同一实现（SelectPopup），视觉与行为统一 */}
+      <SelectPopup open={open} ariaLabel="执行策略" anchorRef={triggerRef}>
+        {POLICY_OPTIONS.map((option) => (
+          <div
+            key={option.value}
+            role="option"
+            aria-selected={option.value === policy}
+            className={`model-option${option.value === policy ? ' active' : ''}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              select(option.value);
+            }}
+          >
+            <span className="model-option-dot" />
+            {option.label}
+          </div>
+        ))}
+      </SelectPopup>
     </div>
   );
 }
