@@ -29,20 +29,23 @@ export function AppHeader() {
   const { pathname: rawPathname } = useLocation();
   // 剥离 basename（/design_agent）前缀后再做路由判定，避免 basename 只影响匹配、pathname 仍含前缀
   const pathname = stripBasePath(rawPathname);
-  // const isHome = pathname === '/';
+  const isHome = pathname === '/';
   const moduleName = getAgentByRoute(pathname)?.title ?? PLATFORM_PAGE_NAMES[pathname];
 
   return (
     <header className="app-header">
       <div className="header-left">
-        {/* <button
+        <button
           type="button"
           className={`header-back${isHome ? '' : ' visible'}`}
           aria-label="返回主页"
           onClick={() => navigate('/')}
         >
-          <BackIcon width={16} height={16} />
-        </button> */}
+          <svg viewBox="0 0 24 24" fill="none" stroke="#2757E0" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M19 12H5M12 19l-7-7 7-7"/>
+          </svg>
+        </button>
+
         <div
           className="header-logo"
           onClick={() => navigate('/')}
