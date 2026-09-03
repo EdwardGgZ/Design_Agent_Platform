@@ -13,6 +13,7 @@ import { HtmlPreview } from '../../components/Artifact/HtmlPreview';
 import { ModalShell } from '../../components/Common/ModalShell';
 import { listAgents } from '../../platform/registry';
 import type { AgentDescriptor, ArtifactRef } from '../../platform/types';
+import { useUiStore } from '../../store/uiStore';
 import { moduleIconFor } from '../../shared/moduleIcon';
 import { formatSessionTime } from '../../utils/format';
 import { MediaPlayer } from '../workspace/MediaPlayer';
@@ -390,12 +391,24 @@ function AgentAssetsTab({
 
 export function SpacePage() {
   const agents = listAgents();
+  const showToast = useUiStore((s) => s.showToast);
+
   // 默认激活第一个能力域 tab（原型页面设计），并记住用户上次访问的 tab
   const [activeId, setActiveId] = useState<string>(() => {
     const saved = localStorage.getItem(SPACE_TAB_KEY);
     const known = [...agents.map((a) => a.id), SAVED_TAB_ID];
     return saved && known.includes(saved) ? saved : agents[0].id;
   });
+
+  /** 切换 tab：drawio-diagram 能力域暂未开放，仅弹提示不切换。 */
+  const handleSelectTab = (agentId: string) => {
+    if (agentId === 'drawio-diagram') {
+      showToast({ level: 'info', message: '该功能暂未开放，敬请期待！' });
+      return;
+    }
+    localStorage.setItem(SPACE_TAB_KEY, agentId);
+    setActiveId(agentId);
+  };
   const isSavedTab = activeId === SAVED_TAB_ID;
   const activeAgent = agents.find((a) => a.id === activeId) ?? agents[0];
   // 已访问 tab 的计数徽章（聚合完成后回填）
@@ -452,10 +465,7 @@ export function SpacePage() {
               role="tab"
               aria-selected={agent.id === activeId}
               className={`space-tab${agent.id === activeId ? ' active' : ''}`}
-              onClick={() => {
-                localStorage.setItem(SPACE_TAB_KEY, agent.id);
-                setActiveId(agent.id);
-              }}
+              onClick={() => handleSelectTab(agent.id)}
             >
               <TabIcon />
               {agent.spaceTabLabel}

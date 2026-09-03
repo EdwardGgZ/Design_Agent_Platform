@@ -3,6 +3,7 @@
 
 import { useNavigate } from 'react-router-dom';
 import { listAgents } from '../../platform/registry';
+import { useUiStore } from '../../store/uiStore';
 import { ArrowRightIcon } from '../../shared/icons';
 import { moduleIconFor } from '../../shared/moduleIcon';
 import './HomePage.css';
@@ -60,6 +61,15 @@ function ModuleCard({ iconClass, title, subtitle, description, tagText, onEnter,
 
 export function HomePage() {
   const navigate = useNavigate();
+  const showToast = useUiStore((s) => s.showToast);
+
+  const handleEnter = (agentId: string, route: string) => {
+    if (agentId === 'drawio-diagram') {
+      showToast({ level: 'info', message: '该功能暂未开放，敬请期待！' });
+      return;
+    }
+    navigate(route);
+  };
 
   return (
     <section className="page-home view-fade-in">
@@ -89,7 +99,7 @@ export function HomePage() {
               subtitle={agent.subtitle}
               description={agent.description}
               tagText={TAG_MAP[agent.theme.iconClass] ?? 'AI · 智能设计'}
-              onEnter={() => navigate(agent.route)}
+              onEnter={() => handleEnter(agent.id, agent.route)}
               icon={<Icon />}
             />
           );
