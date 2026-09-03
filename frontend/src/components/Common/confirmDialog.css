@@ -5,14 +5,14 @@
 
 /* ---------- 容器：覆盖 ModalShell 默认卡片外观 ----------
  * div[...] 提高特异性（高于 ModalShell 的 w-full / max-w-md class），
- * 以可靠覆写默认宽度。width 收紧到 520px 使弹框整体变大。 */
+ * 以可靠覆写默认宽度。width 收紧到 400px。 */
 div[data-testid='confirm-dialog'] {
-  width: min(520px, 100%);
-  max-width: 520px;
+  width: min(400px, 100%);
+  max-width: 400px;
   background: #ffffff;
   border: 1px solid rgba(15, 23, 42, 0.04);
-  border-radius: 18px;
-  padding: 40px 44px 32px;
+  border-radius: 14px;
+  padding: 24px 28px 20px;
   box-shadow:
     0 20px 60px rgba(15, 23, 42, 0.12),
     0 4px 12px rgba(15, 23, 42, 0.06);
@@ -23,7 +23,7 @@ div[data-testid='confirm-dialog'] {
 .confirm-dialog-title {
   margin: 0;
   text-align: center;
-  font-size: 22px;
+  font-size: 17px;
   line-height: 1.5;
   font-weight: 600;
   color: #1f2937;
@@ -32,9 +32,9 @@ div[data-testid='confirm-dialog'] {
 
 /* ---------- 描述：居中、灰色、行高宽松 ---------- */
 .confirm-dialog-message {
-  margin: 14px 0 0;
+  margin: 10px 0 0;
   text-align: center;
-  font-size: 18px;
+  font-size: 14px;
   line-height: 1.7;
   color: #6b7280;
 }
@@ -44,8 +44,8 @@ div[data-testid='confirm-dialog'] {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 12px;
-  margin-top: 28px;
+  gap: 10px;
+  margin-top: 20px;
 }
 
 /* ---------- 取消按钮：白底灰边 ---------- */
@@ -53,9 +53,9 @@ div[data-testid='confirm-dialog'] {
   flex: 1;
   background: #ffffff;
   border: 1px solid #e2e6ec;
-  border-radius: 10px;
-  padding: 12px 18px;
-  font-size: 17px;
+  border-radius: 8px;
+  padding: 8px 14px;
+  font-size: 14px;
   font-weight: 500;
   color: #1f2937;
   cursor: pointer;
@@ -85,9 +85,9 @@ div[data-testid='confirm-dialog'] {
   flex: 1;
   background: linear-gradient(135deg, #1a56db 0%, #2563eb 100%);
   border: none;
-  border-radius: 10px;
-  padding: 12px 18px;
-  font-size: 17px;
+  border-radius: 8px;
+  padding: 8px 14px;
+  font-size: 14px;
   font-weight: 500;
   color: #ffffff;
   cursor: pointer;
@@ -119,20 +119,20 @@ div[data-testid='confirm-dialog'] {
 @media (max-width: 480px) {
   div[data-testid='confirm-dialog'] {
     margin: 0 16px;
-    padding: 32px 26px 24px;
-    border-radius: 16px;
+    padding: 20px 20px 16px;
+    border-radius: 12px;
   }
 
   .confirm-dialog-title {
-    font-size: 18px;
+    font-size: 16px;
   }
 
   .confirm-dialog-message {
-    font-size: 14px;
+    font-size: 13px;
   }
 
   .confirm-dialog-actions {
-    gap: 10px;
-    margin-top: 24px;
+    gap: 8px;
+    margin-top: 16px;
   }
 }
