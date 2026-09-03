@@ -128,9 +128,12 @@ body { font-family: var(--font-stack); background: var(--bg-page); color: var(--
   border-right: 1px solid var(--border-light);
   box-shadow: 0 0 20px rgba(0,0,0,0.04), 0 2px 8px rgba(0,0,0,0.04);
 }
+/* 旧「白板内缩 10%」边距（2026-08 已废弃，仅余 header/messages 两条）：
+   注意不可再把 .chat-input-area 加回 —— 组件重构后它是 .chat-input-dock 的
+   内层，dock 已用 padding 限宽 860，再叠加 margin 10% 会把输入框压到 ~640，
+   造成与消息列左右错位（2026-09 修复）。 */
 .page-detail:not(.drawio-layout) .chat-header,
-.page-detail:not(.drawio-layout) .chat-messages,
-.page-detail:not(.drawio-layout) .chat-input-area {
+.page-detail:not(.drawio-layout) .chat-messages {
   margin-left: 10%;
   margin-right: 10%;
 }
@@ -140,8 +143,7 @@ body { font-family: var(--font-stack); background: var(--bg-page); color: var(--
 
 /* 预览展开时：三栏无留白，margin 归零 */
 .page-detail.preview-open .chat-header,
-.page-detail.preview-open .chat-messages,
-.page-detail.preview-open .chat-input-area {
+.page-detail.preview-open .chat-messages {
   margin-left: 0;
   margin-right: 0;
 }
@@ -232,10 +234,12 @@ body { font-family: var(--font-stack); background: var(--bg-page); color: var(--
   border-radius: 50%;
 }
 
+/* 输入区内层组件：现嵌于 .chat-input-dock 内（悬浮卡设计，2026-08）。
+   不再有自身背景/边距/padding —— dock 负责留白（限宽 860），chat-input-box
+   负责卡片视觉。此处的旧 padding var(--space-lg) 会在 dock 的 860 内再缩
+   48px，同样是输入框窄于消息列的元凶之一（2026-09 修复）。 */
 .chat-input-area {
-  background: var(--bg-module);
-  border-top: 1px solid var(--border-light);
-  padding: var(--space-lg);
+  padding: 0;
 }
 .chat-input-box {
   border: 1px solid var(--border-light);
@@ -330,6 +334,20 @@ body { font-family: var(--font-stack); background: var(--bg-page); color: var(--
   z-index: var(--z-dropdown);
 }
 .select-trigger .model-dropdown.show { display: block; }
+
+/* Portal 浮层：样式与 .model-dropdown 完全一致，但为独立类 ——
+   浮层通过 createPortal 渲染到 body，不再处于 .select-trigger 子树内，
+   「.select-trigger .model-dropdown」后代选择器无法命中。定位（position/
+   left/top/transform）由组件内联提供，此处只声明视觉。 */
+.select-popup {
+  background: var(--bg-module);
+  border: 1px solid var(--border-light);
+  border-radius: 12px;
+  box-shadow: var(--shadow-elevated);
+  padding: 6px;
+  min-width: 200px;
+  z-index: var(--z-dropdown);
+}
 .model-option {
   padding: 7px 10px;
   font-size: 13px;
@@ -973,10 +991,10 @@ body { font-family: var(--font-stack); background: var(--bg-page); color: var(--
   /* 窄屏全屏兜底：取消加宽，避免与 absolute 铺满规则冲突 */
   .panel-preview.expanded.wide { width: 100%; min-width: 0; }
   .page-detail:not(.drawio-layout) .chat-header,
-  .page-detail:not(.drawio-layout) .chat-messages,
-  .page-detail:not(.drawio-layout) .chat-input-area {
+  .page-detail:not(.drawio-layout) .chat-messages {
     margin-left: 16px; margin-right: 16px;
   }
+  /* chat-input-area 不参与：理由见上方 161 行注释（嵌套内层，避免双重限宽） */
   .page-detail.drawio-layout { flex-direction: column; }
   /* .page-detail.drawio-layout .panel-history { display: none; } —— 见 sessionHistory.css */
   .page-detail.drawio-layout .panel-preview { min-width: 0; flex: 1 1 0%; order: 0; border-right: none; border-bottom: 1px solid var(--border-light); }
@@ -1293,14 +1311,22 @@ body { font-family: var(--font-stack); background: var(--bg-page); color: var(--
   font-size: 12px; padding: 1px 10px; cursor: pointer;
 }
 
-/* 消息滚动区：内容居中限宽（阅读列） */
+/* 消息滚动区：内容居中限宽（阅读列）。
+   800px 为 StartView 时代的旧值，2026-08 统一段（1597 行起）已统一为 860，
+   同特异性下后者生效 —— 这里同步改为 860，消除双定义（2026-09）。 */
 .chat-messages { padding: 18px 20px 8px; }
-.chat-messages > div > div { max-width: 800px; margin-inline: auto; }
-.chat-col { max-width: 800px; margin-inline: auto; padding: 6px 0; }
+.chat-messages > div > div { max-width: 860px; margin-inline: auto; }
+.chat-col { max-width: 860px; margin-inline: auto; padding: 6px 0; }
 
 /* ── 用户消息：右侧紧凑气泡 + 失败轮编辑按钮 ────────────────────────── */
 .msg-user-row { display: flex; justify-content: flex-end; }
-.msg-user-wrap { display: flex; align-items: flex-end; gap: 8px; max-width: 82%; }
+/* max-width 从 82% 改为 100%：旧值会让用户气泡右缘永远够不到列右缘
+   （差 18%），无法与输入框右缘对齐（2026-09 修复）。flex-end 已保证
+   短气泡贴右；长气泡靠 100% 限宽在列内换行，不会溢出。 */
+/* 头像与气泡的间距由本 gap 控制（头像非 absolute，理由见 .msg-agent-row）。
+   align-items: center —— 头像与气泡垂直居中对齐（原 flex-end 使头像贴底，
+   单行文本气泡下头像明显偏下）。多行气泡时头像仍居中于整块气泡。 */
+.msg-user-wrap { display: flex; align-items: center; gap: 6px; max-width: 100%; }
 .msg-user-bubble {
   background: color-mix(in srgb, var(--app-accent) 9%, var(--app-surface));
   border: 1px solid color-mix(in srgb, var(--app-accent) 26%, var(--app-border));
@@ -1324,39 +1350,61 @@ body { font-family: var(--font-stack); background: var(--bg-page); color: var(--
 }
 .msg-edit-btn:hover { background: color-mix(in srgb, var(--app-error) 14%, var(--app-surface)); }
 
-/* ── 对话头像：图片优先，缺失/加载失败回退文字徽标（用户 / 设计）───── */
+/* ── 对话头像 ── 样式对齐「对话详情优化.html」：
+     智能体：紫罗兰渐变圆角方（135° #8b5cf6→#6366f1）+ 顶部高光 + 魔方图标；
+     用户  ：青柠渐变正圆（135° #84cc16→#16a34a）+ 顶部高光 + 人物图标。
+     图片仍优先；缺失/加载失败回退为对应图标（Avatar.tsx 渲染）。
+     注：此处色值为原型专属渐变色，不随 --app-accent 主题联动（独立视觉区）。 */
 .msg-avatar {
-  width: 26px; height: 26px; border-radius: 9px;
+  width: 32px; height: 32px;
   flex: none;
+  position: relative;
   display: inline-flex; align-items: center; justify-content: center;
   overflow: hidden;
-  font-size: 10px; font-weight: 700; line-height: 1;
-  letter-spacing: -0.02em;
   user-select: none;
+  isolation: isolate;
 }
-.msg-avatar-img { width: 100%; height: 100%; object-fit: cover; }
+/* 顶部高光（原型 .avatar::before：30%/20% 处的白色径向光晕） */
+.msg-avatar::before {
+  content: '';
+  position: absolute; inset: 0;
+  border-radius: inherit;
+  z-index: 1;
+  background: radial-gradient(circle at 30% 20%, rgba(255,255,255,.25) 0%, transparent 50%);
+  pointer-events: none;
+}
+.msg-avatar-img { width: 100%; height: 100%; object-fit: cover; position: relative; z-index: 0; }
+.msg-avatar-ico { width: 56%; height: 56%; z-index: 2; }
 .msg-avatar-agent {
-  background: linear-gradient(135deg, var(--app-accent), color-mix(in srgb, var(--app-accent) 55%, #7c3aed));
-  color: var(--app-accent-fg);
+  border-radius: 11px; /* 32px 容器下近似原型 12/42 的圆角比 */
+  background: linear-gradient(135deg, #8b5cf6 0%, #6366f1 100%);
+  color: #fff;
 }
 .msg-avatar-user {
-  background: color-mix(in srgb, var(--app-accent) 12%, var(--app-surface));
-  border: 1px solid color-mix(in srgb, var(--app-accent) 24%, var(--app-border));
-  color: var(--app-accent);
+  border-radius: 50%;
+  background: linear-gradient(135deg, #84cc16 0%, #16a34a 100%);
+  color: #fff;
 }
 .msg-avatar.thinking { animation: avatar-breathe 1.8s ease-in-out infinite; }
 @keyframes avatar-breathe { 0%, 100% { opacity: 1; } 50% { opacity: 0.55; } }
 
 /* ── 助手消息：左侧头像 + 气泡（与用户消息对称） ────────────────────── */
-.msg-agent-row { display: flex; align-items: flex-start; gap: 10px; }
-.msg-agent-wrap { min-width: 0; max-width: 82%; display: flex; flex-direction: column; gap: 4px; }
+/* gap 决定头像与文字/内容的间距。注意：头像不是 absolute 悬出 —— .msg-avatar
+   的 position 定义在非 @layer 的 demo.css 中，优先级恒高于 Tailwind utilities
+   层里的 .absolute，因此头像始终作为 flex 子项参与布局，间距由本 gap 控制
+   （此前误加 absolute 类 + 调偏移量均不生效，2026-09 修正为直接调 gap）。 */
+.msg-agent-row { display: flex; align-items: flex-start; gap: 6px; }
+/* max-width 82% → 100%：与「执行过程」步骤卡片同宽（步骤卡片铺满列宽）。
+   此前助手正文较窄、步骤卡片较宽，两者并排时右缘不齐。 */
+.msg-agent-wrap { min-width: 0; max-width: 100%; display: flex; flex-direction: column; gap: 4px; }
 .msg-agent-name { font-size: 12px; font-weight: 600; color: var(--app-text); }
 .msg-agent-bubble {
   background: var(--app-surface);
   border: 1px solid var(--app-border);
   border-radius: 14px 14px 14px 4px;
   padding: 10px 14px;
-  font-size: 13.5px; line-height: 1.75; color: var(--app-text);
+  /* 字号 13.5→13px：与「执行过程」步骤卡片主文本（13px）统一 */
+  font-size: 13px; line-height: 1.75; color: var(--app-text);
   word-break: break-word;
 }
 /* 气泡内 markdown 首尾元素去外边距，避免与气泡内边距叠加 */
@@ -1471,7 +1519,10 @@ body { font-family: var(--font-stack); background: var(--bg-page); color: var(--
 .page-detail:not(.drawio-layout) .chat-header {
   margin-left: 0;
   margin-right: 0;
-  padding-inline: max(20px, calc((100% - 860px) / 2));
+  /* 头部铺满对话区宽度：标题需相对对话区全宽居中（见 ModuleWorkspacePage
+     的 absolute 定位），产物预览按钮需贴最右缘 —— 若沿用消息列的 860 限宽
+     内边距，标题会在 860 列内居中、按钮距右缘留白，两者都不符合。 */
+  padding-inline: 16px;
 }
 .page-detail.preview-open .chat-header,
 .page-detail.preview-open .chat-messages {
@@ -1482,3 +1533,11 @@ body { font-family: var(--font-stack); background: var(--bg-page); color: var(--
 .chat-messages > div > div { max-width: 860px; margin-inline: auto; }
 .chat-col { max-width: 860px; margin-inline: auto; }
 .chat-input-dock { padding: 8px max(20px, calc((100% - 860px) / 2)) 14px; }
+/* 补偿消息区滚动条宽度：滚动条占据 .chat-messages 内容区（仅压缩右缘），
+   使消息列比输入框窄一个滚动条宽度（Windows thin 约 10px），用户气泡右缘
+   因此比输入框右缘靠左、看起来「与头像左缘对齐」。此处右侧内边距加同等值，
+   令输入框右缘与用户气泡右缘重新落在同一条竖线。
+   变量由 MessageList 实测写入（--chat-scrollbar-w），无滚动条时为 0。 */
+.chat-input-dock {
+  padding-right: calc(max(20px, calc((100% - 860px) / 2)) + var(--chat-scrollbar-w, 0px));
+}

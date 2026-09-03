@@ -193,7 +193,10 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
           break;
         }
         case 'tool_start':
+          // 工具开始 = 前一段助手文本已完结：主动结束该轮流式状态（见
+          // conversationStore.endTurnStreaming 注释），避免光标残留
           streamBuffer.flush();
+          conv.endTurnStreaming(sid, frame.turn_index);
           conv.addToolStart(sid, frame.turn_index, frame.tool_name ?? 'unknown', frame.tool_input);
           break;
         case 'tool_end':
@@ -293,6 +296,8 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
           streamBuffer.flush();
           // 终态帧：解除模型切换中的入口禁用（保险路径，切换失败也走此解除）
           useUiStore.getState().setModelSwitching(false);
+          // 崩溃/异常收尾：running 工具标记 error（无 result 事件收尾）
+          if (frame.turn_index != null) conv.failRunningTools(sid, frame.turn_index);
           conv.addSystemMessage(sid, 'error', frame.message);
           conv.setTurnActive(sid, false);
           // 失败轮记录待重试 prompt（输入栏上方出现「编辑重试」）

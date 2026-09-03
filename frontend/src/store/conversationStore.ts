@@ -62,6 +62,14 @@ interface ConversationStoreState {
     opts?: { interrupted?: boolean; replayedText?: string | null; hasArtifact?: boolean },
   ) => void;
   addToolStart: (sid: string, turnIndex: number, toolName: string, input: Record<string, unknown> | null) => void;
+  /** 结束某轮次所有仍处于流式（streaming）的助手消息（工具开始前调用）。 */
+  endTurnStreaming: (sid: string, turnIndex: number) => void;
+  /**
+   * 轮次异常收尾：把该轮所有仍 running 的工具卡片标记为 error。
+   * 运行中被中断/崩溃的工具没有 result 事件，无法判 success，但绝不能留
+   * running（否则永远显示「执行中」）。产品语义要求中断步骤显示失败。
+   */
+  failRunningTools: (sid: string, turnIndex: number) => void;
   addToolEnd: (sid: string, turnIndex: number, toolName: string, output: string | null, isError: boolean) => void;
   setTodo: (sid: string, markdown: string) => void;
   /** 智能体提问 → 以卡片形式插入消息流（去重：同 request_id 忽略）。 */
@@ -294,6 +302,26 @@ export const useConversationStore = create<ConversationStoreState>((set) => ({
           });
         }
         if (opts?.interrupted) {
+          // 中断收尾：把本轮仍 running 的工具卡片标记为 unknown（UI 呈现「?」
+          // 灰底）。运行中被中断的工具没有 result 事件，无法判 success/error，
+          // 与历史回放 pairToolEvents 的收尾口径一致 —— 绝不留 running。
+          for (let i = 0; i < messages.length; i++) {
+            const m = messages[i];
+            if (
+              m.kind === 'tool' &&
+              m.turnIndex === turnIndex &&
+              m.toolCall.status === 'running'
+            ) {
+              messages[i] = {
+                ...m,
+                toolCall: {
+                  ...m.toolCall,
+                  status: 'unknown' as ToolCall['status'],
+                  output: '未返回结果（轮次中断）',
+                },
+              };
+            }
+          }
           messages.push({
             kind: 'system',
             id: nextMessageId(),
@@ -330,6 +358,54 @@ export const useConversationStore = create<ConversationStoreState>((set) => ({
           ? Array.from(new Set([...conv.savedTurns, turnIndex])).sort((a, b) => a - b)
           : conv.savedTurns.filter((t) => t !== turnIndex);
         return { ...conv, savedTurns };
+      }),
+    ),
+
+  // 工具开始 = 前一段助手文本已完结：无论 delta.final 是否到达，
+  // 都把该轮次所有 streaming 消息置为完结。修复「文本输出完光标仍闪
+  // 直到工具步骤出现」——此前 streaming 的终止完全依赖 final 帧，若其
+  // 延迟/丢失（模型紧接调工具时不发 final），streaming 会一直为 true。
+  endTurnStreaming: (sid, turnIndex) =>
+    set((state) =>
+      withConversation(state, sid, (conv) => {
+        let changed = false;
+        const messages = conv.messages.map((m) => {
+          if (m.kind === 'assistant' && m.streaming && m.turnIndex === turnIndex) {
+            changed = true;
+            return { ...m, streaming: false };
+          }
+          return m;
+        });
+        return changed ? { ...conv, messages } : conv;
+      }),
+    ),
+
+  // 轮次异常收尾（中断 / 崩溃 / 错误）：running 工具无 result 事件收尾，
+  // 标记为 unknown（「?」灰底），避免永远显示「执行中」。与历史回放
+  // pairToolEvents 对 interrupted 轮的收尾口径一致。
+  failRunningTools: (sid, turnIndex) =>
+    set((state) =>
+      withConversation(state, sid, (conv) => {
+        let changed = false;
+        const messages = conv.messages.map((m) => {
+          if (
+            m.kind === 'tool' &&
+            m.turnIndex === turnIndex &&
+            m.toolCall.status === 'running'
+          ) {
+            changed = true;
+            return {
+              ...m,
+              toolCall: {
+                ...m.toolCall,
+                status: 'unknown' as ToolCall['status'],
+                output: '未返回结果（轮次中断）',
+              },
+            };
+          }
+          return m;
+        });
+        return changed ? { ...conv, messages } : conv;
       }),
     ),
 
