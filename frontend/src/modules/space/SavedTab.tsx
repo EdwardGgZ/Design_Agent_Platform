@@ -20,6 +20,7 @@ import type { SavedArtifact } from '../../types/api';
 import { formatSessionTime } from '../../utils/format';
 import { HtmlThumb } from './HtmlThumb';
 import { VideoThumb } from './VideoThumb';
+import { useGridColumns } from './useGridColumns';
 
 /** 收藏数量上限展示文案（与后端 saved_artifacts_limit 一致）。 */
 const SAVED_LIMIT = 50;
@@ -45,6 +46,27 @@ const THUMB_CLASS: Record<string, string> = {
   'drawio-diagram': 'thumb-drawio',
   'video-generation': 'thumb-video',
 };
+
+/**
+ * 收藏产物媒体类型：与 AgentAssetsTab 一致地按 mediaType 判定封面分支。
+ * 优先按文件名扩展名推断（与后端 _artifact_content_type 对齐），kind 兜底 ——
+ * 避免运行时 kind 取值异常时全部落入渐变色块分支（封面千篇一律）。
+ */
+function savedMediaType(item: SavedArtifact): string {
+  const name = item.filename ?? '';
+  const dot = name.lastIndexOf('.');
+  const ext = dot >= 0 ? name.slice(dot).toLowerCase() : '';
+  if (ext === '.html' || ext === '.htm') return 'text/html';
+  if (ext === '.mp4') return 'video/mp4';
+  if (ext === '.webm') return 'video/webm';
+  if (ext === '.svg') return 'image/svg+xml';
+  if (ext === '.png') return 'image/png';
+  if (ext === '.jpg' || ext === '.jpeg') return 'image/jpeg';
+  if (item.kind === 'html') return 'text/html';
+  if (item.kind === 'video') return 'video/mp4';
+  if (item.kind === 'drawio') return 'image/svg+xml';
+  return '';
+}
 
 /** 技能归属未知的收藏（历史/未来技能）单独成组兜底，避免丢弃。 */
 function groupSaved(
@@ -76,11 +98,14 @@ function groupSaved(
 function SavedCard({
   item,
   agent,
+  index,
   onPreview,
   onUnsaved,
 }: {
   item: SavedArtifact;
   agent: AgentDescriptor | null;
+  /** 卡片序号：入场 stagger 动画延迟（与 AgentAssetsTab 一致）。 */
+  index: number;
   onPreview: (item: SavedArtifact) => void;
   onUnsaved: (item: SavedArtifact) => void;
 }) {
@@ -89,8 +114,11 @@ function SavedCard({
   const thumbClass = agent ? (THUMB_CLASS[agent.id] ?? 'thumb-ui') : 'thumb-video';
   const ThumbIcon = agent ? moduleIconFor(agent.id) : null;
   const typeLabel = agent?.spaceTabLabel ?? kind;
+  // 封面分支与 AgentAssetsTab 相同：html → 页面实况缩略图，video → 首帧画面，
+  // 其余类型 → 渐变色块 + 模块图标
+  const mediaType = savedMediaType(item);
   return (
-    <div className="space-card view-fade-in">
+    <div className="space-card view-fade-in" style={{ animationDelay: `${index * 0.05}s` }}>
       <div
         className={`space-card-thumb ${thumbClass}`}
         role="button"
@@ -104,10 +132,10 @@ function SavedCard({
           }
         }}
       >
-        {item.kind === 'html' ? (
+        {mediaType.startsWith('text/html') ? (
           // html 产物：封面用页面实况缩略图（替代渐变色块）
           <HtmlThumb src={savedArtifactStreamUrl(item.conversation_id, item.turn_index)} />
-        ) : item.kind === 'video' ? (
+        ) : mediaType.startsWith('video/') ? (
           // 视频产物：封面用首帧画面
           <VideoThumb src={savedArtifactStreamUrl(item.conversation_id, item.turn_index)} />
         ) : (
@@ -176,6 +204,8 @@ function SavedGroup({
   const { agent, items } = group;
   const label = agent?.spaceTabLabel ?? '其他作品';
   const Icon = agent ? moduleIconFor(agent.id) : null;
+  // 与 AgentAssetsTab 相同的网格参数：目标每行 3 列、卡片最小 310px、间距 24
+  const { ref: gridRef, gridStyle } = useGridColumns<HTMLDivElement>(310, 24, 3);
   return (
     <div className="space-group">
       <div className="space-group-head">
@@ -183,12 +213,13 @@ function SavedGroup({
         <span className="space-group-title">{label}</span>
         <span className="space-group-count">{items.length}</span>
       </div>
-      <div className="space-grid">
-        {items.map((item) => (
+      <div className="space-grid" ref={gridRef} style={gridStyle}>
+        {items.map((item, i) => (
           <SavedCard
             key={`${item.conversation_id}-${item.turn_index}`}
             item={item}
             agent={agent}
+            index={i}
             onPreview={onPreview}
             onUnsaved={(it) => void onUnsaved(it)}
           />

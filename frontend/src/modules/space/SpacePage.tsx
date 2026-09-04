@@ -1,14 +1,7 @@
 // 个人空间（spec design-agent-space）：tab 派生自 AgentRegistry，
 // 数据一律经 ArtifactProvider.aggregate 聚合，按能力域展示产物卡片。
 
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type CSSProperties,
-} from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { HtmlPreview } from '../../components/Artifact/HtmlPreview';
 import { ModalShell } from '../../components/Common/ModalShell';
 import { listAgents } from '../../platform/registry';
@@ -24,6 +17,7 @@ import './spacePage.css';
 import { pageCount, pageSlice } from './paging';
 import { thumbTypeLabel } from './spaceLabels';
 import { useAgentAssets } from './useVideoAssets';
+import { useGridColumns } from './useGridColumns';
 
 /** 收藏分区 tab id（不属于任何能力域 agent）。 */
 const SAVED_TAB_ID = 'saved';
@@ -49,57 +43,6 @@ const THUMB_CLASS: Record<string, string> = {
 
 /** 个人空间记住用户上次访问的 tab（localStorage 持久化）。 */
 const SPACE_TAB_KEY = 'design-agent.space.active-tab';
-
-/**
- * 自适应网格列数：callback ref 在网格元素挂载时（无论数据何时加载完）即测量一次，
- * 再用 ResizeObserver 跟随容器宽度变化重排，结果写 inline style 覆盖 CSS auto-fill。
- * 相比 useLayoutEffect + 固定 ref：网格元素晚于 effect 挂载时（loading 先行），
- * 后者会因 deps 不变而永不重跑、列数永远停在初始 1，导致全部单列。
- */
-function useGridColumns<T extends HTMLElement>(
-  minCardWidth: number,
-  gap: number,
-  maxColumns = Infinity,
-) {
-  const [cols, setCols] = useState(1);
-  const roRef = useRef<ResizeObserver | null>(null);
-
-  const gridRef = useCallback(
-    (el: T | null) => {
-      // 元素卸载或 ref 重绑时，先断开旧的观察器
-      roRef.current?.disconnect();
-      roRef.current = null;
-      if (!el) return;
-      const update = () => {
-        const width = el.clientWidth;
-        const n = Math.min(
-          maxColumns,
-          Math.max(1, Math.floor((width + gap) / (minCardWidth + gap))),
-        );
-        setCols((prev) => (prev === n ? prev : n));
-      };
-      update();
-      const ro = new ResizeObserver(update);
-      ro.observe(el);
-      roRef.current = ro;
-    },
-    [minCardWidth, gap, maxColumns],
-  );
-
-  // 组件卸载时断开观察，避免泄漏
-  useEffect(
-    () => () => {
-      roRef.current?.disconnect();
-      roRef.current = null;
-    },
-    [],
-  );
-
-  return {
-    ref: gridRef,
-    gridStyle: { gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` } as CSSProperties,
-  };
-}
 
 const DownloadGlyph = (
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
