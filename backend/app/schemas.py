@@ -139,6 +139,10 @@ class TurnResponse(BaseModel):
     # A1：镜像 WS turn_complete 帧的产物标记，使 REST 回退路径的
     # 产物预览 / 下载行为与 WS 路径保持一致。
     has_artifact: bool = False
+    # 产物真实文件名（artifacts["filename"]，如 index.html）——仅前端展示用
+    # （预览标题 / 卡片名）。产物定位仍 MUST 走 (会话, 轮次)：同名文件在
+    # 多轮、跨会话普遍存在（原型页每轮都可能叫 index.html），文件名不唯一。
+    filename: str | None = None
     # 收藏标记（个人空间）：null=未收藏；非 null=收藏时刻。收藏后重开会话，
     # 前端据此点亮收藏按钮（数据源为轮次行 saved_at，随历史轮次一次性返回）。
     saved_at: datetime | None = None

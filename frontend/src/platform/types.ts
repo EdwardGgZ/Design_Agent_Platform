@@ -27,6 +27,8 @@ export interface TurnRecord {
   assistant_text: string | null;
   finished_at?: string | null;
   has_artifact?: boolean;
+  /** 产物真实文件名（仅展示用；定位仍按会话 + 轮次）。 */
+  filename?: string | null;
   interrupted?: boolean;
 }
 
@@ -111,6 +113,8 @@ export type TurnStreamEvent =
       turnIndex: number;
       assistantText?: string | null;
       hasArtifact: boolean;
+      /** 产物真实文件名（仅展示用；定位仍按会话 + 轮次）。 */
+      filename?: string | null;
       interrupted: boolean;
     }
   | { type: 'error'; message: string; code?: string; turnIndex?: number; fatal: boolean }
@@ -159,6 +163,12 @@ export interface ArtifactRef {
   name: string;
   mediaType: string;
   finishedAt?: string | null;
+  /**
+   * 产物真实文件名（后端 artifacts["filename"]，如 index.html）。
+   * 仅用于展示（预览标题）；**不可用于定位** —— 同名文件在多轮、跨会话
+   * 普遍存在，唯一定位键恒为 sessionId + turnIndex。
+   */
+  filename?: string | null;
   /** 演示数据标识（maturity!==ga 的能力域 MUST 为 true）。 */
   demo?: boolean;
 }

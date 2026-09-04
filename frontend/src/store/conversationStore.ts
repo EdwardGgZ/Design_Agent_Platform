@@ -59,7 +59,13 @@ interface ConversationStoreState {
   completeTurn: (
     sid: string,
     turnIndex: number,
-    opts?: { interrupted?: boolean; replayedText?: string | null; hasArtifact?: boolean },
+    opts?: {
+      interrupted?: boolean;
+      replayedText?: string | null;
+      hasArtifact?: boolean;
+      /** 产物真实文件名（仅展示用；定位仍按会话 + 轮次）。 */
+      filename?: string | null;
+    },
   ) => void;
   addToolStart: (sid: string, turnIndex: number, toolName: string, input: Record<string, unknown> | null) => void;
   /** 结束某轮次所有仍处于流式（streaming）的助手消息（工具开始前调用）。 */
@@ -284,6 +290,7 @@ export const useConversationStore = create<ConversationStoreState>((set) => ({
               ...m,
               streaming: false,
               hasArtifact: opts?.hasArtifact ?? m.hasArtifact,
+              filename: opts?.filename ?? m.filename,
             };
             found = true;
             break;
@@ -297,6 +304,7 @@ export const useConversationStore = create<ConversationStoreState>((set) => ({
             text: opts.replayedText,
             streaming: false,
             hasArtifact: opts?.hasArtifact ?? false,
+            filename: opts?.filename ?? undefined,
             turnIndex,
             createdAt: Date.now(),
           });
@@ -665,6 +673,7 @@ export const useConversationStore = create<ConversationStoreState>((set) => ({
               text: turn.assistant_text,
               streaming: false,
               hasArtifact: turn.has_artifact ?? false,
+              filename: turn.filename ?? undefined,
               turnIndex: turn.turn_index,
               createdAt: finishedAt,
             });

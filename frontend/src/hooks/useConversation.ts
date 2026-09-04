@@ -96,6 +96,7 @@ export function useConversation(sessionId: string | null): UseConversationResult
           store.completeTurn(sessionId, turn.turn_index, {
             interrupted: turn.status === 'interrupted',
             hasArtifact: turn.has_artifact ?? false,
+            filename: turn.filename ?? null,
           });
           // 同步补发基准，避免后续 WS 重连重复补发该轮次（A6）
           useWsStore.getState().setLastTurnIndex(sessionId, turn.turn_index);

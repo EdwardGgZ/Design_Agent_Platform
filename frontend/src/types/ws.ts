@@ -56,6 +56,8 @@ export interface TurnCompleteFrame {
   assistant_text?: string | null;
   /** 该轮次是否注册了产物（A1）；旧后端可能缺失，缺失按 false 处理。 */
   has_artifact?: boolean;
+  /** 产物真实文件名（如 index.html），仅用于展示；定位仍按会话 + 轮次。 */
+  filename?: string | null;
 }
 
 export interface ToolStartFrame {

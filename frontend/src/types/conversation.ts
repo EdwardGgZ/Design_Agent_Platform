@@ -43,6 +43,8 @@ export interface AssistantMessage extends MessageBase {
   streaming: boolean;
   /** 轮次完成且有产物时填充，用于内嵌视频预览。 */
   hasArtifact: boolean;
+  /** 产物真实文件名（仅展示用；定位仍按会话 + 轮次）。 */
+  filename?: string;
 }
 
 export interface SystemMessage extends MessageBase {

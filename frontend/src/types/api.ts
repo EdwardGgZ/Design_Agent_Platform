@@ -67,6 +67,8 @@ export interface TurnResponse {
   error_message: string | null;
   /** 该轮次是否注册了产物（A1）；旧后端可能缺失。 */
   has_artifact?: boolean;
+  /** 产物真实文件名（如 index.html），仅用于展示；定位产物仍按 conversation + turn_index。 */
+  filename?: string | null;
   /** 收藏标记（个人空间）：非 null = 已收藏（ISO 时间）；重开会话据此点亮收藏按钮。 */
   saved_at?: string | null;
   /** 工具调用过程明细（按 seq 升序）；旧轮次无事件时为空数组。 */

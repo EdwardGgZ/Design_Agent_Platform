@@ -660,10 +660,15 @@ class TurnHandler:
                                 yield {
                                     "type": "turn_complete", "turn_index": turn_index,
                                     "interrupted": True, "has_artifact": has_artifact,
+                                    "filename": (turn.artifacts or {}).get("filename"),
                                 }
                             else:
                                 has_artifact = await self._finalize_turn(live, turn, db, TurnStatus.COMPLETED, None)
-                                yield {"type": "turn_complete", "turn_index": turn_index, "has_artifact": has_artifact}
+                                yield {
+                                    "type": "turn_complete", "turn_index": turn_index,
+                                    "has_artifact": has_artifact,
+                                    "filename": (turn.artifacts or {}).get("filename"),
+                                }
                             return
                         frame = self._map_event(live, event, turn_index)
                         if frame is not None:
@@ -674,7 +679,11 @@ class TurnHandler:
                     f"[turn] 已中断 轮次={turn_index}",
                 )
                 has_artifact = await self._finalize_turn(live, turn, db, TurnStatus.INTERRUPTED, None)
-                yield {"type": "turn_complete", "turn_index": turn_index, "interrupted": True, "has_artifact": has_artifact}
+                yield {
+                    "type": "turn_complete", "turn_index": turn_index,
+                    "interrupted": True, "has_artifact": has_artifact,
+                    "filename": (turn.artifacts or {}).get("filename"),
+                }
                 raise
             except ConnectionError as exc:
                 # 桥接断开（write_line 失败即报错，不静默丢弃）：立即终结轮次并收敛 COLD，

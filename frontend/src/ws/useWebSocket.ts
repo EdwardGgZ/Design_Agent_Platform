@@ -180,6 +180,7 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
             interrupted: frame.interrupted,
             replayedText: frame.replayed ? frame.assistant_text : null,
             hasArtifact: frame.has_artifact ?? false,
+            filename: frame.filename ?? null,
           });
           useWsStore.getState().setLastTurnIndex(sid, frame.turn_index);
           // 轮次计数同步到会话卡片

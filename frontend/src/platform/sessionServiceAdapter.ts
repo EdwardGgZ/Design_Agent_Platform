@@ -99,6 +99,7 @@ export function mapServerFrame(frame: ServerFrame): TurnStreamEvent | null {
         turnIndex: frame.turn_index,
         assistantText: frame.assistant_text,
         hasArtifact: frame.has_artifact === true,
+        filename: frame.filename ?? null,
         interrupted: frame.interrupted === true,
       };
     case 'error':
@@ -296,6 +297,7 @@ class RealSessionProvider implements SessionProvider {
         assistant_text: t.assistant_text,
         finished_at: t.finished_at,
         has_artifact: t.has_artifact,
+        filename: t.filename ?? null,
       })),
       total: res.total,
     };
@@ -324,7 +326,9 @@ class RealArtifactProvider implements ArtifactProvider {
     const res = await listTurns(sessionId);
     return res.items
       .filter((t) => t.has_artifact === true)
-      .map((t) => this.toRef(sessionId, t.turn_index, t.finished_at ?? null));
+      .map((t) =>
+        this.toRef(sessionId, t.turn_index, t.finished_at ?? null, t.filename ?? null),
+      );
   }
 
   async aggregate(opts?: AggregateOptions): Promise<ArtifactRef[]> {
@@ -377,13 +381,22 @@ class RealArtifactProvider implements ArtifactProvider {
     return artifactUrl(ref.sessionId, ref.turnIndex);
   }
 
-  private toRef(sessionId: string, turnIndex: number, finishedAt: string | null): ArtifactRef {
+  private toRef(
+    sessionId: string,
+    turnIndex: number,
+    finishedAt: string | null,
+    filename: string | null = null,
+  ): ArtifactRef {
     return {
       sessionId,
       turnIndex,
+      // name 保持「会话+轮次」生成的唯一名：卡片标题要能区分多轮同名的
+      // 产物（原型页每轮都可能叫 index.html）；真实文件名另存 filename，
+      // 供预览标题展示。
       name: artifactFileName(sessionId, turnIndex, this.mediaType),
       mediaType: this.mediaType,
       finishedAt,
+      filename,
     };
   }
 }
