@@ -13,8 +13,8 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 12px 48px;
-  background: rgba(255, 255, 255, 0.72);
+  padding: 20px 48px;
+  background: rgba(255, 255, 255, 0.7);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   border-bottom: 1px solid #F0EDE6;
@@ -30,24 +30,33 @@
   gap: 16px;
 }
 
+/* 返回按钮（胶囊形：白底 + 浅蓝描边 + 品牌深蓝箭头与文字） */
 .header-back{
-  width:34px;
-  height:34px;
-  border-radius:50%;
-  background:#fff;
-  border:1.5px solid #DCE6F7;
-  color:#2757E0;
   display:none;
   align-items:center;
-  justify-content:center;
+  gap:8px;
+  padding:0 15px;
+  height:42px;
+  border-radius:100px;
+  background:rgba(255, 255, 255, 0.72);
+  border:1.5px solid #C9D3E6;
+  color:#0D2B5C;
+  font-size:14.5px;
+  font-weight:500;
+  font-family:inherit;
   cursor:pointer;
-  box-shadow:0 2px 10px rgba(39,87,224,.10);
-  transition:all .15s ease;
+  box-shadow:0 1px 3px rgba(13,43,92,.08);
+  transition:all .2s ease;
+  flex-shrink:0;
 }
 .header-back:hover{
-  background:#EAF0FF;
-  border-color:#C9D8FF;
+  background:#EEF2F9;
+  border-color:#8FA3C8;
   transform:translateX(-2px);
+}
+.header-back:active{
+  transform:translateX(0);
+  background:#DDE5F1;
 }
 .header-back svg{
   width:16px;
@@ -73,13 +82,13 @@
   border-color: #1B5BA8;
 }
 
-/* 品牌 logo 图标（等同 HTML .brand-logo） */
+/* 品牌 logo 图标（等同 HTML .brand-logo：44x44 裸饺子 SVG，无背景边框） */
 .header-logo-icon {
-  width: 36px;
-  height: 36px;
-  border-radius: 10px;
-  background: linear-gradient(135deg, #E8F0FB 0%, #FFFFFF 100%);
-  border: 1.5px solid #E8F0FB;
+  width: 44px;
+  height: 44px;
+  background: transparent;
+  border: none;
+  border-radius: 0;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -88,10 +97,16 @@
   position: relative;
 }
 .header-logo-icon svg {
-  width: 20px;
-  height: 20px;
-  color: #1B5BA8;
-  stroke-width: 2;
+  width: 100%;
+  height: 100%;
+}
+
+/* 首页态：logo 显示房子图标，悬停时轻微上浮，强化「可点击返回首页」的暗示 */
+.header-logo-icon.is-home svg {
+  transition: transform 0.25s ease;
+}
+.header-logo:hover .header-logo-icon.is-home svg {
+  transform: translateY(-2px);
 }
 
 /* 品牌文字（等同 HTML .brand-text + .brand-name + .brand-ename） */
@@ -102,14 +117,15 @@
   line-height: 1.2;
 }
 .header-logo-name {
-  font-size: 17px;
+  font-family: 'Noto Serif SC', 'Songti SC', 'SimSun', serif;
+  font-size: 22px;
   font-weight: 700;
   color: #0D2B5C;
   letter-spacing: 0.5px;
   line-height: 1.2;
 }
 .header-logo-ename {
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 500;
   color: #9CA3AF;
   letter-spacing: 2px;
@@ -136,11 +152,11 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 7px 16px;
+  padding: 8px 18px;
   background: #FFFFFF;
   border: 1.5px solid #E5E1D8;
   border-radius: 8px;
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 500;
   color: #1A1F36;
   cursor: pointer;

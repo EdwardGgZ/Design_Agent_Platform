@@ -43,7 +43,7 @@ function PlatformLayout() {
           minHeight: 0,
           display: 'flex',
           flexDirection: 'column',
-          backgroundColor: 'rgb(235, 245, 251)',
+          backgroundColor: '#F7F5F0',
           overflowY: 'auto',
           overflowX: 'hidden',
         }}

@@ -4,7 +4,7 @@
 
 import { useLocation, useNavigate } from 'react-router-dom';
 import { getAgentByRoute, stripBasePath } from '../platform/registry';
-import { LogoIcon } from './icons';
+import { HomeIcon, LogoIcon } from './icons';
 import './AppHeader.css';
 
 /** 平台级页面（非能力域）的面包屑名。 */
@@ -35,23 +35,14 @@ export function AppHeader() {
   return (
     <header className="app-header">
       <div className="header-left">
-        <button
-          type="button"
-          className={`header-back${isHome ? '' : ' visible'}`}
-          aria-label="返回主页"
-          onClick={() => navigate('/')}
-        >
-          <svg viewBox="0 0 24 24" fill="none" stroke="#2757E0" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M19 12H5M12 19l-7-7 7-7"/>
-          </svg>
-        </button>
 
         <div
           className="header-logo"
           onClick={() => navigate('/')}
+          title="返回首页"
         >
-          <div className="header-logo-icon">
-            <LogoIcon />
+          <div className={`header-logo-icon${isHome ? ' is-home' : ''}`}>
+            {isHome ? <LogoIcon /> : <HomeIcon />}
           </div>
           <div className="header-logo-text">
             <span className="header-logo-name">设计智能体</span>
