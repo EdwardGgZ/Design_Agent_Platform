@@ -268,6 +268,22 @@ class UserStatsResponse(BaseModel):
     saved_count: int
 
 
+class ArtifactCountsResponse(BaseModel):
+    """个人空间 tab 徽章计数（GET /v1/users/me/artifact-counts）。
+
+    ``artifact_counts``：session_type → 该能力域产物数（未软删会话里
+    ``artifacts`` 非空的轮次数），口径与前端 ``ArtifactProvider.aggregate``
+    的 ``refs.length`` 一致，但一次请求即出全部能力域 —— 后者是 1+N 次请求
+    （会话列表 + 每会话一轮 turns），无法用于**未点开** tab 的徽章预取。
+    无产物的能力域缺省不在字典里，前端按 0 处理。
+    ``saved_count``：收藏数（``saved_at`` 非空轮次数，**不过滤**会话软删 ——
+    收藏文件已深拷贝独立存活，与 ``/users/me/saved-artifacts`` 口径一致）。
+    """
+
+    artifact_counts: dict[str, int] = {}
+    saved_count: int = 0
+
+
 class UserStatsItem(BaseModel):
     """单用户（按 login_name 聚合）的作品 / 收藏明细。"""
 

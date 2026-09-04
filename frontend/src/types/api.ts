@@ -152,6 +152,16 @@ export interface UserStats {
   saved_count: number;
 }
 
+/**
+ * 个人空间 tab 徽章计数（GET /v1/users/me/artifact-counts）。
+ * 一次请求取回各能力域产物数与收藏数，避免逐域 aggregate 的 1+N 请求。
+ */
+export interface ArtifactCounts {
+  /** session_type → 产物数；无产物的能力域缺省，前端按 0 处理。 */
+  artifact_counts: Record<string, number>;
+  saved_count: number;
+}
+
 /** 单用户（按 login_name 聚合）的作品 / 收藏明细。 */
 export interface UserStatsItem {
   login_name: string;

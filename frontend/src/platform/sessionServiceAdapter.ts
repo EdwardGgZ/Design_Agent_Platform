@@ -11,6 +11,7 @@ import {
   closeSession,
   createSession,
   deactivateSession,
+  getArtifactCounts,
   getSession,
   getSessionMinioHistory,
   listMinioSessions,
@@ -30,6 +31,7 @@ import type {
   SessionPage,
   SessionProvider,
   SessionSummary,
+  SpaceCounts,
   TurnPage,
   TurnStream,
   TurnStreamEvent,
@@ -397,5 +399,21 @@ export function createSessionServiceAdapter(
   return {
     session: new RealSessionProvider(opts.sessionType),
     artifacts: new RealArtifactProvider(opts.artifactMediaType ?? 'video/mp4', opts.sessionType),
+  };
+}
+
+/**
+ * 个人空间 tab 徽章预取：一次请求取回各能力域产物数与收藏数。
+ *
+ * 跨能力域故不属于单个 ArtifactProvider（后者按 sessionType 隔离，逐域调用
+ * 会退化成 N 次请求）。用于替代「点开 tab 才能拿到数量」——
+ * 每域 aggregate 是 1+N 次请求（会话列表 + 每会话 turns），
+ * 只有计数接口能在进入页面时把全部 tab 数字一次算完。
+ */
+export async function fetchSpaceCounts(signal?: AbortSignal): Promise<SpaceCounts> {
+  const res = await getArtifactCounts(signal);
+  return {
+    bySessionType: res.artifact_counts ?? {},
+    savedCount: res.saved_count ?? 0,
   };
 }

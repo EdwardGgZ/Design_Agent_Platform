@@ -169,6 +169,17 @@ export interface AggregateOptions {
   signal?: AbortSignal;
 }
 
+/**
+ * 个人空间 tab 徽章计数（跨能力域，一次请求）。
+ * 由 fetchSpaceCounts 返回，用于进入个人空间时预取全部 tab 的数量。
+ */
+export interface SpaceCounts {
+  /** session_type → 产物数（缺省即 0）。 */
+  bySessionType: Record<string, number>;
+  /** 收藏数。 */
+  savedCount: number;
+}
+
 /** 产物域 provider：listBySession/aggregate/streamUrl/downloadUrl。 */
 export interface ArtifactProvider {
   listBySession(sessionId: string): Promise<ArtifactRef[]>;

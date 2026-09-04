@@ -5,6 +5,7 @@ import { API_BASE_PATH } from '../utils/constants';
 import { useAuthStore } from '../store/authStore';
 import type { ModelTypeInfo, SkillTypeInfo } from '../types/session';
 import type {
+  ArtifactCounts,
   DeleteResponse,
   SavedArtifact,
   SavedArtifactListResponse,
@@ -224,6 +225,17 @@ export async function listSavedArtifacts(params?: {
 /** 任务统计：完成数（作品数）与收藏数。 */
 export async function getUserStats(): Promise<UserStats> {
   return api.get(`${API_BASE_PATH}/v1/users/me/stats`).json<UserStats>();
+}
+
+/**
+ * 个人空间 tab 徽章计数（各能力域产物数 + 收藏数）。
+ * 一次请求出全部能力域，替代逐域 aggregate 的 1+N 请求，
+ * 使未点开的 tab 也能直接显示数量。
+ */
+export async function getArtifactCounts(signal?: AbortSignal): Promise<ArtifactCounts> {
+  return api
+    .get(`${API_BASE_PATH}/v1/users/me/artifact-counts`, { signal })
+    .json<ArtifactCounts>();
 }
 
 /** 全站统计（管理员视角）：所有用户作品数 / 收藏数聚合，不依赖任务表。 */

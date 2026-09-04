@@ -30,6 +30,7 @@ from app.db.models import (
 )
 from app.routers.sessions import stream_artifact_response
 from app.schemas import (
+    ArtifactCountsResponse,
     SavedArtifactListResponse,
     SavedArtifactResponse,
     SiteStatsResponse,
@@ -271,6 +272,47 @@ async def user_stats(
         )
     ).scalar_one()
     return UserStatsResponse(completed_count=completed, saved_count=saved)
+
+
+@router.get("/users/me/artifact-counts", response_model=ArtifactCountsResponse)
+async def artifact_counts(
+    request: Request,
+    user: GuipUserInfo = Depends(get_guip_user_info),
+    db: AsyncSession = Depends(get_db),
+) -> ArtifactCountsResponse:
+    """个人空间 tab 徽章计数：一次请求返回**各能力域**产物数与收藏数。
+
+    与逐域 ``aggregate()``（1 次会话列表 + 每会话 1 次 turns = 1+N 请求）
+    口径等价但只发 2 条 SQL，故进入个人空间时即可一次性预取全部 tab 的
+    徽章数字，无需逐个点开——这是本端点存在的唯一理由。
+
+    产物数按 ``Conversation.session_type`` 分组（能力域隔离），软删会话
+    不计入（与列表一致）；收藏数不过滤软删（收藏文件独立存活）。
+    """
+    rows = (
+        await db.execute(
+            select(Conversation.session_type, func.count(ConversationTurn.id))
+            .select_from(ConversationTurn)
+            .join(Conversation, ConversationTurn.conversation_id == Conversation.id)
+            .where(Conversation.login_name == user.login_name)
+            .where(Conversation.deleted.is_(False))
+            .where(ConversationTurn.artifacts.is_not(None))
+            .group_by(Conversation.session_type)
+        )
+    ).all()
+    counts = {
+        (r[0].value if hasattr(r[0], "value") else str(r[0])): int(r[1]) for r in rows
+    }
+    saved = (
+        await db.execute(
+            select(func.count())
+            .select_from(ConversationTurn)
+            .join(Conversation, ConversationTurn.conversation_id == Conversation.id)
+            .where(Conversation.login_name == user.login_name)
+            .where(ConversationTurn.saved_at.is_not(None))
+        )
+    ).scalar_one()
+    return ArtifactCountsResponse(artifact_counts=counts, saved_count=int(saved))
 
 
 @router.get("/stats/all", response_model=SiteStatsResponse)

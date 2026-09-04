@@ -12,6 +12,7 @@ import {
 import { HtmlPreview } from '../../components/Artifact/HtmlPreview';
 import { ModalShell } from '../../components/Common/ModalShell';
 import { listAgents } from '../../platform/registry';
+import { fetchSpaceCounts } from '../../platform/sessionServiceAdapter';
 import type { AgentDescriptor, ArtifactRef } from '../../platform/types';
 import { useUiStore } from '../../store/uiStore';
 import { moduleIconFor } from '../../shared/moduleIcon';
@@ -437,6 +438,27 @@ export function SpacePage() {
     (count: number) => setSavedCount((prev) => (prev === count ? prev : count)),
     [],
   );
+
+  // 进入个人空间即预取全部 tab 徽章（一次请求）：未点开的 tab 也能直接显示数量。
+  // 点开后由该域 aggregate 的真实条数覆盖（handleCount），两者统计口径一致
+  // （未软删会话中 artifacts 非空的轮次数）。
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchSpaceCounts(controller.signal)
+      .then(({ bySessionType, savedCount: saved }) => {
+        if (controller.signal.aborted) return;
+        setCounts((prev) => {
+          const next = { ...prev };
+          for (const a of agents) next[a.id] = bySessionType[a.sessionType] ?? 0;
+          return next;
+        });
+        setSavedCount(saved);
+      })
+      .catch(() => {
+        // 预取失败静默降级：徽章留空，点开 tab 后仍由聚合结果照常回填
+      });
+    return () => controller.abort();
+  }, [agents]);
 
   // tab 栏滚轮横滚监听：挂载时绑定、卸载时解绑（见 TAB_WHEEL_OPTIONS 处注释）。
   // tabs 容器无条件渲染，effect 里直接从 ref 取元素即可。

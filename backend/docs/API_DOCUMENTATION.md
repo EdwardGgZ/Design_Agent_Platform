@@ -601,7 +601,22 @@ Router 前缀：`/v1`，tag：`saved-artifacts`。**均需 `X-User-Login-Name` �
 - **成功状态码**：`200 OK`
 - **响应体**：`{"completed_count": <int>, "saved_count": <int>}`（完成数 / 收藏数，分开展示）。
 
-### 4.5 全站统计（管理员视角）
+### 4.5 个人空间 tab 计数（徽章预取）
+
+- **请求路径**：`GET /v1/users/me/artifact-counts`
+- **成功状态码**：`200 OK`
+- **响应体**：`ArtifactCountsResponse`
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `artifact_counts` | object | `session_type` → 该能力域产物数（未软删会话中 `artifacts` 非空的轮次数）；无产物的能力域缺省，前端按 `0` 处理 |
+| `saved_count` | integer | 收藏数（`saved_at` 非空轮次数，**不过滤**会话软删——收藏文件已深拷贝独立存活） |
+
+> 存在理由：逐能力域统计产物数需 `GET /v1/sessions` + 每会话一次
+> `GET /v1/sessions/{sid}/turns`（1+N 次请求），无法在进入个人空间时预取**未点开**
+> tab 的徽章数字。本端点以 2 条 SQL 一次算出全部能力域计数，供前端进页面即展示。
+
+### 4.6 全站统计（管理员视角）
 
 - **请求路径**：`GET /v1/stats/all`
 - **成功状态码**：`200 OK`；`X-User-Login-Name` 缺失 → `401`（匿名不可读全站聚合）。
@@ -727,10 +742,11 @@ Tag：`health`。**均豁免身份校验**（中间件直接放行）。
 | 16 | DELETE | `/v1/artifacts/{artifact_id}/save` | 取消收藏（幂等） | 是 | 200 |
 | 17 | GET | `/v1/users/me/saved-artifacts` | 个人空间收藏列表 | 是 | 200 |
 | 18 | GET | `/v1/users/me/stats` | 个人任务统计 | 是 | 200 |
-| 19 | GET | `/v1/stats/all` | 全站统计（按用户/技能下钻） | 是 | 200 |
-| 20 | GET | `/healthz` | 存活探针 | 否（豁免） | 200 |
-| 21 | GET | `/readyz` | 就绪探针 | 否（豁免） | 200/503 |
-| 22 | GET | `/metrics` | Prometheus 指标 | 否（豁免） | 200 |
+| 19 | GET | `/v1/users/me/artifact-counts` | 个人空间各能力域产物计数 + 收藏数 | 是 | 200 |
+| 20 | GET | `/v1/stats/all` | 全站统计（按用户/技能下钻） | 是 | 200 |
+| 21 | GET | `/healthz` | 存活探针 | 否（豁免） | 200 |
+| 22 | GET | `/readyz` | 就绪探针 | 否（豁免） | 200/503 |
+| 23 | GET | `/metrics` | Prometheus 指标 | 否（豁免） | 200 |
 
 > \* 浏览器导航加载（`<iframe>`/`<video>`/`<a download>`）无法携带自定义头时可用 `?user_login=` 查询参数回退。
 > \*\* WS 身份走 `?user_login=` 查询参数（握手无法自定义头），缺失 → 422。
