@@ -18,6 +18,8 @@ import { moduleIconFor } from '../../shared/moduleIcon';
 import { useConversationStore } from '../../store/conversationStore';
 import type { SavedArtifact } from '../../types/api';
 import { formatSessionTime } from '../../utils/format';
+import { HtmlThumb } from './HtmlThumb';
+import { VideoThumb } from './VideoThumb';
 
 /** 收藏数量上限展示文案（与后端 saved_artifacts_limit 一致）。 */
 const SAVED_LIMIT = 50;
@@ -102,9 +104,19 @@ function SavedCard({
           }
         }}
       >
-        <div className="thumb-deco" />
-        <div className="thumb-deco2" />
-        {ThumbIcon ? <ThumbIcon /> : null}
+        {item.kind === 'html' ? (
+          // html 产物：封面用页面实况缩略图（替代渐变色块）
+          <HtmlThumb src={savedArtifactStreamUrl(item.conversation_id, item.turn_index)} />
+        ) : item.kind === 'video' ? (
+          // 视频产物：封面用首帧画面
+          <VideoThumb src={savedArtifactStreamUrl(item.conversation_id, item.turn_index)} />
+        ) : (
+          <>
+            <div className="thumb-deco" />
+            <div className="thumb-deco2" />
+            {ThumbIcon ? <ThumbIcon /> : null}
+          </>
+        )}
         <span className="thumb-type">{badge}</span>
       </div>
       <div className="space-card-body">

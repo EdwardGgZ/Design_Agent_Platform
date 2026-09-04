@@ -18,6 +18,8 @@ import { moduleIconFor } from '../../shared/moduleIcon';
 import { formatSessionTime } from '../../utils/format';
 import { MediaPlayer } from '../workspace/MediaPlayer';
 import { SavedTab } from './SavedTab';
+import { HtmlThumb } from './HtmlThumb';
+import { VideoThumb } from './VideoThumb';
 import './spacePage.css';
 import { pageCount, pageSlice } from './paging';
 import { thumbTypeLabel } from './spaceLabels';
@@ -139,9 +141,19 @@ function AssetCard({
           }
         }}
       >
-        <div className="thumb-deco" />
-        <div className="thumb-deco2" />
-        <ThumbIcon />
+        {refItem.mediaType.startsWith('text/html') && streamUrl ? (
+          // html 产物：封面用页面实况缩略图（替代渐变色块）
+          <HtmlThumb src={streamUrl} />
+        ) : refItem.mediaType.startsWith('video/') && streamUrl ? (
+          // 视频产物：封面用首帧画面
+          <VideoThumb src={streamUrl} />
+        ) : (
+          <>
+            <div className="thumb-deco" />
+            <div className="thumb-deco2" />
+            <ThumbIcon />
+          </>
+        )}
         <span className="thumb-type">{thumbTypeLabel(refItem.mediaType)}</span>
       </div>
       <div className="space-card-body">

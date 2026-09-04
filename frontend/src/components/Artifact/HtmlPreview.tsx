@@ -1,8 +1,8 @@
 // html 产物预览（原型页面设计域专用）：顶层「预览 / 源码」两个独立视图，
 // 预览视图内再做三端设备切换（网页 1440 / 平板 768 / 手机 375）。
-// 预览画布按设备基准宽度渲染 iframe，整体等比缩放 —— 视觉结果与在浏览器同
-// 宽度窗口下打开一致（等价于浏览器 zoom out，非响应式重排），卡片宽高比即
-// 网页宽高比，不会被拉长或留白；
+// 预览画布按设备基准宽度渲染 iframe，**按宽度适配**（宽铺满可视区、两侧无
+// 空白）—— 页面长度由 iframe 高度自适应内容真实高度（长自适应铺满、无内部
+// 滚动条），超出面板可视高度时由画布区纵向滚动查看；
 // 源码视图独立撑满内容区，不参与设备宽度约束。
 // 右栏产物面板 / 空间弹窗嵌入传 compact（隐藏下载按钮，高度随内容伸缩）。
 //
@@ -124,10 +124,11 @@ function DeviceIcon({
 const MINI_BAR_H = 32;
 /** 画布区内边距（px）：缩放适配时按可用空间扣除此值。 */
 const STAGE_PAD = 18;
-/** 缩放步进与边界。 */
+/** 缩放步进与边界。MAX 取 4：手机档 375 宽在常规面板上"宽铺满"需要 >2 的
+ *  缩放（如 780/375≈2.08），上限 2 会把自动适配卡住、两侧留白。 */
 const ZOOM_STEP = 0.1;
 const ZOOM_MIN = 0.2;
-const ZOOM_MAX = 2;
+const ZOOM_MAX = 4;
 
 /** 消息内嵌模式的源码视图高度（较原 320px 放大，便于多读几行）。 */
 const INLINE_CANVAS_H = 560;
@@ -136,10 +137,14 @@ const COMPACT_MIN_H = 480;
 
 const clampZoom = (v: number) => Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, v));
 
-/** 按可视区等比适配：宽高同时取较小值，画布完整可见，留 2% 余量。 */
-function fitZoom(availW: number, availH: number, w: number, h: number): number {
-  if (availW <= 0 || availH <= 0) return 1;
-  return clampZoom(Math.min(availW / w, availH / h) * 0.98);
+/**
+ * 按可视区**宽度**适配（宽铺满）：缩放比取 availW/w，两侧不留空白；
+ * 页面长度由 iframe 高度自适应内容真实高度（见 contentH），超出可视区时
+ * 由画布区纵向滚动查看。
+ */
+function fitWidthZoom(availW: number, w: number): number {
+  if (availW <= 0 || w <= 0) return 1;
+  return clampZoom(availW / w);
 }
 
 /**
@@ -329,12 +334,17 @@ export function HtmlPreview({
   const [avail, setAvail] = useState({ w: 0, h: 0 });
   // 用户是否手动调过缩放：调过后不再被自动适配覆盖，直到切换设备
   const userAdjustedRef = useRef(false);
+  // iframe 内容自适应高度：页面真实内容高度（长自适应铺满，替代固定视口
+  // 高度导致的 iframe 内部滚动）。onLoad 时读 contentDocument.scrollHeight
+  // （产物与主站同源）；null 时回落设备基准高度。
+  const frameRef = useRef<HTMLIFrameElement>(null);
+  const [contentH, setContentH] = useState<number | null>(null);
 
   const active = DEVICES.find((d) => d.key === device) ?? DEVICES[0];
   const { width: deviceWidth, height: deviceHeight } = active;
-  // 画布总高 = 仿制栏 + 视口高度；分辨率指示的是 iframe 视口，不含仿制栏
+  // 画布总高 = 仿制栏 + 页面内容高（自适应，未测得前回落设备基准高度）
   const frameW = deviceWidth;
-  const frameH = MINI_BAR_H + deviceHeight;
+  const frameH = MINI_BAR_H + (contentH ?? deviceHeight);
 
   // 测量画布可视区：面板展开/收起、窗口缩放时重算
   useLayoutEffect(() => {
@@ -352,18 +362,39 @@ export function HtmlPreview({
     return () => ro.disconnect();
   }, [view]);
 
-  // 自动适配：首次测量到尺寸或切换设备时贴合可视区；用户手动调过则保持其选择
+  // 自动适配：按可视区宽度铺满（两侧无空白）；用户手动调过则保持其选择
   useEffect(() => {
     if (view !== 'preview') return;
     if (userAdjustedRef.current) return;
-    if (avail.w <= 0 || avail.h <= 0) return;
-    setZoom(fitZoom(avail.w, avail.h, frameW, frameH));
-  }, [view, avail.w, avail.h, frameW, frameH]);
+    if (avail.w <= 0) return;
+    setZoom(fitWidthZoom(avail.w, frameW));
+  }, [view, avail.w, frameW]);
+
+  // 读取 iframe 内容真实高度（长自适应）。产物与主站同源，可直接访问
+  // contentDocument；上限保护：防止页面里 100vh/百分比布局与高度互相放大
+  // （固定视口时代的正反馈警告），封顶为设备基准高度的 8 倍。
+  const measureContent = useCallback(() => {
+    const doc = frameRef.current?.contentDocument;
+    if (!doc) return;
+    const sh = Math.max(
+      doc.documentElement?.scrollHeight ?? 0,
+      doc.body?.scrollHeight ?? 0,
+    );
+    if (sh > 0) setContentH(Math.min(sh, deviceHeight * 8));
+  }, [deviceHeight]);
+
+  // 首帧渲染后（图片/字体加载完成）再测一次，修正首测偏差
+  useEffect(() => {
+    if (!loaded) return;
+    const t = window.setTimeout(measureContent, 300);
+    return () => window.clearTimeout(t);
+  }, [loaded, measureContent]);
 
   const selectDevice = useCallback((key: DeviceKey) => {
-    // 换设备即重新贴合（清除手动缩放标记）
+    // 换设备即重新贴合（清除手动缩放标记）并重置内容高度（待新页面测量）
     userAdjustedRef.current = false;
     setDevice(key);
+    setContentH(null);
     // iframe 带 key={device}，切换设备会重新挂载并重载页面：
     // 视口尺寸变了，需让页面按新视口重新布局与播放入场动画。若不重载，
     // 页面动画在首次加载时早已播完，切换后只剩静态终态（看起来「没有动画」）。
@@ -573,8 +604,16 @@ export function HtmlPreview({
               // 遮住。此前的 contain:paint 与 z-index 均无法解决，因为问题出在
               // 布局盒子溢出，而非层叠顺序或绘制裁剪。
               <div
-                className="mx-auto"
-                style={{ width: holderW, height: holderH, overflow: 'hidden' }}
+                // 宽度超出可视区时禁用 auto 居中：溢出内容用 margin-inline:auto
+                // 会让左侧落到滚动区之外、永远滚不到（表现为左半边被裁），
+                // 故此时左对齐，由画布区横向滚动让用户手动滑动查看；
+                // 宽度能放下时仍居中（平板/手机档）。
+                style={{
+                  width: holderW,
+                  height: holderH,
+                  overflow: 'hidden',
+                  marginInline: holderW > avail.w ? 0 : 'auto',
+                }}
               >
                 <div
                   className="border-line bg-surface flex flex-col overflow-hidden rounded-xl border shadow-lg"
@@ -594,11 +633,17 @@ export function HtmlPreview({
                     // 使入场动画（CSS keyframes / JS 动效）在新视口下重头播放。
                     // 不重载的话页面仅在首次加载时播一次动画，切换后只剩终态。
                     key={device}
+                    ref={frameRef}
                     title="产物预览"
                     src={src}
                     className="w-full flex-none border-0"
-                    style={{ height: deviceHeight }}
-                    onLoad={() => setLoaded(true)}
+                    // 高度自适应页面内容真实高度（长铺满、无内部滚动条）；
+                    // 未测得前回落设备基准高度
+                    style={{ height: contentH ?? deviceHeight }}
+                    onLoad={() => {
+                      setLoaded(true);
+                      measureContent();
+                    }}
                     sandbox="allow-scripts allow-same-origin allow-popups allow-forms"
                   />
                 </div>
