@@ -28,6 +28,8 @@ export interface ChatViewProps {
   onRetryHydrate?: () => void;
   /** 输入栏底部工具插槽（模型切换 / 上传等，透传 InputBar）。 */
   inputTools?: ReactNode;
+  /** 输入栏顶部插槽（已上传文档附件卡等，透传 InputBar topSlot）。 */
+  inputTopSlot?: ReactNode;
   /** 点击对话内产物卡片展开右栏详情预览。 */
   onOpenArtifact?: (turnIndex: number) => void;
 }
@@ -83,6 +85,7 @@ export function ChatView({
   hydrateError = null,
   onRetryHydrate,
   inputTools,
+  inputTopSlot,
   onOpenArtifact,
 }: ChatViewProps) {
   const sid = session.session_id;
@@ -191,6 +194,7 @@ export function ChatView({
                 : undefined
           }
           tools={inputTools}
+          topSlot={inputTopSlot}
           prefill={editRetry}
         />
       </div>
