@@ -430,7 +430,9 @@ async def site_stats(
 
     by_skill: list[SkillStatsItem] = []
     for session_type, completed in completed_by_skill:
-        skill = str(session_type)
+        # 同 artifact_kind_from_session_type：str(枚举) 得到 "SessionType.XXX"，
+        # 必须取 .value 才是 "design-taste-frontend" 这类技能值。
+        skill = session_type.value if hasattr(session_type, "value") else str(session_type)
         kind = artifact_kind_from_session_type(session_type)
         by_skill.append(
             SkillStatsItem(

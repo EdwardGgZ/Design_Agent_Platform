@@ -208,13 +208,21 @@ class ConversationTurn(Base):
 
 
 def artifact_kind_from_session_type(session_type: "SessionType | str") -> str:
-    """将会话技能类型映射到作品大类（用于个人空间分类与统计）。"""
+    """将会话技能类型映射到作品大类（用于个人空间分类与统计）。
+
+    入参可能是 ``SessionType`` 枚举（SQLAlchemy Enum 列回读）或字符串，
+    **MUST 先取 ``.value``**：本类是 ``str`` 混入枚举而非 ``StrEnum``，
+    ``str(成员)`` 得到 ``"SessionType.DESIGN_TASTE_FRONTEND"`` 而不是值，
+    直接当 key 会全部落到 ``"other"`` —— 表现为个人空间收藏卡片封面
+    回退成默认图标（kind 不再等于 html/video），角标恒为 FILE。
+    """
+    value = session_type.value if isinstance(session_type, SessionType) else str(session_type)
     mapping = {
         SessionType.DESIGN_TASTE_FRONTEND.value: "html",
         SessionType.HYPERFRAMES.value: "video",
         SessionType.DRAWIO_SKILL.value: "drawio",
     }
-    return mapping.get(str(session_type), "other")
+    return mapping.get(value, "other")
 
 
 class ModuleAccessDaily(Base):
