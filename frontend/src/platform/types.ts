@@ -159,16 +159,14 @@ export interface TurnStream {
 export interface ArtifactRef {
   sessionId: string;
   turnIndex: number;
-  /** 展示名（文件名或标题）。 */
+  /**
+   * 展示名 = 产物真实文件名（后端 artifacts["filename"]，如 index.html）；
+   * 数据缺失时回退「会话+轮次」生成的唯一名。**不可用于定位** —— 同名文件
+   * 在多轮、跨会话普遍存在，唯一定位键恒为 sessionId + turnIndex。
+   */
   name: string;
   mediaType: string;
   finishedAt?: string | null;
-  /**
-   * 产物真实文件名（后端 artifacts["filename"]，如 index.html）。
-   * 仅用于展示（预览标题）；**不可用于定位** —— 同名文件在多轮、跨会话
-   * 普遍存在，唯一定位键恒为 sessionId + turnIndex。
-   */
-  filename?: string | null;
   /** 演示数据标识（maturity!==ga 的能力域 MUST 为 true）。 */
   demo?: boolean;
 }

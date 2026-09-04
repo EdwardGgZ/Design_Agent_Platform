@@ -390,13 +390,11 @@ class RealArtifactProvider implements ArtifactProvider {
     return {
       sessionId,
       turnIndex,
-      // name 保持「会话+轮次」生成的唯一名：卡片标题要能区分多轮同名的
-      // 产物（原型页每轮都可能叫 index.html）；真实文件名另存 filename，
-      // 供预览标题展示。
-      name: artifactFileName(sessionId, turnIndex, this.mediaType),
+      // 展示名优先用后端下发的真实文件名；缺失（旧数据/异常）时回退
+      // 「会话+轮次」生成的唯一名。
+      name: filename ?? artifactFileName(sessionId, turnIndex, this.mediaType),
       mediaType: this.mediaType,
       finishedAt,
-      filename,
     };
   }
 }

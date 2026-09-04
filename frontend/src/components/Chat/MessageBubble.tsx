@@ -134,6 +134,7 @@ export const MessageBubble = memo(function MessageBubble({
               sid={sid}
               turnIndex={message.turnIndex}
               mediaType={mediaType}
+              filename={message.filename}
               onOpen={onOpenArtifact}
               embedded
             />

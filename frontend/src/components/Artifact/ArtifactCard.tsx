@@ -15,6 +15,8 @@ export interface ArtifactCardProps {
   turnIndex: number;
   /** 产物媒体类型（默认 video/mp4，由上层按能力域派生）。 */
   mediaType?: string;
+  /** 产物真实文件名（WS complete 帧 / 历史回显下发）；缺省回退「第 N 轮产物」。 */
+  filename?: string | null;
   /** 点击卡片/预览按钮打开右栏详情预览。 */
   onOpen?: (turnIndex: number) => void;
   /**
@@ -62,11 +64,16 @@ export function ArtifactCard({
   sid,
   turnIndex,
   mediaType,
+  filename,
   onOpen,
   embedded = false,
 }: ArtifactCardProps): ReactElement {
   const { Icon, desc, color, bg } = fileMeta(mediaType);
   const openPreview = () => onOpen?.(turnIndex);
+  // 主标题优先真实文件名；缺省回退轮次文案（旧消息/帧未带 filename）。
+  // 「第 N 轮」始终保留 —— 多轮同名产物（如都叫 index.html）靠它区分。
+  const title = filename ?? `第 ${turnIndex + 1} 轮`;
+  const sub = filename ? `第 ${turnIndex + 1} 轮 · ${desc}` : desc;
 
   // 独立模式：对齐「文件卡片优化.html」，限宽 520 + 白底圆角边框；
   // embedded：产物区嵌在智能体正文气泡内 —— 浅灰圆角底（区别于正文白底）、
@@ -104,7 +111,7 @@ export function ArtifactCard({
       }}
       role="button"
       tabIndex={0}
-      aria-label={`展开第 ${turnIndex + 1} 轮产物预览`}
+      aria-label={`展开第 ${turnIndex + 1} 轮预览`}
     >
         {/* 文件图标 */}
         <div
@@ -126,10 +133,10 @@ export function ArtifactCard({
           {embedded ? (
             <div className="flex items-baseline gap-2">
               <span className="truncate" style={{ fontSize: 13, fontWeight: 600, color: '#1c1f26' }}>
-                第 {turnIndex + 1} 轮产物
+                {title}
               </span>
               <span className="truncate" style={{ fontSize: 11.5, color: '#9aa0ad' }}>
-                · {desc}
+                · {sub}
               </span>
             </div>
           ) : (
@@ -139,11 +146,11 @@ export function ArtifactCard({
                   className="truncate"
                   style={{ fontSize: 14, fontWeight: 600, color: '#1c1f26' }}
                 >
-                  第 {turnIndex + 1} 轮产物
+                  {title}
                 </span>
               </div>
               <div className="mt-0.5 truncate" style={{ fontSize: 12, color: '#9aa0ad' }}>
-                {desc}
+                {sub}
               </div>
             </>
           )}

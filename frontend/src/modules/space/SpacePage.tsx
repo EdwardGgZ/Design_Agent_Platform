@@ -194,15 +194,15 @@ function AssetPreviewBody({
   mediaType,
   sid,
   turnIndex,
-  filename,
+  name,
   onDownload,
 }: {
   src: string;
   mediaType: string;
   sid: string;
   turnIndex: number;
-  /** 产物真实文件名（预览标题展示用）；缺省回退「第 N 轮产物」。 */
-  filename?: string | null;
+  /** 预览标题展示名（产物真实文件名）；缺省回退「第 N 轮产物」。 */
+  name?: string;
   onDownload: () => void;
 }) {
   if (mediaType.startsWith('video/')) {
@@ -224,7 +224,7 @@ function AssetPreviewBody({
           key={turnIndex}
           streamUrl={src}
           sourceUrl={artifactSourceUrl(sid, turnIndex)}
-          name={filename ?? `第 ${turnIndex + 1} 轮产物`}
+          name={name ?? `第 ${turnIndex + 1} 轮`}
           compact
         />
       </div>
@@ -376,7 +376,7 @@ function AgentAssetsTab({
                 mediaType={previewRef.mediaType}
                 sid={previewRef.sessionId}
                 turnIndex={previewRef.turnIndex}
-                filename={previewRef.filename}
+                name={previewRef.name}
                 onDownload={() => {
                   const url = agent.providers.artifacts.downloadUrl(previewRef);
                   if (url) window.open(url, '_blank', 'noopener');

@@ -69,15 +69,22 @@ const SELECT_COLOR = {
 function TurnSelect({
   turns,
   activeTurn,
+  filenames,
   onSelect,
 }: {
   turns: number[];
   activeTurn: number;
+  /** 轮次 → 产物真实文件名；有值时显示「文件名 · 第 N 轮」，缺省仅「第 N 轮」。 */
+  filenames?: Record<number, string | undefined>;
   onSelect: (turnIndex: number) => void;
 }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const single = turns.length <= 1;
+  const label = (turn: number) => {
+    const f = filenames?.[turn];
+    return f ? `${f} · 第 ${turn + 1} 轮` : `第 ${turn + 1} 轮`;
+  };
 
   // 点击外部 / Esc 关闭
   useEffect(() => {
@@ -99,13 +106,16 @@ function TurnSelect({
   return (
     <div ref={rootRef} style={{ position: 'relative', flex: '0 0 auto' }}>
       {/* 触发按钮：逐像素对齐原型 .select-btn —— 34px 高白底胶囊，
-          轮次数字徽章（22×22 accent 浅底）+ 标签 + 箭头。
+          轮次数字徽章（22×22 accent 浅底）+ 「第 N 轮产物」标签 + 箭头。
+          悬停 title 显示产物文件名（label 里不重复，避免标题栏拥挤）。
           hover 变灰底深边框；展开时边框变 accent 并带 3px 浅蓝光环。 */}
       <button
         type="button"
         onClick={() => !single && setOpen((v) => !v)}
         aria-haspopup="listbox"
         aria-expanded={open}
+        aria-label={`当前第 ${activeTurn + 1} 轮产物${single ? '' : '，点击切换'}`}
+        title={filenames?.[activeTurn] ?? `第 ${activeTurn + 1} 轮产物`}
         className="flex items-center rounded-[9px] border bg-white outline-none transition-all duration-[180ms] select-none hover:bg-[#f7f8fa] hover:border-[#d6d8dd]"
         style={{
           gap: 8,
@@ -247,7 +257,7 @@ function TurnSelect({
                       color: SELECT_COLOR.text1,
                     }}
                   >
-                    第 {turn + 1} 轮产物
+                    {label(turn)}
                   </span>
                   {/* 对勾（原型 .check）：默认缩小隐藏，选中时放大浮现 */}
                   <svg
@@ -328,7 +338,7 @@ function ArtifactView({
         key={turnIndex}
         streamUrl={artifactStreamUrl(sid, turnIndex)}
         sourceUrl={artifactSourceUrl(sid, turnIndex)}
-        name={filename ?? `第 ${turnIndex + 1} 轮产物`}
+        name={filename ? `${filename} · 第 ${turnIndex + 1} 轮` : `第 ${turnIndex + 1} 轮`}
         compact
       />
     );
@@ -410,6 +420,7 @@ export function ArtifactPreview({
               <TurnSelect
                 turns={artifactTurns}
                 activeTurn={activeTurn}
+                filenames={turnFilenames}
                 onSelect={onSelectTurn}
               />
             )}
