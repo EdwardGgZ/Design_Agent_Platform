@@ -9,15 +9,19 @@ import {
   downloadSavedArtifact,
   listSavedArtifacts,
   savedArtifactStreamUrl,
+  savedArtifactUrl,
   unsaveArtifact,
 } from '../../api/sessions';
 import { extractErrorDetail } from '../../api/client';
+import { HtmlPreview } from '../../components/Artifact/HtmlPreview';
+import { ModalShell } from '../../components/Common/ModalShell';
 import { listAgents } from '../../platform/registry';
 import type { AgentDescriptor } from '../../platform/types';
 import { moduleIconFor } from '../../shared/moduleIcon';
 import { useConversationStore } from '../../store/conversationStore';
 import type { SavedArtifact } from '../../types/api';
 import { formatSessionTime } from '../../utils/format';
+import { MediaPlayer } from '../workspace/MediaPlayer';
 import { HtmlThumb } from './HtmlThumb';
 import { VideoThumb } from './VideoThumb';
 
@@ -313,54 +317,89 @@ export function SavedTab({ onCount }: { onCount?: (count: number) => void }) {
       )}
 
       {previewItem && (
-        <div
-          /* z 用全站模态令牌（200）：Tailwind z-50(50) 低于 AppHeader 的 z-index:100，
-           * 遮罩会压不住页面头部 */
-          className="fixed inset-0 z-[var(--z-modal)] flex items-center justify-center bg-black/60 p-8"
-          role="dialog"
-          aria-label="收藏作品预览"
-          onClick={() => setPreviewItem(null)}
+        <ModalShell
+          open
+          onClose={() => setPreviewItem(null)}
+          ariaLabel={`${previewItem.filename ?? '收藏作品'} 预览`}
+          overlayDimClass="bg-black/60"
+          overlayPaddingClass="p-8"
+          // 白底容器 + stage/inner/actions 结构与历史 tab 预览完全一致，
+          // 样式见 spacePage.css（不触碰 ModalShell 其它接入点）
+          containerClassName="space-preview-modal"
+          containerStyle={{ width: 'min(960px, 100%)', maxHeight: '85vh' }}
+          closeOnOverlayClick
         >
-          <div className="w-[min(960px,100%)]" onClick={(e) => e.stopPropagation()}>
-            {previewItem.kind === 'video' ? (
-              <video
-                src={savedArtifactStreamUrl(previewItem.conversation_id, previewItem.turn_index)}
-                controls
-                autoPlay
-                className="max-h-[70vh] w-full rounded-lg bg-black"
-              />
-            ) : (
-              <iframe
-                title={previewItem.filename ?? '收藏预览'}
-                src={savedArtifactStreamUrl(previewItem.conversation_id, previewItem.turn_index)}
-                className="h-[70vh] w-full rounded-lg bg-white"
-              />
-            )}
-            <div className="mt-[10px] flex items-center justify-center gap-3">
-              <button
-                type="button"
-                onClick={() =>
-                  downloadSavedArtifact(
-                    previewItem.conversation_id,
-                    previewItem.turn_index,
-                    previewItem.filename ?? undefined,
-                  )
-                }
-                className="space-preview-btn space-preview-btn-primary"
-              >
-                下载
-              </button>
-              <button
-                type="button"
-                aria-label="关闭预览"
-                onClick={() => setPreviewItem(null)}
-                className="space-preview-btn space-preview-btn-ghost"
-              >
-                关闭
-              </button>
+          <div className="space-preview-stage">
+            <div className="space-preview-inner">
+              {previewItem.kind === 'video' ? (
+                <div className="space-preview-video">
+                  <MediaPlayer
+                    src={savedArtifactStreamUrl(
+                      previewItem.conversation_id,
+                      previewItem.turn_index,
+                    )}
+                    onDownload={() =>
+                      downloadSavedArtifact(
+                        previewItem.conversation_id,
+                        previewItem.turn_index,
+                        previewItem.filename ?? undefined,
+                      )
+                    }
+                  />
+                </div>
+              ) : previewItem.kind === 'html' ? (
+                // 与历史 tab 同源：三端设备切换 + 源码视图。
+                // 地址 MUST 走收藏桶专用接口（会话删除/产物裁剪后仍可预览），
+                // 故显式传入 streamUrl/sourceUrl 覆盖组件内的默认拼法。
+                <div className="space-preview-html">
+                  <HtmlPreview
+                    key={`${previewItem.conversation_id}-${previewItem.turn_index}`}
+                    compact
+                    name={previewItem.filename ?? undefined}
+                    streamUrl={savedArtifactStreamUrl(
+                      previewItem.conversation_id,
+                      previewItem.turn_index,
+                    )}
+                    sourceUrl={savedArtifactUrl(
+                      previewItem.conversation_id,
+                      previewItem.turn_index,
+                      'source',
+                    )}
+                  />
+                </div>
+              ) : (
+                <img
+                  src={savedArtifactStreamUrl(previewItem.conversation_id, previewItem.turn_index)}
+                  alt={previewItem.filename ?? '收藏预览'}
+                  className="space-preview-image"
+                />
+              )}
             </div>
           </div>
-        </div>
+          <div className="space-preview-actions">
+            <button
+              type="button"
+              onClick={() =>
+                downloadSavedArtifact(
+                  previewItem.conversation_id,
+                  previewItem.turn_index,
+                  previewItem.filename ?? undefined,
+                )
+              }
+              className="space-preview-btn space-preview-btn-primary"
+            >
+              下载
+            </button>
+            <button
+              type="button"
+              aria-label="关闭预览"
+              onClick={() => setPreviewItem(null)}
+              className="space-preview-btn"
+            >
+              关闭
+            </button>
+          </div>
+        </ModalShell>
       )}
     </>
   );

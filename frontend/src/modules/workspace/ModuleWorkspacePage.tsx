@@ -513,6 +513,14 @@ export function ModuleWorkspacePage() {
     () => extractArtifactTurns(conversation.messages),
     [conversation.messages],
   );
+  // 轮次 → 产物真实文件名（历史回显 / WS complete 帧下发；仅预览标题展示用）
+  const artifactFilenames = useMemo(() => {
+    const map: Record<number, string | undefined> = {};
+    for (const m of conversation.messages) {
+      if (m.kind === 'assistant' && m.filename) map[m.turnIndex] = m.filename;
+    }
+    return map;
+  }, [conversation.messages]);
   const latestArtifact = artifactTurns.length > 0 ? artifactTurns[artifactTurns.length - 1] : null;
 
   // 多轮产物预览轮次（activeTurn 单一权威）：仅由 artifactTurns/latestArtifact 推导，
@@ -642,6 +650,7 @@ export function ModuleWorkspacePage() {
         onClose={() => setPreviewOpen(false)}
         sid={sid}
         artifactTurns={artifactTurns}
+        turnFilenames={artifactFilenames}
         activeTurn={activeTurn}
         onSelectTurn={(turn) => {
           // 用户显式选择历史轮次 → 钉选（不被后续自动推进覆盖，直到新产物轮到达）

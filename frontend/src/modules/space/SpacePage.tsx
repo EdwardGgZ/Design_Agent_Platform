@@ -11,6 +11,7 @@ import {
 } from 'react';
 import { HtmlPreview } from '../../components/Artifact/HtmlPreview';
 import { ModalShell } from '../../components/Common/ModalShell';
+import { artifactSourceUrl } from '../../api/sessions';
 import { listAgents } from '../../platform/registry';
 import { fetchSpaceCounts } from '../../platform/sessionServiceAdapter';
 import type { AgentDescriptor, ArtifactRef } from '../../platform/types';
@@ -193,12 +194,15 @@ function AssetPreviewBody({
   mediaType,
   sid,
   turnIndex,
+  filename,
   onDownload,
 }: {
   src: string;
   mediaType: string;
   sid: string;
   turnIndex: number;
+  /** 产物真实文件名（预览标题展示用）；缺省回退「第 N 轮产物」。 */
+  filename?: string | null;
   onDownload: () => void;
 }) {
   if (mediaType.startsWith('video/')) {
@@ -216,7 +220,13 @@ function AssetPreviewBody({
     // 网页预览自带工具栏 / 三端缩放与内部滚动，交给外层 stage 居中即可
     return (
       <div className="space-preview-html">
-        <HtmlPreview key={turnIndex} sid={sid} turnIndex={turnIndex} compact />
+        <HtmlPreview
+          key={turnIndex}
+          streamUrl={src}
+          sourceUrl={artifactSourceUrl(sid, turnIndex)}
+          name={filename ?? `第 ${turnIndex + 1} 轮产物`}
+          compact
+        />
       </div>
     );
   }
@@ -366,6 +376,7 @@ function AgentAssetsTab({
                 mediaType={previewRef.mediaType}
                 sid={previewRef.sessionId}
                 turnIndex={previewRef.turnIndex}
+                filename={previewRef.filename}
                 onDownload={() => {
                   const url = agent.providers.artifacts.downloadUrl(previewRef);
                   if (url) window.open(url, '_blank', 'noopener');

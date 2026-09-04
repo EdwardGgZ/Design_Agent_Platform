@@ -20,8 +20,6 @@ import {
   type ReactNode,
 } from 'react';
 import { Minus, Plus } from 'lucide-react';
-import { artifactSourceUrl, artifactStreamUrl } from '../../api/sessions';
-import { DownloadButton } from './DownloadButton';
 
 /**
  * 三端设备基准视口（px）：网页以桌面 1440×900 为基准。
@@ -315,16 +313,25 @@ function MiniBar({ label }: { label: string }) {
 }
 
 export function HtmlPreview({
-  sid,
-  turnIndex,
+  streamUrl,
+  sourceUrl,
+  name,
   compact = false,
 }: {
-  sid: string;
-  turnIndex: number;
-  /** 右栏 / 弹窗嵌入模式：隐藏下载按钮（外层已提供）且画布撑满父容器。 */
+  /**
+   * 预览流地址，由调用方按产物来源给出：会话产物走 artifactStreamUrl，
+   * 收藏走 savedArtifactStreamUrl（收藏文件独立于会话产物存活，会话删除 /
+   * 产物裁剪 / 会话桶 ILM 过期后仍可预览）。组件不感知产物存在哪，只负责渲染。
+   */
+  streamUrl: string;
+  /** 源码视图地址，来源同 streamUrl。 */
+  sourceUrl: string;
+  /** 标题栏展示名（产物真实文件名，如 index.html）；不传则标题栏只留浏览器装饰。 */
+  name?: string;
+  /** 右栏 / 弹窗嵌入模式：画布撑满父容器（下载由外层提供）。 */
   compact?: boolean;
 }) {
-  const src = artifactStreamUrl(sid, turnIndex);
+  const src = streamUrl;
   const [view, setView] = useState<ViewKey>('preview');
   const [device, setDevice] = useState<DeviceKey>('web');
   const [zoom, setZoom] = useState(1);
@@ -574,13 +581,11 @@ export function HtmlPreview({
             <Plus size={13} />
           </button>
         </div>
-        <div className="ml-auto flex flex-none items-center gap-1">
-          {!compact && <DownloadButton sid={sid} turnIndex={turnIndex} />}
-        </div>
+        <div className="ml-auto flex flex-none items-center gap-1" />
       </div>
 
       {view === 'source' ? (
-        <SourcePanel src={artifactSourceUrl(sid, turnIndex)} compact={compact} />
+        <SourcePanel src={sourceUrl} compact={compact} />
       ) : (
         <>
           {/* 画布区：顶部对齐 + 内部滚动，超高时在此滚动而非挤动外层布局 */}
@@ -627,7 +632,7 @@ export function HtmlPreview({
                     zIndex: 1,
                   }}
                 >
-                  <MiniBar label={`第 ${turnIndex + 1} 轮产物`} />
+                  <MiniBar label={name ?? ''} />
                   <iframe
                     // key 绑定设备：切换设备时重新挂载 iframe，页面重新加载，
                     // 使入场动画（CSS keyframes / JS 动效）在新视口下重头播放。

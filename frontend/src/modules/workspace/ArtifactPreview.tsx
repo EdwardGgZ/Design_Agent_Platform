@@ -2,7 +2,7 @@
 // 默认收起（宽 0）、展开至 50%（min 360px），新产物轮到达由上层 ModuleWorkspacePage
 // 自动展开；一个会话多轮产物时，轮次选择在标题栏以 TurnSelect 下拉呈现。
 
-import { artifactStreamUrl, downloadArtifact, saveArtifact, unsaveArtifact } from '../../api/sessions';
+import { artifactSourceUrl, artifactStreamUrl, downloadArtifact, saveArtifact, unsaveArtifact } from '../../api/sessions';
 import { extractErrorDetail } from '../../api/client';
 import { useEffect, useRef, useState } from 'react';
 import { HtmlPreview } from '../../components/Artifact/HtmlPreview';
@@ -15,6 +15,8 @@ export interface ArtifactPreviewProps {
   sid: string | null;
   /** 当前会话携带产物的轮次索引（升序）。 */
   artifactTurns: number[];
+  /** 轮次 → 产物真实文件名（仅预览标题展示用；缺省回退「第 N 轮产物」）。 */
+  turnFilenames?: Record<number, string | undefined>;
   /** 预览面板正在播放的轮次；null 时展示占位。 */
   activeTurn: number | null;
   onSelectTurn: (turnIndex: number) => void;
@@ -296,10 +298,13 @@ function ArtifactView({
   sid,
   turnIndex,
   mediaType,
+  filename,
 }: {
   sid: string;
   turnIndex: number;
   mediaType: string;
+  /** 产物真实文件名（仅预览标题展示用）；缺省回退「第 N 轮产物」。 */
+  filename?: string | null;
 }) {
   if (mediaType.startsWith('video/')) {
     // 下载统一由面板头部按钮触发（MediaPlayer 内嵌下载仅对视频有意义）
@@ -318,7 +323,15 @@ function ArtifactView({
   }
   if (mediaType.startsWith('text/html')) {
     // html 产物：三端设备切换 + 源码查看（与消息内嵌 HtmlPreview 同源，compact 撑满面板）
-    return <HtmlPreview key={turnIndex} sid={sid} turnIndex={turnIndex} compact />;
+    return (
+      <HtmlPreview
+        key={turnIndex}
+        streamUrl={artifactStreamUrl(sid, turnIndex)}
+        sourceUrl={artifactSourceUrl(sid, turnIndex)}
+        name={filename ?? `第 ${turnIndex + 1} 轮产物`}
+        compact
+      />
+    );
   }
   return (
     <div className="video-placeholder">
@@ -346,6 +359,7 @@ export function ArtifactPreview({
   onClose,
   sid,
   artifactTurns,
+  turnFilenames,
   activeTurn,
   onSelectTurn,
   mediaType,
@@ -453,6 +467,7 @@ export function ArtifactPreview({
               sid={sid}
               turnIndex={activeTurn}
               mediaType={mediaType}
+              filename={turnFilenames?.[activeTurn]}
             />
           ) : (
             <Placeholder label={isVideo ? '播放' : '展示'} />

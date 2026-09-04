@@ -95,11 +95,13 @@
 }
 
 /* ========== 产物卡片网格 ==========
- * 桌面端固定 3 列，卡片明显宽大于高；useGridColumns 的 inline style 会按容器宽度覆盖此回退值。 */
+ * 桌面端固定 3 列，卡片明显宽大于高；useGridColumns 的 inline style 会按容器宽度覆盖此回退值。
+ * gap 两个 tab 共用：历史 tab 的 inline style 只覆盖列数、不设 gap，间距仍取自本规则，
+ * 收藏 tab 同理 —— 故此处是唯一间距来源，勿在两个组件里另写。 */
 .space-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px 48px;
+  gap: 24px;
   min-height: 240px;
   padding-bottom: 12px;
 }
@@ -370,17 +372,6 @@
   );
   filter: brightness(1.08);
 }
-/* 深色遮罩上的透明描边变体（SavedTab 手写弹窗，无白色容器） */
-.space-preview-btn-ghost {
-  background: transparent;
-  border-color: rgba(255, 255, 255, 0.4);
-  color: #fff;
-}
-.space-preview-btn-ghost:hover {
-  background: rgba(255, 255, 255, 0.1);
-  border-color: rgba(255, 255, 255, 0.55);
-}
-
 /* ========== 响应式 ========== */
 @media (max-width: 1100px) {
   .space-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
