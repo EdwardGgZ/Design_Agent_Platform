@@ -124,6 +124,21 @@
   align-items: center;
   justify-content: center;
 }
+/* html 产物封面缩略图（HtmlThumb）：iframe 实况渲染页面顶部，
+   等比缩放铺满卡片宽，超出 120px 高度的部分裁掉（显示不全没关系） */
+.space-card-thumb .thumb-frame {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+/* 视频产物封面（VideoThumb）：首帧画面 object-fit 铺满卡片，超出裁掉 */
+.space-card-thumb .thumb-frame-video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
 .space-card-thumb::before {
   content: ""; position: absolute; inset: 0;
   background-image: radial-gradient(circle, rgba(255,255,255,0.1) 1px, transparent 1px);
@@ -287,6 +302,14 @@
   margin: auto;
   max-width: 100%;
 }
+/* html 预览需要确定宽度的父级：stage 是 flex，inner 作为 flex item 默认按
+ * 内容收缩 —— HtmlPreview 拿不到弹窗全宽，宽度铺不满、与工作台产物预览
+ * 面板不一致（表现为预览卡缩在中间、两侧留白）。撑满后宽度铺满、外框
+ * 固定（高度见 .space-preview-html），与右栏行为一致。
+ * 图片/视频分支不匹配 :has，保持收缩居中的原行为。 */
+.space-preview-inner:has(.space-preview-html) {
+  width: 100%;
+}
 .space-preview-image {
   max-width: 100%;
   max-height: 85vh;
@@ -299,6 +322,10 @@
 }
 .space-preview-html {
   width: 100%;
+  /* 固定外框高度：与工作台产物预览面板的行为一致 —— 切换网页/平板/手机时
+     预览卡外框大小不变，页面长度差异由画布内部滚动消化。此前无高度约束，
+     卡片高度随内容自适应（contentH × zoom），切档时预览框忽大忽小。 */
+  height: min(70vh, 760px);
 }
 .space-preview-actions {
   flex: none;

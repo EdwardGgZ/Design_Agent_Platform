@@ -6,7 +6,7 @@
 // - 右栏 ArtifactPreview（按 artifactMediaTypes 渲染 video/html/svg）
 // 无会话时展示 StartView（hero + 示例提示词 + 首条消息即建会话）。
 
-import { FileText, Loader2, Snowflake } from 'lucide-react';
+import { FileText, Loader2, Snowflake, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
@@ -106,9 +106,6 @@ const EMPTY_SAVED_TURNS: number[] = [];
 function UploadButton({ sid }: { sid: string }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
-  const uploadedDocs = useConversationStore((s) =>
-    sid ? (s.conversations[sid]?.uploadedDocs ?? EMPTY_DOCS) : EMPTY_DOCS,
-  );
 
   const handlePick = useCallback(
     async (e: ChangeEvent<HTMLInputElement>) => {
@@ -128,18 +125,6 @@ function UploadButton({ sid }: { sid: string }) {
       } finally {
         setUploading(false);
       }
-    },
-    [sid],
-  );
-
-  const handleDelete = useCallback(
-    async (doc: UploadDocResponse) => {
-      try {
-        await deleteSessionFile(sid, doc.filename);
-      } catch {
-        // 后端删除失败（文件已不存在等）也清理本地 chip，避免残留
-      }
-      useConversationStore.getState().removeUploadedDoc(sid, doc.path);
     },
     [sid],
   );
@@ -164,24 +149,108 @@ function UploadButton({ sid }: { sid: string }) {
         {uploading ? <Loader2 size={14} className="animate-spin" /> : <FileText size={14} />}
         {uploading ? '上传中…' : '上传文档'}
       </button>
-      {uploadedDocs.length > 0 && (
-        <div className="upload-chips" role="list" aria-label="已上传需求文档">
-          {uploadedDocs.map((doc) => (
-            <span key={doc.path} className="upload-chip" role="listitem" title={doc.path}>
-              <FileText size={12} />
-              <span className="upload-chip-name">{doc.filename}</span>
-              <button
-                type="button"
-                className="upload-chip-x"
-                onClick={() => void handleDelete(doc)}
-                title="移除该文档（不再随消息注入 Agent）"
-              >
-                ×
-              </button>
-            </span>
-          ))}
-        </div>
-      )}
+    </div>
+  );
+}
+
+/** 字节数 → 展示文案（附件卡副标题用，格式对齐原型 formatSize）。 */
+function formatDocSize(n: number): string {
+  if (n >= 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
+  if (n >= 1024) return `${Math.round(n / 1024)} KB`;
+  return `${n} B`;
+}
+
+/** 扩展名 → 图标底色类型（照搬「聊天输入框文件上传优化.html」getIconType）。 */
+function docIconType(name: string): string {
+  const ext = name.split('.').pop()?.toLowerCase() ?? '';
+  if (['md', 'markdown'].includes(ext)) return 'md';
+  if (ext === 'pdf') return 'pdf';
+  if (['doc', 'docx', 'txt'].includes(ext)) return 'doc';
+  if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'].includes(ext)) return 'img';
+  if (['js', 'ts', 'py', 'java', 'c', 'cpp', 'go', 'rs', 'html', 'css', 'json', 'xml', 'yml', 'yaml', 'sh'].includes(ext)) return 'code';
+  return 'generic';
+}
+
+/** 图标底色类型 → 30×30 圆角块的底色/前景色（原型 .file-ico.* 精确色值）。 */
+const DOC_ICON_CLASS: Record<string, string> = {
+  md: 'bg-[#fef3c7] text-[#d97706]',
+  pdf: 'bg-[#fee2e2] text-[#dc2626]',
+  doc: 'bg-[#dbeafe] text-[#2563eb]',
+  img: 'bg-[#dcfce7] text-[#16a34a]',
+  code: 'bg-[#f3e8ff] text-[#7c3aed]',
+  generic: 'bg-[#eef2ff] text-[#3d6ef7]',
+};
+
+/** 已上传需求文档附件卡（显示在输入框顶部、输入文本上方）。
+ *  样式逐像素对齐「聊天输入框文件上传优化.html」的 .file-chip：
+ *  44px 高卡片 / 30×30 分色文件图标 / 13px 加粗文件名 + ext 徽章与大小 /
+ *  22×22 关闭按钮（hover 红底红字）/ chipIn 入场动画。 */
+function UploadedDocsBar({ sid }: { sid: string }) {
+  const uploadedDocs = useConversationStore((s) =>
+    sid ? (s.conversations[sid]?.uploadedDocs ?? EMPTY_DOCS) : EMPTY_DOCS,
+  );
+  const handleDelete = useCallback(
+    async (doc: UploadDocResponse) => {
+      try {
+        await deleteSessionFile(sid, doc.filename);
+      } catch {
+        // 后端删除失败（文件已不存在等）也清理本地 chip，避免残留
+      }
+      useConversationStore.getState().removeUploadedDoc(sid, doc.path);
+    },
+    [sid],
+  );
+  if (uploadedDocs.length === 0) return null;
+  return (
+    <div
+      // 附件区相对输入框卡片的空隙用 margin（不贴卡片上/左/右边缘）：
+      //   上 12px、下 4px、左右 16px（与输入文字左缘对齐；
+      //   输入文字自身带 14px 顶部 padding，总空隙约 18px）
+      className="flex flex-wrap gap-2"
+      role="list"
+      aria-label="已上传需求文档"
+      style={{ margin: '12px 16px 4px' }}
+    >
+      {/* chipIn 入场动画（原型 @keyframes chipIn）：组件内 <style>，不污染全局 */}
+      <style>{`@keyframes oh-chip-in{from{opacity:0;transform:translateY(-6px) scale(.96)}to{opacity:1;transform:translateY(0) scale(1)}}`}</style>
+      {uploadedDocs.map((doc) => {
+        const ext = (doc.filename.split('.').pop() ?? '').toUpperCase();
+        const iconType = docIconType(doc.filename);
+        return (
+          <div
+            key={doc.path}
+            role="listitem"
+            title={doc.path}
+            className="flex h-11 min-w-0 max-w-[260px] flex-none items-center gap-2.5 rounded-[10px] border border-[#e7e8ec] bg-[#f7f8fa] transition-all duration-150 hover:border-[#d6d8dd] hover:bg-[#f0f2f5]"
+            style={{ animation: 'oh-chip-in .25s ease-out', paddingLeft: '11px', paddingRight: '14px' }}
+          >
+            {/* 30×30 分色文件图标（原型 .file-ico） */}
+            <div className={`flex h-[30px] w-[30px] flex-none items-center justify-center rounded-lg ${DOC_ICON_CLASS[iconType] ?? DOC_ICON_CLASS.generic}`}>
+              <FileText size={16} />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-[13px] font-semibold leading-[1.3] text-[#1c1f26]">
+                {doc.filename}
+              </div>
+              <div className="mt-px flex items-center gap-1.5 text-[11px] text-[#9aa0ad]">
+                <span className="rounded bg-[#f0f2f5] px-[5px] text-[10px] font-semibold text-[#5f6472]">
+                  {ext || 'FILE'}
+                </span>
+                <span>{formatDocSize(doc.size)}</span>
+              </div>
+            </div>
+            <button
+              type="button"
+              className="flex h-[22px] w-[22px] flex-none items-center justify-center rounded-md text-[#9aa0ad] transition-all duration-150 hover:bg-[#fdecec] hover:text-[#dc2626]"
+              onClick={() => void handleDelete(doc)}
+              aria-label={`移除 ${doc.filename}`}
+              title="移除该文档（不再随消息注入 Agent）"
+            >
+              <X size={13} strokeWidth={2.5} />
+            </button>
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -559,6 +628,7 @@ export function ModuleWorkspacePage() {
               hydrateError={history.error}
               onRetryHydrate={history.retry}
               inputTools={inputTools}
+              inputTopSlot={capabilities?.upload && sid ? <UploadedDocsBar sid={sid} /> : null}
               onOpenArtifact={openArtifact}
             />
           </>

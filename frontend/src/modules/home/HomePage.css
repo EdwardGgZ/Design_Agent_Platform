@@ -13,15 +13,29 @@
   width: 100%;
   max-width: 1200px;
   margin: 0 auto;
-  padding: clamp(24px, 2vw, 40px) clamp(20px, 3.6vw, 48px) 0;
-  /* min-height 让内容不足时铺满父容器（无滚动）；
-   * 内容超出（卡片变多行 / 屏幕太小）时不限制高度，
-   * 由 PlatformLayout 内容区滚动（滚动条在页面最右侧）。 */
+  padding: clamp(36px, 5vw, 64px) clamp(20px, 3.6vw, 48px) clamp(28px, 4vw, 48px);
+  /* 内容在视口内垂直居中（暂不考虑多行滚动场景） */
   min-height: 100%;
   display: flex;
   flex-direction: column;
+  justify-content: center;
   box-sizing: border-box;
   text-align: left;
+}
+
+/* ===== 饺小创全屏暗纹（fixed 平铺饺子 SVG，同 HTML .dumpling-pattern） ===== */
+.page-home::before {
+  content: '';
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  pointer-events: none;
+  z-index: -1;
+  opacity: 0.035;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120' viewBox='0 0 120 120'%3E%3Cpath d='M60 35 C45 35 35 48 35 62 C35 78 48 88 60 88 C72 88 85 78 85 62 C85 48 75 35 60 35 Z' fill='none' stroke='%231B5BA8' stroke-width='2'/%3E%3Cpath d='M42 48 Q48 42 54 48 M54 48 Q60 42 66 48 M66 48 Q72 42 78 48' fill='none' stroke='%231B5BA8' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E");
+  background-size: 120px 120px;
 }
 
 /* ===== 标题区 ===== */
@@ -55,6 +69,7 @@
 }
 
 .home-title {
+  font-family: 'Noto Serif SC', 'Songti SC', 'SimSun', serif;
   font-size: clamp(32px, 3.6vw, 48px);
   font-weight: 900;
   color: #0D2B5C;
@@ -120,7 +135,7 @@
    * 用 clamp 在普通屏 (~280px) 与大屏 (~340px) 之间平滑过渡。
    * 浏览器放大缩放时：视口缩小 → grid 自然高度下降 → 但卡片 min-height 保证不被压垮，
    * 内容超出部分由 PlatformLayout 内容区滚动（最右侧滚动条）。 */
-  min-height: clamp(280px, 32vh, 340px);
+  min-height: clamp(340px, 46vh, 480px);
 }
 .module-card:nth-child(1) { animation-delay: 0.1s; }
 .module-card:nth-child(2) { animation-delay: 0.2s; }
@@ -183,8 +198,8 @@
 
 /* ===== 卡片图标（HTML .card-icon） ===== */
 .card-icon {
-  width: clamp(52px, 5vw, 64px);
-  height: clamp(52px, 5vw, 64px);
+  width: clamp(60px, 5.8vw, 72px);
+  height: clamp(60px, 5.8vw, 72px);
   border-radius: 14px;
   background: #E8F0FB;
   display: flex;
@@ -251,37 +266,30 @@
   flex-direction: column;
 }
 
-/* title 与 tag 同行：title 在左，tag 紧随其后 */
-.card-title-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-bottom: 8px;
-}
-
 .card-tag {
   display: inline-block;
-  font-size: clamp(11px, 0.78vw, 12px);
+  font-size: clamp(12px, 0.9vw, 13px);
   font-weight: 500;
   color: #E08A3C;
   background: #FDF3E7;
   padding: 3px 10px;
   border-radius: 100px;
   letter-spacing: 0.5px;
-  flex-shrink: 0;
-  white-space: nowrap;
+  margin-bottom: clamp(8px, 0.9vw, 12px);
+  align-self: flex-start;
 }
 
 .card-title {
-  font-size: clamp(18px, 1.6vw, 22px);
+  font-size: clamp(20px, 1.8vw, 24px);
   font-weight: 700;
   color: #1A1F36;
   letter-spacing: 0.5px;
   line-height: 1.3;
+  margin-bottom: clamp(8px, 0.9vw, 12px);
 }
 
 .card-subtitle {
-  font-size: clamp(12px, 0.95vw, 13px);
+  font-size: clamp(13px, 1.05vw, 14px);
   font-weight: 500;
   color: #1B5BA8;
   margin-bottom: clamp(10px, 1.1vw, 14px);
@@ -289,9 +297,9 @@
 }
 
 .card-desc {
-  font-size: clamp(13px, 1vw, 14px);
+  font-size: clamp(14px, 1.1vw, 15px);
   color: #6B7280;
-  margin-bottom: clamp(10px, 1.2vw, 16px);
+  margin-bottom: clamp(18px, 2vw, 28px);
   flex: 1;
 }
 
@@ -300,11 +308,11 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  padding: clamp(8px, 0.8vw, 10px) clamp(18px, 1.8vw, 22px);
+  padding: clamp(9px, 0.9vw, 11px) clamp(18px, 1.8vw, 22px);
   background: transparent;
   border: 1.5px solid #1B5BA8;
   border-radius: 8px;
-  font-size: clamp(13px, 1vw, 14px);
+  font-size: clamp(14px, 1.1vw, 15px);
   font-weight: 500;
   color: #1B5BA8;
   cursor: pointer;
