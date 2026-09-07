@@ -213,7 +213,15 @@ curl -s -X POST -H "X-User-Login-Name: <login>" -H "Content-Type: application/js
 - 埋点**不保存逐次点击记录**：每次进入只把 `module_access_daily` 当天那一行
   `access_count` +1，并在该用户当天首次进入时 `active_user_count` +1（去重判定
   靠 `module_access_user_mark.last_counted_day`，一行一个用户，恒定不增长）。
-- 两张统计表由后端启动时**显式幂等 DDL 迁移**自动创建（项目无 Alembic；见 `backend/app/main.py`）。
+- **写入原子、并发安全**：条件 `UPDATE ... WHERE last_counted_day < 今日` 与
+  `INSERT ... ON CONFLICT DO NOTHING`、计数 `access_count = access_count + 1`
+  均为单行原子语句，**无"读-改-写"**，并发上报既不漏计也不重复计数。
+- **建表方式**：两张统计表与其余模型一并注册在 `backend/app/db/models.py` 的 `Base.metadata`，
+  由 `backend/app/db/init.py::init_db()` 在启动时用 `create_all` 幂等创建（项目无 Alembic，
+  **无需手写建表 DDL**）。
+- **实现位置**：写入侧 `backend/app/stats/recorder.py`（`record_access()`，原子累加）；
+  读取侧 `backend/app/stats/aggregator.py`（`aggregate_window()`，窗口取数 + Python 分桶）；
+  路由 `backend/app/routers/stats.py`；表模型 `backend/app/db/models.py`。
 - `access_count` / `active_user_count` 自埋点上线起累计，无历史数据；`session_count` / `turn_count` 自 `conversations` 即时可查（含历史数据）。
 
 ### 按日读取：`GET /v1/stats/daily?days=n`
@@ -251,7 +259,10 @@ curl -s -H "X-User-Login-Name: <login>" \
 - **实时聚合，无快照表**：每次请求直接从 `module_access_daily` / `module_access_user_mark` / `conversations` / `conversation_turns` 聚合 —— **没有刷新端点、没有定时任务**，数据永远与原始表一致（新增数据无需任何操作即刻可见）。
 - **查询量与天数无关**：窗口内一次性取数（访问 / 会话 / 轮次各 1 条查询）后在应用侧按「日期 × 模块」分桶，而非一天一天查。访问侧按 `day` 主键范围扫描，代价与点击次数无关。
 - 归日时区固定 `Asia/Shanghai`；窗口边界与时间戳折算都在 **Python 侧**完成，不使用数据库特有日期函数（生产与单测均为 PostgreSQL，语义一致）。
-- 按日统计依赖两个时间范围索引 `conversations(created_at)`、`conversation_turns(started_at)`，由后端启动时的**显式幂等 DDL** 创建 —— `create_all` 不会给已存在的表补索引，必须显式创建。
+- 按日统计依赖两个时间范围索引 `conversations(created_at)`、`conversation_turns(started_at)`，
+  由 `backend/app/db/init.py::init_db()` 以 `CREATE INDEX IF NOT EXISTS` 显式创建 —— `create_all`
+  **只建缺失的表、不会给已存在的表补索引**，故"表在、代码后来才加索引"的原地升级路径必须显式补。
+  访问侧按 `module_access_daily` 的 `day` 主键范围扫描，无需额外索引。
 - ⚠️ **两个用户指标的可加性不同**：`active_user_count`（活跃量）**可加**，区间为逐日之和（人次口径）；`actual_user_count`（实际量）**不可加**，区间在整个窗口内跨天去重（同一用户 3 天都实际使用 → 每天各 1，区间仍为 1）。
 - ⚠️ **按日 `turn_count` 与累计口径算法不同**：按日数的是 `conversation_turns` 行数（按 `started_at` 归日），而 `/v1/stats/overview` 的累计口径是 `SUM(conversations.turn_count)`；二者可能因中断 / 崩溃轮次存在偏差，上线后需对账。
 
