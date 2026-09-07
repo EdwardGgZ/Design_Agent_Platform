@@ -1033,6 +1033,70 @@ def _build_ws_app() -> FastAPI:
 
 # ── 入口 ─────────────────────────────────────────────────────────────────
 
+# ── 内网部署：禁止智能体访问外网 ────────────────────────────────────────
+# 池容器内的 oh 同时具备 shell 与联网工具，内网生产环境必须封禁其出网能力：
+# 否则模型可经 web_fetch / curl / pip install 等把会话内容带出内网。
+# 清单与 ppt_agent 的 .openharness/settings.json 对齐（工具层禁联网类工具，
+# 命令层禁常见出网命令），两处行为一致便于统一运维。
+_DENIED_TOOLS = [
+    "web_fetch",
+    "web_search",
+    "image_to_text",
+    "image_generation",
+    "remote_trigger",
+]
+
+_DENIED_COMMANDS = [
+    "*web_to_md*",
+    "* curl *",
+    "*\tcurl *",
+    "*;curl *",
+    "*|curl *",
+    "*&& curl *",
+    "* wget *",
+    "*\twget *",
+    "*;wget *",
+    "*|wget *",
+    "*&& wget *",
+    "* nc -*",
+    "*ncat *",
+    "*netcat *",
+    "*python* -c*requests*",
+    "*python* -c*urllib*",
+    "*python* -c*httpx*",
+    "*python* -c*aiohttp*",
+    "*python* -c*socket*",
+    "*requests.get(*",
+    "*urllib.request.urlopen*",
+    "*pip install*",
+    "*pip download*",
+    "*npm install*",
+    "*image_gen*",
+    "*image_backends*",
+    "*image_search*",
+    "*latex_render*",
+]
+
+
+def _apply_network_deny(cfg: dict) -> None:
+    """把「禁止访问外网」规则合并进 settings.json（幂等，不覆盖已有规则）。
+
+    开关：``OPENHARNESS_DENY_NETWORK``（默认 true）。本地开发、或某个技能
+    确实需要外网时可置为 false 关闭；内网生产部署保持默认。
+    """
+    flag = os.getenv("OPENHARNESS_DENY_NETWORK", "true").strip().lower()
+    if flag in ("false", "0", "no", "off"):
+        return
+    perm = cfg.setdefault("permission", {})
+    # dict.fromkeys 去重且保持原顺序：保留容器内手工追加的规则，只补缺失项
+    perm["denied_tools"] = list(dict.fromkeys([*(perm.get("denied_tools") or []), *_DENIED_TOOLS]))
+    perm["denied_commands"] = list(
+        dict.fromkeys([*(perm.get("denied_commands") or []), *_DENIED_COMMANDS])
+    )
+    # 沙箱网络白名单置空（oh 启用 sandbox 时生效）：不放行任何外部域
+    cfg.setdefault("sandbox", {}).setdefault("network", {})["allowed_domains"] = []
+
+
 def _ensure_settings_json() -> None:
     """用环境变量生成/修正 oh 的 settings.json（容器无持久卷，重建后自动恢复）。
 
@@ -1069,6 +1133,10 @@ def _ensure_settings_json() -> None:
         os.getenv("OPENHARNESS_AUTO_COMPACT_THRESHOLD_TOKENS", "110000")
     )
 
+    # 禁外网规则无条件合并（须在下方网关未配置的 early return 之前）：
+    # 即便网关未就绪、容器只是裸跑，也不应带出网能力。
+    _apply_network_deny(cfg)
+
     if not base_url or not api_key or "PLACEHOLDER" in api_key or "TODO" in base_url:
         return  # 网关未配置：保持 oh 自身默认，不写入
 
@@ -1099,13 +1167,15 @@ def _ensure_settings_json() -> None:
         "provider": "openai",
         "active_profile": "openai-compatible",
         "last_model": model,
-        # 权限模式必须写入 settings.json：容器内 openharness 0.1.9 的
-        # merge_cli_overrides 会丢弃 CLI 的 --permission-mode（无
-        # permission_mode 特殊映射），默认为 default —— 写文件等
-        # mutating 工具会发 modal_request 等待前端批准，平台无批准
-        # UI，turn 永远卡死。full_auto 使写操作直接执行。
-        "permission": {"mode": "full_auto"},
     })
+    # 权限模式必须写入 settings.json：容器内 openharness 0.1.9 的
+    # merge_cli_overrides 会丢弃 CLI 的 --permission-mode（无
+    # permission_mode 特殊映射），默认为 default —— 写文件等
+    # mutating 工具会发 modal_request 等待前端批准，平台无批准
+    # UI，turn 永远卡死。full_auto 使写操作直接执行。
+    # 用 setdefault 合并而非整体替换：上面写入的 denied_tools /
+    # denied_commands 必须保留，否则禁外网规则被抹掉。
+    cfg.setdefault("permission", {})["mode"] = "full_auto"
     try:
         cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
         logger.info("已生成/修正 oh settings.json（网关=%s 模型=%s）", base_url, models)

@@ -342,6 +342,9 @@ class WarmPool:
             "OPENHARNESS_TIMEOUT",
             "OPENHARNESS_CONTEXT_WINDOW_TOKENS",
             "OPENHARNESS_AUTO_COMPACT_THRESHOLD_TOKENS",
+            # 禁外网开关（默认关闭网络豁免即禁网）：显式置 false 才放行，
+            # 内网生产部署保持默认即可。
+            "OPENHARNESS_DENY_NETWORK",
         ):
             if os.environ.get(key):
                 env_list.append(f"{key}={os.environ[key]}")
