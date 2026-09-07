@@ -8,6 +8,7 @@ import { useState } from 'react';
 import type { AgentDescriptor } from '../../platform/types';
 import { moduleIconFor } from '../../shared/moduleIcon';
 import { ModelSelector } from './ModelSelector';
+import { DocChip, UploadButton } from './DocChips';
 import { PolicySelector } from '../../components/Chat/PolicySelector';
 import './startView.css';
 
@@ -18,9 +19,23 @@ export interface StartViewProps {
   disabled: boolean;
   /** 输入首条消息即建会话：将文本上抛，由模块页创建会话后立即提交。 */
   onFirstMessage: (text: string) => void;
+  /** 是否展示「上传文档」（按能力域 capabilities.upload）。 */
+  showUpload?: boolean;
+  /** 建会话前暂存的需求文档（无 sid，待会话创建后统一上传）。 */
+  pendingFiles?: File[];
+  onPickFile?: (file: File) => void;
+  onRemovePendingFile?: (index: number) => void;
 }
 
-export function StartView({ agent, disabled, onFirstMessage }: StartViewProps) {
+export function StartView({
+  agent,
+  disabled,
+  onFirstMessage,
+  showUpload = false,
+  pendingFiles = [],
+  onPickFile,
+  onRemovePendingFile,
+}: StartViewProps) {
   const [text, setText] = useState('');
   const HeroIcon = moduleIconFor(agent.id);
 
@@ -66,6 +81,21 @@ export function StartView({ agent, disabled, onFirstMessage }: StartViewProps) {
           submit();
         }}
       >
+        {/* 暂存的需求文档（无会话时先本地展示，建会话后自动上传） */}
+        {pendingFiles.length > 0 && (
+          <div className="start-pending-docs" role="list" aria-label="待上传需求文档">
+            <style>{`@keyframes oh-chip-in{from{opacity:0;transform:translateY(-6px) scale(.96)}to{opacity:1;transform:translateY(0) scale(1)}}`}</style>
+            {pendingFiles.map((file, i) => (
+              <DocChip
+                key={`${file.name}-${i}`}
+                filename={file.name}
+                size={file.size}
+                disabled={disabled}
+                onDelete={() => onRemovePendingFile?.(i)}
+              />
+            ))}
+          </div>
+        )}
         <textarea
           className="chat-textarea"
           value={text}
@@ -81,8 +111,15 @@ export function StartView({ agent, disabled, onFirstMessage }: StartViewProps) {
           }}
         />
         <div className="composer-toolbar">
-          <ModelSelector disabled={disabled} />
-          <PolicySelector disabled={disabled} />
+          {/* 工具组靠左（模型 / 执行策略 / 上传文档），发送按钮靠右 ——
+              与历史会话输入栏（chat-input-bottom）的排布保持一致 */}
+          <div className="composer-tools">
+            <ModelSelector disabled={disabled} />
+            <PolicySelector disabled={disabled} />
+            {showUpload && (
+              <UploadButton onPickFile={onPickFile} disabled={disabled} />
+            )}
+          </div>
           <button
             type="submit"
             className="btn-send"
