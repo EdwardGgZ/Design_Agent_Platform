@@ -30,11 +30,17 @@ RUN sed -i 's|http://deb.debian.org|https://mirrors.tuna.tsinghua.edu.cn|g' /etc
     && apt-get update -o Acquire::Retries=5 \
     && apt-get install -y --no-install-recommends -o Acquire::Retries=5 \
         build-essential cmake git curl unzip ca-certificates \
-        nodejs npm \
         libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 \
         libcups2 libdrm2 libxkbcommon0 libxcomposite1 \
         libxdamage1 libxfixes3 libxrandr2 libgbm1 \
         libpango-1.0-0 libcairo2 libasound2 \
+    && rm -rf /var/lib/apt/lists/*
+
+# ── Node.js 22（hyperframes 0.8.20 的依赖 puppeteer-core@25.10.0 要求 node >= 22.12.0；
+#    Debian trixie 官方源仅提供 Node 20，故改用 NodeSource 源）──
+RUN curl -fsSL --retry 5 --retry-delay 3 https://deb.nodesource.com/setup_22.x | bash - \
+    && apt-get install -y --no-install-recommends -o Acquire::Retries=5 nodejs \
+    && node -v \
     && rm -rf /var/lib/apt/lists/*
 
 # ── Python 包安装（venv 隔离，COPY 到 runtime，命名冲突由 wrapper 脚本处理）──
@@ -64,8 +70,8 @@ RUN python -m venv /opt/venv \
         "python-pptx>=1.0.0,<2" "Pillow>=10.0.0,<12" "PyYAML>=6.0,<7" \
     && uv cache clean
 
-# ── Node.js 全局包（npm@10 兼容 Debian trixie 的 Node 20；npm@latest 需 Node≥22）──
-RUN npm install -g npm@10 hyperframes@0.6.102 \
+# ── Node.js 全局包：hyperframes 引擎锁定 0.8.20（与 skills/hyperframes 技能集合版本对齐）──
+RUN npm install -g hyperframes@0.8.20 \
     && npm cache clean --force
 
 # ── oh TUI 前端依赖预装（关键！缺 node_modules 时运行时联网 npm install 会卡死）──
@@ -142,9 +148,15 @@ RUN sed -i 's|http://deb.debian.org|https://mirrors.tuna.tsinghua.edu.cn|g' /etc
         fonts-noto-cjk ripgrep \
         ffmpeg unzip \
         espeak-ng libsndfile1 \
-        nodejs npm \
     && rm -rf /var/lib/apt/lists/* \
     && apt-get clean
+
+# ── Node.js 22（同 builder 阶段：hyperframes 0.8.20 要求 node >= 22.12.0）──
+RUN curl -fsSL --retry 5 --retry-delay 3 https://deb.nodesource.com/setup_22.x | bash - \
+    && apt-get install -y --no-install-recommends -o Acquire::Retries=5 nodejs \
+    && node -v \
+    && npm -v \
+    && rm -rf /var/lib/apt/lists/*
 
 # ── 从 builder 复制产物 ──
 
@@ -195,7 +207,8 @@ ENV PATH="/root/.local/bin:/opt/venv/bin:/usr/local/bin:${PATH}" \
     ELECTRON_DISABLE_SANDBOX=1 \
     HYPERFRAMES_AUTO_UPDATE=false \
     HYPERFRAMES_NO_AUTO_INSTALL=1 \
-    HYPERFRAMES_NO_UPDATE_CHECK=1
+    HYPERFRAMES_NO_UPDATE_CHECK=1 \
+    HYPERFRAMES_SKIP_SKILLS=1
 
 WORKDIR /app
 # 产物走 MinIO，不预建视频目录（local 模式自动创建）
@@ -215,9 +228,12 @@ RUN mkdir -p /root/.cache/hyperframes/tts/models /root/.cache/hyperframes/tts/vo
 # 技能由 backend 打包经 put_archive 注入容器技能目录（pool.skills），
 # oh 二进制直接运行；symlink 保证 ENTRYPOINT ["oh"] 与人工调试均解析
 # 到真二进制。
+# hyperframes：全局包的 bin 未随 COPY 进入 PATH，须显式建软链，
+# 否则 `npx hyperframes` 找不到本地/全局 bin 而联网下载 latest（锁版本形同虚设）。
 RUN ln -sf /opt/venv/bin/oh /usr/local/bin/oh \
     && ln -sf /opt/venv/bin/ohmo /usr/local/bin/ohmo \
-    && ln -sf /opt/venv/bin/openharness /usr/local/bin/openharness
+    && ln -sf /opt/venv/bin/openharness /usr/local/bin/openharness \
+    && ln -sf /usr/local/lib/node_modules/hyperframes/dist/cli.js /usr/local/bin/hyperframes
 
 # ── 后端服务代码 ──
 COPY backend /opt/design-agent-backend
