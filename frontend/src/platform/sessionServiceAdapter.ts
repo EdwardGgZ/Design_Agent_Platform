@@ -119,6 +119,9 @@ export function mapServerFrame(frame: ServerFrame): TurnStreamEvent | null {
     case 'session_evicted':
     case 'system':
     case 'model_switched':
+    // 全自动模式提问自动作答回执：卡片状态由 useWebSocket 直接更新，
+    // 不属于呈现层事件模型（非错误、非增量）
+    case 'question_auto_answered':
       return null; // 心跳/透传/命令回执帧/切模确认（静默）不进入呈现层事件模型
   }
 }
