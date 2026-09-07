@@ -225,7 +225,7 @@ class SessionSupervisor(TurnHandler):
         # 系统提示词增强：注入 --append-system-prompt，幂等合并（含标记跳过）。
         # ① 工具调用护栏：约束模型不要发出空参数的工具调用
         #（openharness 0.1.9 对空 arguments 静默降级为 {}，会触发
-        # FileWriteTool 校验失败并拖长 turn）。
+        # FileWriteTool 校验失败并拖长 turn），并要求大文件分批写入。
         # ② 需求文档解析提示：用户消息中标注需求文档路径时调用
         # read-document 技能解析上传文档（池容器恒携带该技能）。
         merged_extra_args = _merge_system_prompt(
