@@ -17,6 +17,8 @@ server {
   listen 80;
   server_name _;
 
+  client_max_body_size 200m;
+
   # --- Security headers ----------------------------------------------------
   # Applied to every response, including error responses.
   # connect-src 'self' covers same-origin ws/wss on all supported evergreen
@@ -43,7 +45,7 @@ server {
     add_header Referrer-Policy "no-referrer" always;
     add_header Permissions-Policy "geolocation=(), microphone=(), camera=()" always;
     add_header X-XSS-Protection "0" always;
-    add_header Content-Security-Policy "default-src 'self'; img-src 'self' data: blob:; script-src 'self' 'sha256-gPjlli1HEdLlR0AZTY971/wQVOdSkl9mEinLnxrPpJw='; style-src 'self' 'unsafe-inline'; connect-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'" always;
+    add_header Content-Security-Policy "default-src 'self'; img-src 'self' data: blob:; script-src 'self' 'sha256-gPjlli1HEdLlR0AZTY971/wQVOdSkl9mEinLnxrPpJw='; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; connect-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'" always;
   }
 
   # Version probe (P1-3): must NEVER be cached, so operators/scripts always
