@@ -43,6 +43,10 @@ RUN curl -fsSL --retry 5 --retry-delay 3 https://deb.nodesource.com/setup_22.x |
     && node -v \
     && rm -rf /var/lib/apt/lists/*
 
+# ── NodeSource 的 nodejs 包全局 prefix 为 /usr（Debian 布局），显式固定为 /usr/local，
+#    保证 npm install -g 落点与 runtime 阶段 COPY /usr/local/lib/node_modules 对齐 ──
+ENV npm_config_prefix=/usr/local
+
 # ── Python 包安装（venv 隔离，COPY 到 runtime，命名冲突由 wrapper 脚本处理）──
 # 技能解析依赖也在此：read-document（PPT→MD 解析）、drawio-skill（图表导入/导出）
 # openharness 从本地源码安装（构建上下文 OpenHarness/ 与 /home/zhenggong/OpenHarness 同步），
