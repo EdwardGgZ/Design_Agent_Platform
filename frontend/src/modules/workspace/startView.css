@@ -103,13 +103,29 @@
 }
 .start-view .empty-composer .chat-textarea::placeholder { color: var(--text-tertiary); }
 
-/* ── 工具行：模型 + 执行策略 + 发送按钮，同一行、整体靠右 ───── */
+/* ── 工具行：模型 + 执行策略 + 上传文档 靠左，发送按钮靠右 ───
+   与历史会话输入栏 .chat-input-bottom（space-between）保持一致的排布 */
 .start-view .empty-composer .composer-toolbar {
   display: flex;
   align-items: center;
-  justify-content: flex-end; /* 整体靠右 */
+  justify-content: space-between; /* 工具组靠左、发送靠右 */
   gap: 10px;
   padding-top: 8px;
+}
+/* 左侧工具组 */
+.start-view .empty-composer .composer-toolbar .composer-tools {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+/* 暂存文档区（建会话前）：与已上传附件卡同款卡片，位于输入文本上方 */
+.start-view .empty-composer .start-pending-docs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
 }
 /* 发送按钮放在行末，尺寸略收以贴合工具行高度 */
 .start-view .empty-composer .composer-toolbar .btn-send {

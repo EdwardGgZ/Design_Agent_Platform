@@ -6,12 +6,11 @@
 // - 右栏 ArtifactPreview（按 artifactMediaTypes 渲染 video/html/svg）
 // 无会话时展示 StartView（hero + 示例提示词 + 首条消息即建会话）。
 
-import { FileText, Loader2, Snowflake, X } from 'lucide-react';
+import { Loader2, Snowflake } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { ChangeEvent } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { extractErrorDetail, mapCreateError } from '../../api/client';
-import { deleteSessionFile, getSession, uploadSessionFile } from '../../api/sessions';
+import { mapCreateError } from '../../api/client';
+import { getSession, uploadSessionFile } from '../../api/sessions';
 import { recordModuleAccess } from '../../api/stats';
 import { ChatView } from '../../components/Chat/ChatView';
 import { PolicySelector } from '../../components/Chat/PolicySelector';
@@ -30,6 +29,7 @@ import { MonitorIcon } from '../../shared/icons';
 import { WAKEUP_SLOW_HINT_MS } from '../../utils/constants';
 import { modelSwitchCommand } from '../../utils/model';
 import { ArtifactPreview } from './ArtifactPreview';
+import { DocChip, UploadButton, removeUploadedDoc } from './DocChips';
 import { ModelSelector } from './ModelSelector';
 import { SessionHistory } from './SessionHistory';
 import { StartView } from './StartView';
@@ -94,111 +94,16 @@ function WakeupNotice({ status }: { status: SessionStatus }) {
   );
 }
 
-/** 上传需求文档（pdf/docx/pptx/html/md/txt）：后端保存源文件，Agent 在对话中
- * 调用 read-document 技能解析为 markdown；上传成功后文件进入会话状态
- * （uploadedDocs），随每次消息提交注入 Agent 作为需求说明。 */
-const UPLOAD_ACCEPT = '.pdf,.docx,.pptx,.html,.md,.txt';
 /** 稳定空引用（避免 selector 每次返回新数组导致重渲染循环）。 */
 const EMPTY_DOCS: UploadDocResponse[] = [];
 /** 稳定空引用（savedTurns selector 默认值，避免每帧新数组）。 */
 const EMPTY_SAVED_TURNS: number[] = [];
 
-function UploadButton({ sid }: { sid: string }) {
-  const inputRef = useRef<HTMLInputElement>(null);
-  const [uploading, setUploading] = useState(false);
-
-  const handlePick = useCallback(
-    async (e: ChangeEvent<HTMLInputElement>) => {
-      const file = e.target.files?.[0];
-      e.target.value = ''; // 清空以允许重复选择同一文件
-      if (!file || !sid) return;
-      setUploading(true);
-      try {
-        const doc = await uploadSessionFile(sid, file);
-        useConversationStore.getState().addUploadedDoc(sid, doc);
-        useConversationStore
-          .getState()
-          .addSystemMessage(sid, 'info', `需求文档「${doc.filename}」上传成功，Agent 将在对话中解析`);
-      } catch (err) {
-        const detail = (await extractErrorDetail(err)) ?? '上传失败';
-        useConversationStore.getState().addSystemMessage(sid, 'error', detail);
-      } finally {
-        setUploading(false);
-      }
-    },
-    [sid],
-  );
-
-  return (
-    <div className="upload-wrap">
-      <input
-        ref={inputRef}
-        type="file"
-        accept={UPLOAD_ACCEPT}
-        className="upload-input-hidden"
-        onChange={(e) => void handlePick(e)}
-        disabled={uploading}
-      />
-      <button
-        type="button"
-        className="btn-toolbar btn-upload"
-        onClick={() => inputRef.current?.click()}
-        disabled={uploading}
-        title="上传需求说明文档（pdf/docx/pptx/html），Agent 将在对话中调用 read-document 技能解析"
-      >
-        {uploading ? <Loader2 size={14} className="animate-spin" /> : <FileText size={14} />}
-        {uploading ? '上传中…' : '上传文档'}
-      </button>
-    </div>
-  );
-}
-
-/** 字节数 → 展示文案（附件卡副标题用，格式对齐原型 formatSize）。 */
-function formatDocSize(n: number): string {
-  if (n >= 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
-  if (n >= 1024) return `${Math.round(n / 1024)} KB`;
-  return `${n} B`;
-}
-
-/** 扩展名 → 图标底色类型（照搬「聊天输入框文件上传优化.html」getIconType）。 */
-function docIconType(name: string): string {
-  const ext = name.split('.').pop()?.toLowerCase() ?? '';
-  if (['md', 'markdown'].includes(ext)) return 'md';
-  if (ext === 'pdf') return 'pdf';
-  if (['doc', 'docx', 'txt'].includes(ext)) return 'doc';
-  if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'].includes(ext)) return 'img';
-  if (['js', 'ts', 'py', 'java', 'c', 'cpp', 'go', 'rs', 'html', 'css', 'json', 'xml', 'yml', 'yaml', 'sh'].includes(ext)) return 'code';
-  return 'generic';
-}
-
-/** 图标底色类型 → 30×30 圆角块的底色/前景色（原型 .file-ico.* 精确色值）。 */
-const DOC_ICON_CLASS: Record<string, string> = {
-  md: 'bg-[#fef3c7] text-[#d97706]',
-  pdf: 'bg-[#fee2e2] text-[#dc2626]',
-  doc: 'bg-[#dbeafe] text-[#2563eb]',
-  img: 'bg-[#dcfce7] text-[#16a34a]',
-  code: 'bg-[#f3e8ff] text-[#7c3aed]',
-  generic: 'bg-[#eef2ff] text-[#3d6ef7]',
-};
-
-/** 已上传需求文档附件卡（显示在输入框顶部、输入文本上方）。
- *  样式逐像素对齐「聊天输入框文件上传优化.html」的 .file-chip：
- *  44px 高卡片 / 30×30 分色文件图标 / 13px 加粗文件名 + ext 徽章与大小 /
- *  22×22 关闭按钮（hover 红底红字）/ chipIn 入场动画。 */
+/** 已上传需求文档附件区（输入框顶部，输入文本上方）。
+ *  卡片渲染与上传/删除逻辑统一在 DocChips 组件中，与 StartView 暂存文件共用。 */
 function UploadedDocsBar({ sid }: { sid: string }) {
   const uploadedDocs = useConversationStore((s) =>
     sid ? (s.conversations[sid]?.uploadedDocs ?? EMPTY_DOCS) : EMPTY_DOCS,
-  );
-  const handleDelete = useCallback(
-    async (doc: UploadDocResponse) => {
-      try {
-        await deleteSessionFile(sid, doc.filename);
-      } catch {
-        // 后端删除失败（文件已不存在等）也清理本地 chip，避免残留
-      }
-      useConversationStore.getState().removeUploadedDoc(sid, doc.path);
-    },
-    [sid],
   );
   if (uploadedDocs.length === 0) return null;
   return (
@@ -211,46 +116,16 @@ function UploadedDocsBar({ sid }: { sid: string }) {
       aria-label="已上传需求文档"
       style={{ margin: '12px 16px 4px' }}
     >
-      {/* chipIn 入场动画（原型 @keyframes chipIn）：组件内 <style>，不污染全局 */}
       <style>{`@keyframes oh-chip-in{from{opacity:0;transform:translateY(-6px) scale(.96)}to{opacity:1;transform:translateY(0) scale(1)}}`}</style>
-      {uploadedDocs.map((doc) => {
-        const ext = (doc.filename.split('.').pop() ?? '').toUpperCase();
-        const iconType = docIconType(doc.filename);
-        return (
-          <div
-            key={doc.path}
-            role="listitem"
-            title={doc.path}
-            className="flex h-11 min-w-0 max-w-[260px] flex-none items-center gap-2.5 rounded-[10px] border border-[#e7e8ec] bg-[#f7f8fa] transition-all duration-150 hover:border-[#d6d8dd] hover:bg-[#f0f2f5]"
-            style={{ animation: 'oh-chip-in .25s ease-out', paddingLeft: '11px', paddingRight: '14px' }}
-          >
-            {/* 30×30 分色文件图标（原型 .file-ico） */}
-            <div className={`flex h-[30px] w-[30px] flex-none items-center justify-center rounded-lg ${DOC_ICON_CLASS[iconType] ?? DOC_ICON_CLASS.generic}`}>
-              <FileText size={16} />
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="truncate text-[13px] font-semibold leading-[1.3] text-[#1c1f26]">
-                {doc.filename}
-              </div>
-              <div className="mt-px flex items-center gap-1.5 text-[11px] text-[#9aa0ad]">
-                <span className="rounded bg-[#f0f2f5] px-[5px] text-[10px] font-semibold text-[#5f6472]">
-                  {ext || 'FILE'}
-                </span>
-                <span>{formatDocSize(doc.size)}</span>
-              </div>
-            </div>
-            <button
-              type="button"
-              className="flex h-[22px] w-[22px] flex-none items-center justify-center rounded-md text-[#9aa0ad] transition-all duration-150 hover:bg-[#fdecec] hover:text-[#dc2626]"
-              onClick={() => void handleDelete(doc)}
-              aria-label={`移除 ${doc.filename}`}
-              title="移除该文档（不再随消息注入 Agent）"
-            >
-              <X size={13} strokeWidth={2.5} />
-            </button>
-          </div>
-        );
-      })}
+      {uploadedDocs.map((doc) => (
+        <DocChip
+          key={doc.path}
+          filename={doc.filename}
+          size={doc.size}
+          path={doc.path}
+          onDelete={() => void removeUploadedDoc(sid, doc)}
+        />
+      ))}
     </div>
   );
 }
@@ -415,6 +290,16 @@ export function ModuleWorkspacePage() {
     conversation.submit(pendingFirst.text);
   }, [pendingFirst, currentId, conversation]);
 
+  // StartView 阶段（尚无会话、无 sid）暂存的需求文档：会话创建后统一上传，
+  // 随首条消息一起注入 Agent（与历史会话中上传文档的行为一致）。
+  const [pendingFiles, setPendingFiles] = useState<File[]>([]);
+  const addPendingFile = useCallback((file: File) => {
+    setPendingFiles((prev) => [...prev, file]);
+  }, []);
+  const removePendingFile = useCallback((index: number) => {
+    setPendingFiles((prev) => prev.filter((_, i) => i !== index));
+  }, []);
+
   /** 创建会话（带当前所选模型 + 执行策略）并跳转；失败时 F4 映射为横幅就地提示。 */
   const createSession = async (): Promise<boolean> => {
     if (creating || !sessionProvider || !agent) return false;
@@ -452,6 +337,31 @@ export function ModuleWorkspacePage() {
       );
       store.selectSession(summary.session_id);
       requestSessionListRefresh(sessionType);
+      // StartView 阶段暂存的需求文档：会话创建后补传并入库（await 完成再返回，
+      // 使首条消息提交时 files 列表已包含这些文档 —— 见 useConversation.submit）
+      if (pendingFiles.length > 0) {
+        const newSid = summary.session_id;
+        const files = pendingFiles;
+        setPendingFiles([]);
+        await Promise.all(
+          files.map(async (file) => {
+            try {
+              const doc = await uploadSessionFile(newSid, file);
+              const s = useConversationStore.getState();
+              s.addUploadedDoc(newSid, doc);
+              s.addSystemMessage(
+                newSid,
+                'info',
+                `需求文档「${doc.filename}」上传成功，Agent 将在对话中解析`,
+              );
+            } catch {
+              useConversationStore
+                .getState()
+                .addSystemMessage(newSid, 'error', `需求文档「${file.name}」上传失败`);
+            }
+          }),
+        );
+      }
       // 基于 agent.route（不含 basename）拼接，Router 自动补 /design_agent 前缀
       navigate(`${agent.route}/${summary.session_id}`);
       return true;
@@ -633,7 +543,18 @@ export function ModuleWorkspacePage() {
             />
           </>
         ) : (
-          agent && <StartView agent={agent} onFirstMessage={handleFirstMessage} disabled={creating} />
+          agent && (
+            <StartView
+              agent={agent}
+              onFirstMessage={handleFirstMessage}
+              disabled={creating}
+              // 上传文档（无会话时暂存 File，建会话后统一上传），与历史会话工具行一致
+              showUpload={capabilities?.upload ?? false}
+              pendingFiles={pendingFiles}
+              onPickFile={addPendingFile}
+              onRemovePendingFile={removePendingFile}
+            />
+          )
         )}
       </div>
 
