@@ -1,4 +1,4 @@
-<!-- 最后更新：2026-09-01（同步上游 0.8.x，OpenSpec sync-hyperframes-upstream-2026-08） -->
+<!-- 最后更新：2026-09-07（同步上游 0.8.20，OpenSpec sync-hyperframes-upstream-2026-08；版本表述由 0.8.x 更正为 0.8.20） -->
 
 # hyperframes — HyperFrames Skill 集合（Design_Agent_Platform 工作版本）
 
@@ -43,7 +43,7 @@ HyperFrames Agent Skills 集合的**工作版本**：上游 `heygen-com/hyperfra
 | `music-to-video` | 音乐卡点视频 |
 | `talking-head-recut` | 数字人口播剪辑 |
 | `embedded-captions` | 内嵌字幕（含转写引擎链） |
-| `hyperframes-audio` | 已放置音频的混音（fade/crossfade/ducking/fx-chain，上游 0.8.x 新增） |
+| `hyperframes-audio` | 已放置音频的混音（fade/crossfade/ducking/fx-chain，上游 0.8.20 新增） |
 
 ### 媒体基建
 
