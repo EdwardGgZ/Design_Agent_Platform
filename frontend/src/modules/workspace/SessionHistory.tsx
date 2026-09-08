@@ -4,8 +4,10 @@
 // 关闭操作经确认对话框（文案不携带 sid），悬停时才显示。
 
 import { Loader2, Plus, RefreshCw, X } from 'lucide-react';
+import { useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { ConfirmDialog } from '../../components/Common/ConfirmDialog';
+import { SessionLeaveConfirm } from '../../components/Common/SessionLeaveConfirm';
 import { loadMoreSessions, refreshSessionList } from '../../hooks/useSessionList';
 import { useCloseSession } from '../../hooks/useCloseSession';
 import { useAuthStore } from '../../store/authStore';
@@ -58,10 +60,29 @@ export function SessionHistory({
   const loginName = useAuthStore((s) => s.guipUser?.loginName ?? '');
   const { pendingSid, requestClose, confirmClose, cancelClose } = useCloseSession();
 
+  // ── 离开守卫：当前会话 live（未结束）时，切换 / 新建需先确认「中止会话」──
+  // 确认后执行原动作（切走即释放容器，执行中任务被中断，与原型语义一致）。
+  const [pendingLeave, setPendingLeave] = useState<
+    { kind: 'switch'; sid: string } | { kind: 'new' } | null
+  >(null);
+  const liveCurrent = currentId ? sessions[currentId]?.status === 'live' : false;
+
   /** 打开历史会话：选中并同步 URL（/route/:sid），URL 为选中会话唯一真相。 */
   const openSession = (sid: string) => {
+    if (sid !== currentId && liveCurrent) {
+      setPendingLeave({ kind: 'switch', sid });
+      return;
+    }
     selectSession(sid);
     if (agent) navigate(`${agent.route}/${sid}`);
+  };
+
+  const handleNewSession = () => {
+    if (liveCurrent) {
+      setPendingLeave({ kind: 'new' });
+      return;
+    }
+    onNewSession?.();
   };
 
   return (
@@ -99,7 +120,7 @@ export function SessionHistory({
         <button
           type="button"
           className="btn-new-session"
-          onClick={onNewSession}
+          onClick={handleNewSession}
           disabled={creating || !onNewSession}
         >
           {creating ? <Loader2 size={14} className="spin" /> : <Plus size={14} />}
@@ -192,6 +213,22 @@ export function SessionHistory({
         confirmLabel="关闭会话"
         onConfirm={confirmClose}
         onCancel={cancelClose}
+      />
+      {/* live 会话切换 / 新建前的「中止会话」确认（UI 照搬原型） */}
+      <SessionLeaveConfirm
+        open={pendingLeave !== null}
+        onCancel={() => setPendingLeave(null)}
+        onConfirm={() => {
+          const p = pendingLeave;
+          setPendingLeave(null);
+          if (!p) return;
+          if (p.kind === 'switch') {
+            selectSession(p.sid);
+            if (agent) navigate(`${agent.route}/${p.sid}`);
+          } else {
+            onNewSession?.();
+          }
+        }}
       />
     </aside>
   );
