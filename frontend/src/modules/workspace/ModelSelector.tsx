@@ -95,7 +95,7 @@ export function ModelSelector({ disabled, onRuntimeSwitch }: ModelSelectorProps)
             ? '模型切换中，请稍候…'
             : disabled
               ? '轮次执行中，暂不可切换模型'
-              : 'OpenHarness 主 agent 模型'
+              : undefined
         }
         onClick={() => setOpen((v) => !v)}
         onKeyDown={handleKeyDown}

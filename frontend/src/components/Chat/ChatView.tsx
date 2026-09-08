@@ -93,6 +93,10 @@ export function ChatView({
   // 无操作驱逐状态：输入仍可用，提交即唤醒；提示条 + placeholder 引导
   const wsStatus = useWsStore((s) => (sid ? s.status[sid] : undefined));
   const evicted = wsStatus === 'evicted';
+  // 会话可接收消息：仅 ready（就绪）与 evicted（提交即唤醒）放行。
+  // 接入中（交接等待 / 历史回显 / 建连 / 恢复中）提交会被 REST 兜底 409
+  // 拒绝或被后端排队 —— 直接禁用输入，与列表「接入中」琥珀点同一信号源。
+  const canSubmit = wsStatus === 'ready' || evicted;
   const { pendingSid, requestClose, confirmClose, cancelClose } = useCloseSession();
   const editRetry = useConversationStore((s) => s.conversations[sid]?.editRetry ?? null);
 
@@ -181,7 +185,7 @@ export function ChatView({
       </div>
       <div className="chat-input-dock">
         <InputBar
-          disabled={readonly}
+          disabled={readonly || !canSubmit}
           turnActive={conversation.turnActive}
           history={conversation.inputHistory}
           onSubmit={handleSubmit}
@@ -191,7 +195,9 @@ export function ChatView({
               ? '会话已只读，仅可查看历史消息'
               : evicted
                 ? '会话已释放，发送消息将自动唤醒…'
-                : undefined
+                : !canSubmit
+                  ? '会话连接中，就绪后即可发送…'
+                  : undefined
           }
           tools={inputTools}
           topSlot={inputTopSlot}
