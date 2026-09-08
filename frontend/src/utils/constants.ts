@@ -95,6 +95,22 @@ export const UNAVAILABLE_MAX_RETRIES = 2;
 /** 唤醒等待超过该时长追加「仍在排队/冷启动中」提示（F3.4，纯前端计时）。 */
 export const WAKEUP_SLOW_HINT_MS = 30_000;
 
+// ---- 会话切换：旧会话释放确认（切走即释放 → 新会话接入串行化）----
+/** deactivate 等待上限：后端存档偶发慢，超时即放行（不能把切换卡死）。 */
+export const RELEASE_CONFIRM_TIMEOUT_MS = 20_000;
+/** 释放后回查服务端状态的轮询间隔（确认已离开 live = 槽位已归还）。 */
+export const RELEASE_CONFIRM_POLL_INTERVAL_MS = 400;
+/** 释放后回查次数上限（超时按已释放放行，由后端准入层兜底裁决）。 */
+export const RELEASE_CONFIRM_POLL_TIMES = 5;
+/** 闸门兜底：无论释放请求成败，到点强制放行新会话建连。 */
+export const RELEASE_GATE_MAX_MS = 30_000;
+/**
+ * 会话就绪兜底：容器 spawn 中后端 pump_ready 直接 return，不发 session_ready
+ * （backend: turn.py::pump_ready 的 adapter=None 分支，就绪信号要等首条消息）。
+ * 通道建立后到点仍未收到就绪信号则按可用处理，避免永久停在「接入中」。
+ */
+export const WS_READY_FALLBACK_MS = 15_000;
+
 // ---- BFCache 唤醒探测（Change3：ws-bfcache-reconnect）----
 /** probe：发送 ping 后在超时内未收到 pong 即判定为「假死/被 BFCache 冻结」并强制重连。 */
 export const PROBE_TIMEOUT_MS = 4_000;

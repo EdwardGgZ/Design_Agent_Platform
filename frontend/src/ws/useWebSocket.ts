@@ -3,13 +3,16 @@
 // （50ms 或 384 字符，design D6）。
 
 import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { getSession } from '../api/sessions';
 import { requestSessionListRefresh } from '../hooks/useSessionList';
 import { useAuthStore } from '../store/authStore';
 import { useConversationStore } from '../store/conversationStore';
+import { useSessionHandoffStore } from '../store/sessionHandoffStore';
 import { useSessionStore } from '../store/sessionStore';
 import { useUiStore } from '../store/uiStore';
 import { useWsStore } from '../store/wsStore';
 import { canConnectSession } from '../types/session';
+import type { Session } from '../types/session';
 import type { ApprovalReply, ServerFrame, WsStatus } from '../types/ws';
 import {
   STREAM_FLUSH_CHAR_THRESHOLD,
@@ -18,8 +21,29 @@ import {
   WS_ADMISSION_MESSAGES,
   WS_CLOSE_CODES,
   WS_CLOSE_MESSAGES,
+  WS_READY_FALLBACK_MS,
 } from '../utils/constants';
 import { WebSocketClient, type WebSocketClientOptions } from './WebSocketClient';
+
+/**
+ * 证明「容器已在服务」的帧 —— 收到任一个即视会话就绪。
+ * 兜底背景：容器 spawn 中后端 pump_ready 直接 return，不发 session_ready
+ * （backend: turn.py::pump_ready 的 adapter=None 分支，就绪信号要等首条
+ * 消息）。此时若死等 session_ready，前端会一直停在「接入中」。
+ * 不含 pong/event（心跳与透传不代表就绪）与 error/turn_error（失败路径）。
+ */
+const READY_SIGNAL_FRAMES = new Set<ServerFrame['type']>([
+  'session_ready',
+  'delta',
+  'tool_start',
+  'tool_end',
+  'turn_complete',
+  'todo',
+  'approval_request',
+  'system',
+  'model_switched',
+  'busy',
+]);
 
 /** delta 批量 flush 缓冲：50ms 定时或 384 字符阈值先到先 flush。 */
 class StreamBuffer {
@@ -114,20 +138,84 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
   const reconnectAttempt = useWsStore((s) =>
     sessionId ? (s.reconnectAttempt[sessionId] ?? 0) : 0,
   );
+  // 交接闸门（F5）：有「其他会话」正在释放（deactivate 未确认）时暂不建连。
+  // 后端槽位在 deactivate 返回后才归还，抢跑会让新 WS 撞上并发准入
+  // （QUOTA_EXCEEDED / CAPACITY_FULL）——用户侧即「一并发却报超并发」。
+  // 闸门带兜底超时，开闸后本 effect 重入并立即建连。
+  const releasePending = useSessionHandoffStore((s) =>
+    sessionId ? Object.keys(s.pending).some((id) => id !== sessionId) : false,
+  );
   const clientRef = useRef<WebSocketClient | null>(null);
   const listenersRef = useRef(new Set<(frame: ServerFrame) => void>());
+  // 交接期间把本会话连接状态复位为 idle：不让上一轮残留状态（failed /
+  // quota_exceeded 等）继续呈现，开闸后立即翻转 connecting → ready。
+  useEffect(() => {
+    if (!sessionId || !releasePending) return;
+    useWsStore.getState().setStatus(sessionId, 'idle');
+  }, [sessionId, releasePending]);
   /** 无操作驱逐后提交唤醒：暂存消息，session_ready 帧到达后补发（rehydrate 完成前连接静默）。 */
   const pendingTextRef = useRef<{ text: string; permissionMode?: string; files?: string[] } | null>(null);
   // Change3：标记是否处于「重连中」，用于 recovered toast 的判定（仅真正恢复时提示）。
   const wasReconnectingRef = useRef(false);
+  /** 就绪兜底定时器：通道已开但迟迟没有就绪信号时，到点按可用处理。 */
+  const readyFallbackRef = useRef<number | null>(null);
 
   useEffect(() => {
-    if (!sessionId || !guipReady || !canConnect) return;
+    if (!sessionId || !guipReady || !canConnect || releasePending) return;
     const sid = sessionId;
     // 注意：store 动作统一 getState() 现取现用，不在 effect 顶部快照（D6）
 
     // 同一次准入失败「error 帧 + close 码」只出一条提示（以 error 帧为准，F3.3）
     let admissionNotified = false;
+
+    const clearReadyFallback = () => {
+      if (readyFallbackRef.current !== null) {
+        window.clearTimeout(readyFallbackRef.current);
+        readyFallbackRef.current = null;
+      }
+    };
+
+    /**
+     * 落地为「会话就绪」：patch live（列表绿点）+ 连接状态置 ready。
+     * 由 session_ready 帧、任何业务帧、或兜底定时器触发。
+     */
+    const promoteReady = () => {
+      clearReadyFallback();
+      const session = useSessionStore.getState().sessions[sid];
+      if (session && session.status !== 'live') {
+        useSessionStore.getState().patchSession(sid, { status: 'live' });
+      }
+      useWsStore.getState().setStatus(sid, 'ready');
+    };
+
+    /** 通道已开但无就绪信号：到点兜底（容器 spawn 中后端不发 session_ready）。 */
+    const scheduleReadyFallback = () => {
+      clearReadyFallback();
+      readyFallbackRef.current = window.setTimeout(() => {
+        readyFallbackRef.current = null;
+        if (useWsStore.getState().status[sid] !== 'connecting') return;
+        promoteReady();
+        // 同步一次服务端权威状态：若后端其实还没 live，列表以服务端为准
+        const s = useSessionStore.getState().sessions[sid];
+        if (s?.session_type) requestSessionListRefresh(s.session_type);
+      }, WS_READY_FALLBACK_MS);
+    };
+
+    /**
+     * 快速就绪通道：onopen 即 WS 准入成功（会话已被后端受理、占槽/入队），
+     * 此刻拉一次服务端权威状态 —— 返回 live 就当场落地为绿，不必死等
+     * session_ready（容器 spawn 中后端不发该帧，要等首条消息，见兜底注释）。
+     * 返回非 live（如恢复中）：保持接入中，由帧/兜底收尾。
+     */
+    const syncSessionStatus = async () => {
+      try {
+        const detail = await getSession(sid);
+        useSessionStore.getState().patchSession(sid, detail as Partial<Session>);
+        if (detail.status === 'live') promoteReady();
+      } catch {
+        // 404/网络错误：忽略，由 session_ready 帧或兜底定时器收尾
+      }
+    };
 
     const streamBuffer = new StreamBuffer(
       (turnIndex, text) => {
@@ -141,15 +229,16 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
     const handleFrame = (frame: ServerFrame) => {
       const conv = useConversationStore.getState();
       useWsStore.getState().markMessage(sid);
+      // 就绪判定：session_ready 为主信号，其余业务帧为兜底（容器 spawn 中
+      // 后端不发该帧）。二者统一走 promoteReady（patch live + 状态 ready）。
+      if (READY_SIGNAL_FRAMES.has(frame.type)) promoteReady();
       switch (frame.type) {
         case 'session_ready': {
-          // 唤醒/就绪：patch 本地 status→live（仅展示同步，不参与判定，F3.4）；
           // 触发列表刷新——旧会话可能已让位变 cold（F3.5/F1.3-④）
           const session = useSessionStore.getState().sessions[sid];
-          if (session && session.status !== 'live') {
-            useSessionStore.getState().patchSession(sid, { status: 'live' });
-          }
-          requestSessionListRefresh(session?.session_type);
+          // 仅按确定能力域刷新：session 缺失时传 undefined 会拉全量会话，
+          // 把其他域会话灌进列表（状态圆点随之串味）
+          if (session?.session_type) requestSessionListRefresh(session.session_type);
           // 无操作驱逐唤醒：就绪后补发暂存消息（后端 pump_ready 转发本帧
           // 即容器已就绪；期间直发 submit 会被排队到就绪后才处理）
           const pending = pendingTextRef.current;
@@ -328,14 +417,30 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
       for (const listener of listenersRef.current) listener(frame);
     };
 
-    const handleStatus: WebSocketClientOptions['onStatus'] = (nextStatus, detail) => {
-      useWsStore.getState().setStatus(sid, nextStatus);
+    const handleStatus: WebSocketClientOptions['onStatus'] = (next, detail) => {
+      // onopen ≠ 会话就绪：cold 会话在通道建立后还要等后端 rehydrate
+      // （数十秒），期间只有 session_ready 帧才代表可交互（WebSocketClient
+      // 注释同）。此前 onopen 即报 ready，UI 立刻退出「接入中」（列表黄点
+      // 消失、唤醒提示消失），而绿点要等 session_ready —— 中间露出灰点空白。
+      // 故：会话尚未 live 时，ready 降级为 connecting，直到 session_ready 帧。
+      const sessionLive = useSessionStore.getState().sessions[sid]?.status === 'live';
+      const deferred = next === 'ready' && !sessionLive;
+      const status: WsStatus = deferred ? 'connecting' : next;
+      useWsStore.getState().setStatus(sid, status);
+      // 通道已开但会话未就绪 → 拉服务端权威状态快速确认 + 排就绪兜底；
+      // 任何其它状态（含终态与重连）都清掉上一轮的兜底定时器。
+      if (deferred) {
+        void syncSessionStatus();
+        scheduleReadyFallback();
+      } else {
+        clearReadyFallback();
+      }
       if (detail?.attempt !== undefined) {
         useWsStore.getState().setReconnectAttempt(sid, detail.attempt);
       }
 
       // Change3：连接状态 → 瞬时 toast 接线（reconnecting / recovered）。
-      if (nextStatus === 'reconnecting') {
+      if (next === 'reconnecting') {
         wasReconnectingRef.current = true;
         useUiStore.getState().showToast({
           id: 'ws-reconnect',
@@ -346,7 +451,7 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
           sticky: true,
           closable: false,
         });
-      } else if (nextStatus === 'ready') {
+      } else if (status === 'ready') {
         if (wasReconnectingRef.current) {
           wasReconnectingRef.current = false;
           useUiStore.getState().dismissToast('ws-reconnect');
@@ -358,7 +463,7 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
             closable: false,
             });
         }
-      } else if (nextStatus === 'failed') {
+      } else if (next === 'failed') {
         // 重连耗尽：清掉进行中的重连 toast（后端错误码已由 error 帧单独提示）。
         useUiStore.getState().dismissToast('ws-reconnect');
         // 唤醒失败：丢弃暂存消息，避免幽灵消息（失败提示已由 error 帧/横幅覆盖）
@@ -368,7 +473,7 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
             .getState()
             .addSystemMessage(sid, 'error', '会话唤醒失败，消息未发送，请重试');
         }
-      } else if (nextStatus === 'evicted') {
+      } else if (next === 'evicted') {
         // 无操作驱逐：后端已释放容器并回 COLD。本地同步标记 cold，使提交唤醒
         // 时 getResume()=true 直接 resume（免一次 3001 往返）；自动重连冻结
         // 在 WebSocketClient 4001 分支处理，提交时由 wake() 解除。
@@ -379,31 +484,31 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
           '会话已因长时间无操作释放（容器已归还）。发送消息将自动唤醒，冷启动约需数十秒。',
         );
       }
-      if (nextStatus === 'auth_failed') {
+      if (next === 'auth_failed') {
         // 认证已迁移到 GUIP 身份：无重认证概念，横幅提示由平台兜底
         useUiStore
           .getState()
           .showBanner('error', WS_CLOSE_MESSAGES[WS_CLOSE_CODES.AUTH_FAILED] ?? '认证失败，请重新登录');
-      } else if (nextStatus === 'session_closed') {
+      } else if (next === 'session_closed') {
         useSessionStore.getState().patchSession(sid, { status: 'closed' });
-      } else if (nextStatus === 'session_not_found') {
+      } else if (next === 'session_not_found') {
         useUiStore.getState().showBanner('error', WS_CLOSE_MESSAGES[4404]);
         useSessionStore.getState().removeSession(sid);
-      } else if (nextStatus === 'rate_limited') {
+      } else if (next === 'rate_limited') {
         useUiStore.getState().showBanner('warning', '连接已被限流，60 秒后自动重试');
-      } else if (nextStatus === 'quota_exceeded') {
+      } else if (next === 'quota_exceeded') {
         // 4430：不自动重连；error 帧已出提示则去重（F3.2/F3.3）
         if (!admissionNotified) {
           useUiStore.getState().showBanner('warning', WS_ADMISSION_MESSAGES.TENANT_QUOTA_EXCEEDED);
         }
         admissionNotified = false;
-      } else if (nextStatus === 'failed' && detail?.closeCode === WS_CLOSE_CODES.CAPACITY_FULL) {
+      } else if (next === 'failed' && detail?.closeCode === WS_CLOSE_CODES.CAPACITY_FULL) {
         // 容量满一次性提示（error 帧已提示则去重）：不再自动重连，稍后手动重试
         if (!admissionNotified) {
           useUiStore.getState().showBanner('warning', WS_ADMISSION_MESSAGES.CAPACITY_FULL);
         }
         admissionNotified = false;
-      } else if (nextStatus === 'failed' && detail?.closeCode === WS_CLOSE_CODES.SERVER_ERROR) {
+      } else if (next === 'failed' && detail?.closeCode === WS_CLOSE_CODES.SERVER_ERROR) {
         if (!admissionNotified) {
           useUiStore.getState().showBanner('error', WS_ADMISSION_MESSAGES.SESSION_UNAVAILABLE);
         }
@@ -444,11 +549,12 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
       window.removeEventListener('online', probe);
       streamBuffer.dispose();
       client.dispose();
+      clearReadyFallback();
       clientRef.current = null;
       pendingTextRef.current = null;
       useWsStore.getState().setStatus(sid, 'idle');
     };
-  }, [sessionId, guipReady, canConnect]);
+  }, [sessionId, guipReady, canConnect, releasePending]);
 
   const submit = useCallback(
     (text: string, permissionMode?: string, files?: string[]): boolean => {
