@@ -11,6 +11,7 @@ import { SessionLeaveConfirm } from '../../components/Common/SessionLeaveConfirm
 import { loadMoreSessions, refreshSessionList } from '../../hooks/useSessionList';
 import { useCloseSession } from '../../hooks/useCloseSession';
 import { useAuthStore } from '../../store/authStore';
+import { useConversationStore } from '../../store/conversationStore';
 import { getAgentByRoute } from '../../platform/registry';
 import { useSessionStore } from '../../store/sessionStore';
 import { formatRelativeTime } from '../../utils/format';
@@ -60,16 +61,18 @@ export function SessionHistory({
   const loginName = useAuthStore((s) => s.guipUser?.loginName ?? '');
   const { pendingSid, requestClose, confirmClose, cancelClose } = useCloseSession();
 
-  // ── 离开守卫：当前会话 live（未结束）时，切换 / 新建需先确认「中止会话」──
-  // 确认后执行原动作（切走即释放容器，执行中任务被中断，与原型语义一致）。
+  // ── 离开守卫：当前会话正在生成（轮次执行中）时，切换 / 新建需先确认「中止会话」──
+  // 空闲会话直接切换不打扰；确认后执行原动作（切走即释放容器，执行中任务被中断）。
   const [pendingLeave, setPendingLeave] = useState<
     { kind: 'switch'; sid: string } | { kind: 'new' } | null
   >(null);
-  const liveCurrent = currentId ? sessions[currentId]?.status === 'live' : false;
+  const isGenerating = useConversationStore((s) =>
+    currentId ? (s.conversations[currentId]?.turnActive ?? false) : false,
+  );
 
   /** 打开历史会话：选中并同步 URL（/route/:sid），URL 为选中会话唯一真相。 */
   const openSession = (sid: string) => {
-    if (sid !== currentId && liveCurrent) {
+    if (sid !== currentId && isGenerating) {
       setPendingLeave({ kind: 'switch', sid });
       return;
     }
@@ -78,7 +81,7 @@ export function SessionHistory({
   };
 
   const handleNewSession = () => {
-    if (liveCurrent) {
+    if (isGenerating) {
       setPendingLeave({ kind: 'new' });
       return;
     }
