@@ -10,6 +10,7 @@ import { useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { getAgentByRoute, stripBasePath } from '../platform/registry';
 import { SessionLeaveConfirm } from '../components/Common/SessionLeaveConfirm';
+import { useConversationStore } from '../store/conversationStore';
 import { useSessionStore } from '../store/sessionStore';
 import { HomeIcon } from './icons';
 import './AppHeader.css';
@@ -40,12 +41,13 @@ export function AppHeader() {
   const agentHere = getAgentByRoute(pathname);
   const moduleName = agentHere?.title ?? PLATFORM_PAGE_NAMES[pathname];
 
-  // 当前会话 live（未结束）且正处于能力域工作台时，离开需确认「中止会话」
+  // 当前会话正在生成（轮次执行中）且正处于能力域工作台时，离开需确认「中止会话」；
+  // 空闲会话直接跳转不打扰
   const currentId = useSessionStore((s) => s.currentId);
-  const liveCurrent = useSessionStore(
-    (s) => (currentId ? s.sessions[currentId]?.status === 'live' : false),
+  const isGenerating = useConversationStore((s) =>
+    currentId ? (s.conversations[currentId]?.turnActive ?? false) : false,
   );
-  const needLeaveConfirm = !!agentHere && liveCurrent;
+  const needLeaveConfirm = !!agentHere && isGenerating;
 
   // 待跳转目标（确认后执行）
   const [pendingNav, setPendingNav] = useState<string | null>(null);
