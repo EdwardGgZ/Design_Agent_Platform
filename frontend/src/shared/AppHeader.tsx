@@ -1,9 +1,16 @@
 // 平台顶栏（依据「饺小创 Dumpling Work」HTML 顶部导航栏视觉）。
 // 保留 React 端既有交互（返回 / logo 跳转 / 面包屑），新增「个人空间」按钮。
 // 样式从 styles/demo.css 迁出至本文件同级 AppHeader.css，便于维护。
+//
+// 离开守卫：在能力域工作台（原型设计 / 文本生成视频等）且当前会话 live 时，
+// 点击「返回首页」或「个人空间」会中止会话 —— 先弹「确认中止会话」确认框
+// （UI 照搬「确认弹窗中止会话.html」），确认后才跳转。
 
+import { useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { getAgentByRoute, stripBasePath } from '../platform/registry';
+import { SessionLeaveConfirm } from '../components/Common/SessionLeaveConfirm';
+import { useSessionStore } from '../store/sessionStore';
 import { HomeIcon, LogoIcon } from './icons';
 import './AppHeader.css';
 
@@ -30,7 +37,25 @@ export function AppHeader() {
   // 剥离 basename（/design_agent）前缀后再做路由判定，避免 basename 只影响匹配、pathname 仍含前缀
   const pathname = stripBasePath(rawPathname);
   const isHome = pathname === '/';
-  const moduleName = getAgentByRoute(pathname)?.title ?? PLATFORM_PAGE_NAMES[pathname];
+  const agentHere = getAgentByRoute(pathname);
+  const moduleName = agentHere?.title ?? PLATFORM_PAGE_NAMES[pathname];
+
+  // 当前会话 live（未结束）且正处于能力域工作台时，离开需确认「中止会话」
+  const currentId = useSessionStore((s) => s.currentId);
+  const liveCurrent = useSessionStore(
+    (s) => (currentId ? s.sessions[currentId]?.status === 'live' : false),
+  );
+  const needLeaveConfirm = !!agentHere && liveCurrent;
+
+  // 待跳转目标（确认后执行）
+  const [pendingNav, setPendingNav] = useState<string | null>(null);
+  const go = (path: string) => {
+    if (needLeaveConfirm) {
+      setPendingNav(path);
+      return;
+    }
+    navigate(path);
+  };
 
   return (
     <header className="app-header">
@@ -38,7 +63,7 @@ export function AppHeader() {
 
         <div
           className="header-logo"
-          onClick={() => navigate('/')}
+          onClick={() => go('/')}
           title="返回首页"
         >
           <div className={`header-logo-icon${isHome ? ' is-home' : ''}`}>
@@ -58,11 +83,22 @@ export function AppHeader() {
         type="button"
         className="header-library-btn"
         aria-label="打开个人空间"
-        onClick={() => navigate('/space')}
+        onClick={() => go('/space')}
       >
         <LibraryIcon />
         <span>个人空间</span>
       </button>
+
+      {/* live 会话离开确认（返回首页 / 个人空间）：确认后执行跳转 */}
+      <SessionLeaveConfirm
+        open={pendingNav !== null}
+        onCancel={() => setPendingNav(null)}
+        onConfirm={() => {
+          const target = pendingNav;
+          setPendingNav(null);
+          if (target) navigate(target);
+        }}
+      />
     </header>
   );
 }
