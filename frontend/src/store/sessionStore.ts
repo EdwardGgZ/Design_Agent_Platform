@@ -119,9 +119,16 @@ export const useSessionStore = create<SessionState>((set) => ({
         for (const summary of items) {
           sessions[summary.session_id] = mergeSession(state.sessions[summary.session_id], summary);
         }
+        // 乐观占位（新建中）不来自服务端：保留至创建落地/失败移除，置顶展示
+        const optimisticIds = Object.keys(state.sessions).filter(
+          (id) => state.sessions[id]?.optimistic,
+        );
+        for (const id of optimisticIds) {
+          if (!(id in sessions)) sessions[id] = state.sessions[id];
+        }
         // 正在查看的会话若不在第一页（历史较久），保留其 map 条目避免工作台
         // 丢活会话；同时追加到列表尾部，保证侧栏仍可选中它。
-        let order = pageIds;
+        let order = [...optimisticIds, ...pageIds];
         if (
           state.currentId &&
           !pageIds.includes(state.currentId) &&

@@ -141,7 +141,7 @@
   color: var(--app-text-muted);
 }
 
-/* ── 状态圆点：live 呼吸绿 / 归档空心灰 ──────────────────────────────── */
+/* ── 状态圆点：live 呼吸绿 / 接入中呼吸琥珀 / 归档空心灰 ──────────────── */
 .history-dot {
   width: 8px;
   height: 8px;
@@ -158,6 +158,18 @@
 }
 @keyframes history-pulse {
   0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--app-success) 45%, transparent); }
+  50% { box-shadow: 0 0 0 4px transparent; }
+}
+/* 接入中（WS 建连 / 等待上一个会话释放后接入）：比 live 更快的呼吸，
+   让用户切过去立刻看到反馈，就绪后由 session_ready 翻绿。 */
+.history-dot.connecting {
+  border-color: var(--app-warning, #d97706);
+  background: var(--app-warning, #d97706);
+  opacity: 1;
+  animation: history-pulse-connecting 1.2s ease-in-out infinite;
+}
+@keyframes history-pulse-connecting {
+  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--app-warning, #d97706) 45%, transparent); }
   50% { box-shadow: 0 0 0 4px transparent; }
 }
 

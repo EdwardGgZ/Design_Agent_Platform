@@ -46,6 +46,8 @@ export interface Session {
   // GUIP 用户身份（内网环境真实值，dev 时降级默认值）
   login_name?: string;
   user_name?: string;
+  /** 乐观占位（新建中）：仅存在于本地列表，创建落地后由真实会话替换、失败即移除。 */
+  optimistic?: boolean;
 }
 
 /** 终态会话（不再可交互，不建立 WS）。 */

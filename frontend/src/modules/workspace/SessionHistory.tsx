@@ -13,7 +13,9 @@ import { useCloseSession } from '../../hooks/useCloseSession';
 import { useAuthStore } from '../../store/authStore';
 import { useConversationStore } from '../../store/conversationStore';
 import { getAgentByRoute } from '../../platform/registry';
+import { useSessionHandoffStore } from '../../store/sessionHandoffStore';
 import { useSessionStore } from '../../store/sessionStore';
+import { useWsStore } from '../../store/wsStore';
 import { formatRelativeTime } from '../../utils/format';
 import './sessionHistory.css';
 
@@ -31,12 +33,24 @@ export interface SessionHistoryProps {
   collapsed?: boolean;
 }
 
-/** 会话状态圆点：live 呼吸绿点，其余空心灰点。 */
-function StatusDot({ status }: { status: string }) {
+/**
+ * 会话状态圆点：live 呼吸绿 / 接入中与创建中呼吸琥珀 / 其余空心灰。
+ * 「接入中」覆盖 WS 建连、重连与等待上一个会话释放后接入等情形 ——
+ * 切换会话后服务端真正 live 之前先给出即时反馈，就绪即转绿。
+ */
+function StatusDot({ phase }: { phase: 'live' | 'connecting' | 'creating' | 'idle' }) {
+  const title =
+    phase === 'live'
+      ? '进行中'
+      : phase === 'connecting'
+        ? '正在接入…'
+        : phase === 'creating'
+          ? '正在创建…'
+          : '已归档';
   return (
     <span
-      className={`history-dot${status === 'live' ? ' live' : ''}`}
-      title={status === 'live' ? '进行中' : '已归档'}
+      className={`history-dot${phase === 'idle' ? '' : ` ${phase === 'creating' ? 'connecting' : phase}`}`}
+      title={title}
       aria-hidden
     />
   );
@@ -60,6 +74,9 @@ export function SessionHistory({
   const selectSession = useSessionStore((s) => s.selectSession);
   const loginName = useAuthStore((s) => s.guipUser?.loginName ?? '');
   const { pendingSid, requestClose, confirmClose, cancelClose } = useCloseSession();
+  // 接入/释放判定数据源：WS 状态表 + 交接闸门的释放中会话表
+  const wsStatuses = useWsStore((s) => s.status);
+  const pendingReleases = useSessionHandoffStore((s) => s.pending);
 
   // ── 离开守卫：当前会话正在生成（轮次执行中）时，切换 / 新建需先确认「中止会话」──
   // 空闲会话直接切换不打扰；确认后执行原动作（切走即释放容器，执行中任务被中断）。
@@ -72,6 +89,8 @@ export function SessionHistory({
 
   /** 打开历史会话：选中并同步 URL（/route/:sid），URL 为选中会话唯一真相。 */
   const openSession = (sid: string) => {
+    // 乐观占位（创建中）：仅是列表反馈，不可进入
+    if (useSessionStore.getState().sessions[sid]?.optimistic) return;
     if (sid !== currentId && isGenerating) {
       setPendingLeave({ kind: 'switch', sid });
       return;
@@ -158,6 +177,37 @@ export function SessionHistory({
           // 兜底：order 理论上仅含本模块会话，此处再按 session_type 过滤，
           // 杜绝跨模块会话残影（“会话串”）。
           if (!session || session.session_type !== agent?.sessionType) return null;
+          const ws = wsStatuses[sid];
+          // 未落地 = 还在接入流程中：交接等待 → 历史回显（hydrate，WS 尚未
+          // 建连）→ WS 建连/重连 → 等后端 rehydrate（此时通道已开但会话未
+          // 就绪，状态仍报 connecting）。只看 ws=connecting 会在 hydrate 与
+          // 等待 rehydrate 两段掉回灰点，像是没在接入。
+          // ready 不算落地：它由 session_ready 帧驱动，那时 status 已是 live
+          // （走上面的 live 分支），此处排除仅为兜底。
+          const settled =
+            ws !== undefined &&
+            ws !== 'idle' &&
+            ws !== 'connecting' &&
+            ws !== 'reconnecting' &&
+            ws !== 'ready';
+          // 让位释放中：该会话正在被停用（deactivate），不是「接入」，
+          // 圆点回归归档灰 —— 黄点只属于真正在接入/创建的会话。
+          const releasing = sid in pendingReleases;
+          // 等待其它会话释放后接入：当前会话 + 闸门开着 + 自己不在释放中
+          const waitingOtherRelease =
+            !releasing && sid === currentId && Object.keys(pendingReleases).length > 0;
+          const phase: 'live' | 'connecting' | 'creating' | 'idle' =
+            session.status === 'creating'
+              ? 'creating'
+              : session.status === 'live'
+                ? 'live'
+                : releasing
+                  ? 'idle'
+                  : (sid === currentId && !creating && (!settled || waitingOtherRelease)) ||
+                      ws === 'connecting' ||
+                      ws === 'reconnecting'
+                    ? 'connecting'
+                    : 'idle';
           return (
             <div
               key={sid}
@@ -169,7 +219,7 @@ export function SessionHistory({
               aria-current={sid === currentId}
             >
               <div className="history-item-row">
-                <StatusDot status={session.status} />
+                <StatusDot phase={phase} />
                 <div className="history-item-title">
                   {sessionDisplayName(session.title)}
                 </div>
@@ -178,9 +228,10 @@ export function SessionHistory({
                   className="history-item-close"
                   aria-label="关闭会话"
                   title="关闭会话"
+                  disabled={session.optimistic}
                   onClick={(e) => {
                     e.stopPropagation();
-                    requestClose(sid);
+                    if (!session.optimistic) requestClose(sid);
                   }}
                 >
                   <X size={12} />
