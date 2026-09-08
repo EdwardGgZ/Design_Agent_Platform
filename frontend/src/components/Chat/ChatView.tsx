@@ -184,7 +184,11 @@ export function ChatView({
         />
       </div>
       <div className="chat-input-dock">
+        {/* key={sid}：输入栏草稿是组件局部 state，不绑定会话时切换会话会被
+            复用并带到新会话（甚至误发）。按会话重挂载即彻底隔离草稿、
+            历史导航游标与预填（编辑重试）—— 草稿属会话私有，不跨会话保留。 */}
         <InputBar
+          key={sid}
           disabled={readonly || !canSubmit}
           turnActive={conversation.turnActive}
           history={conversation.inputHistory}
