@@ -119,17 +119,8 @@ RUN mkdir -p /tmp/whisper \
     && cp build/bin/whisper-cli /usr/local/bin/whisper-cli \
     && rm -rf /tmp/whisper
 
-# ── Kokoro TTS 模型（~338MB，直连 GitHub release，本机已验证可达）──
-RUN mkdir -p /opt/models/tts \
-    && curl -fsSL --retry 5 --retry-delay 3 -o /opt/models/tts/kokoro-v1.0.onnx \
-       "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.onnx" \
-    && curl -fsSL --retry 5 --retry-delay 3 -o /opt/models/tts/voices-v1.0.bin \
-       "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin"
-
-# ── Whisper 语音模型（~466MB，hf-mirror 国内镜像）──
-RUN mkdir -p /opt/models/whisper \
-    && curl -fsSL --retry 5 --retry-delay 3 -o /opt/models/whisper/ggml-small.en.bin \
-       "https://hf-mirror.com/ggerganov/whisper.cpp/resolve/main/ggml-small.en.bin"
+# ── AI 模型不在 builder 下载：由 runtime 阶段直接从构建上下文 COPY models/
+#    （由容器内 /opt/models 导出，构建零下载，绕开 GitHub release 大文件断流）
 
 # ── 清理构建器缓存 ──
 RUN apt-get clean && rm -rf /var/lib/apt/lists/* /tmp/*
@@ -189,8 +180,11 @@ COPY --from=builder /usr/local/lib/node_modules/ /usr/local/lib/node_modules/
 # design-taste-frontend 前端构建模板（含 node_modules）
 COPY --from=builder /opt/frontend-template /opt/frontend-template
 
-# AI 模型
-COPY --from=builder /opt/models/ /opt/models/
+# AI 模型（构建上下文 models/ 目录，由容器内 /opt/models 导出，构建零模型下载；
+#   models/ 已加入 .gitignore。首次准备：
+#     docker create --name m design-agent-platform:latest \
+#     && docker cp m:/opt/models/. models/ && docker rm m）
+COPY models/ /opt/models/
 
 # Hyperframes bundled Chrome 缓存
 COPY --from=builder /root/.cache/hyperframes/ /root/.cache/hyperframes/
