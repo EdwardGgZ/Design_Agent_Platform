@@ -180,8 +180,8 @@ discover_plugins()
 
 # ── 查询函数 ────────────────────────────────────────────────────────────
 
-# 所有会话运行时恒注入的通用技能（跨会话类型能力，如需求文档解析）
-COMMON_SKILLS = ("read-document",)
+# 所有会话运行时恒注入的通用技能（跨会话类型能力，如需求文档解析、本地图标库）
+COMMON_SKILLS = ("read-document", "icons")
 
 
 def resolve_skill_names(session_type: str) -> list[str]:
