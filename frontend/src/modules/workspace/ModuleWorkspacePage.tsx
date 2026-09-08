@@ -6,7 +6,7 @@
 // - 右栏 ArtifactPreview（按 artifactMediaTypes 渲染 video/html/svg）
 // 无会话时展示 StartView（hero + 示例提示词 + 首条消息即建会话）。
 
-import { Loader2, Snowflake } from 'lucide-react';
+import { Loader2 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { mapCreateError } from '../../api/client';
@@ -18,15 +18,23 @@ import { useConversation } from '../../hooks/useConversation';
 import { requestSessionListRefresh, useSessionList } from '../../hooks/useSessionList';
 import { useTurnHistory } from '../../hooks/useTurnHistory';
 import { getAgentByRoute, stripBasePath } from '../../platform/registry';
-import type { AgentDescriptor, SessionSummary } from '../../platform/types';
+import type { AgentDescriptor, SessionProvider, SessionSummary } from '../../platform/types';
 import { useConversationStore } from '../../store/conversationStore';
+import { useSessionHandoffStore } from '../../store/sessionHandoffStore';
 import type { UploadDocResponse } from '../../types/api';
 import { useSessionStore } from '../../store/sessionStore';
 import { useUiStore } from '../../store/uiStore';
+import { useWsStore } from '../../store/wsStore';
 import type { PermissionPolicy, Session, SessionStatus, SessionType } from '../../types/session';
 import { canResumeSession, isReadonlySession } from '../../types/session';
+import type { WsStatus } from '../../types/ws';
 import { MonitorIcon } from '../../shared/icons';
-import { WAKEUP_SLOW_HINT_MS } from '../../utils/constants';
+import {
+  RELEASE_CONFIRM_POLL_INTERVAL_MS,
+  RELEASE_CONFIRM_POLL_TIMES,
+  RELEASE_CONFIRM_TIMEOUT_MS,
+  WAKEUP_SLOW_HINT_MS,
+} from '../../utils/constants';
 import { modelSwitchCommand } from '../../utils/model';
 import { ArtifactPreview } from './ArtifactPreview';
 import { DocChip, UploadButton, removeUploadedDoc } from './DocChips';
@@ -40,18 +48,42 @@ const TERMINAL_NOTICE: Partial<Record<SessionStatus, string>> = {
   closed: '会话已关闭，不可再对话；历史消息与文件仍可回看',
 };
 
+/**
+ * 连接终态提示（可重试）：这些状态下 WS 不会再自动就绪，提交会走 REST 兜底
+ * 并被后端 409 拒绝（会话未在本节点 live）—— 必须由用户显式重试，
+ * 不能再用「提交消息将自动唤醒」误导（该语义仅 evicted 成立，见 ChatView）。
+ */
+const RETRYABLE_WS_NOTICE: Partial<Record<WsStatus, string>> = {
+  failed: '会话连接不可用',
+  quota_exceeded: '并发配额已满，暂时无法接入会话',
+  rate_limited: '连接被限流，稍后自动重试',
+};
+
 /** 功能性生命周期提示（不展示内部状态值，只说明当前可交互性）。
- * creating 态不再单独提示 —— 等待容器时间归入「模型思考」气泡（ChatView 呈现）。 */
-function LifecycleNotice({ session }: { session: Session }) {
-  if (session.status === 'cold') {
+ * creating 态不再单独提示 —— 等待容器时间归入「模型思考」气泡（ChatView 呈现）。
+ *
+ * cold 不在此提示：切入会话即自动以 resume 唤醒（WakeupNotice 呈现唤醒进度），
+ * 无需用户提交消息触发；evicted 由 ChatView 专属提示条承担，此处不重复。 */
+function LifecycleNotice({
+  session,
+  wsStatus,
+  onRetry,
+}: {
+  session: Session;
+  wsStatus: WsStatus;
+  onRetry: () => void;
+}) {
+  const retryable = RETRYABLE_WS_NOTICE[wsStatus];
+  if (retryable) {
     return (
-      /* 提示内容在对话区宽度内水平居中（相对上方居中标题同一条中心线） */
       <div
         className="text-warn flex items-center justify-center gap-2 px-4 py-2 text-xs"
         role="status"
       >
-        <Snowflake size={13} />
-        会话已冷却，提交新消息将自动唤醒（首轮响应较慢）
+        <span>{retryable}</span>
+        <button type="button" className="chat-hint-retry" onClick={onRetry}>
+          重试
+        </button>
       </div>
     );
   }
@@ -67,6 +99,18 @@ function LifecycleNotice({ session }: { session: Session }) {
       </div>
     );
   }
+  // 兜底：非终态但不可恢复（resumable=false）——无 WS 可建且提交必被拒，
+  // 明确告知，避免界面「看不出问题却发不出消息」。
+  if (!canResumeSession(session)) {
+    return (
+      <div
+        className="text-muted bg-raised flex items-center justify-center px-4 py-2 text-xs"
+        role="status"
+      >
+        会话不可恢复，仅可查看历史消息
+      </div>
+    );
+  }
   return null;
 }
 
@@ -79,8 +123,8 @@ function WakeupNotice({ status }: { status: SessionStatus }) {
   }, []);
   const text =
     status === 'cold'
-      ? '正在尝试恢复会话（从快照重建容器，可能需要数十秒）…'
-      : '正在唤醒会话（拉起容器并恢复数据，可能需要数十秒）…';
+      ? '正在尝试恢复会话，可能需要数十秒…'
+      : '正在唤醒会话，可能需要数十秒）…';
   return (
     /* 与冷却提示一致：内容在对话区宽度内水平居中 */
     <div
@@ -92,6 +136,63 @@ function WakeupNotice({ status }: { status: SessionStatus }) {
       {slow && <span className="text-muted">仍在排队/冷启动中，请耐心等待</span>}
     </div>
   );
+}
+
+/** 交接等待提示条：旧会话释放确认前，本会话不建连（避免撞后端并发准入）。 */
+function HandoffNotice() {
+  return (
+    <div
+      className="text-muted bg-raised flex items-center justify-center gap-2 px-4 py-2 text-xs"
+      role="status"
+    >
+      <Loader2 size={13} className="animate-spin" />
+      正在释放上一个会话，完成后自动连接…
+    </div>
+  );
+}
+
+/** 给 Promise 加超时：释放请求不能无限期挂起（后端存档偶发慢）。 */
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => reject(new Error('release-timeout')), ms);
+    promise.then(
+      (value) => {
+        window.clearTimeout(timer);
+        resolve(value);
+      },
+      (err: unknown) => {
+        window.clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
+/**
+ * 确认中断状态已落地：回查服务端，会话须已离开 live（容器槽位已归还）才放行
+ * 新会话建连。deactivate 的 HTTP 响应本身代表 sup.deactivate 已完成，此处是
+ * 二次确认（覆盖本地 store 过期、后端异步收敛等导致的状态不一致）。
+ * 回查失败（404 / 网络错误）按「已释放」处理 —— 会话不存在即不占槽。
+ */
+async function confirmReleased(provider: SessionProvider, sid: string): Promise<void> {
+  for (let i = 0; i < RELEASE_CONFIRM_POLL_TIMES; i += 1) {
+    try {
+      const detail = await provider.get(sid);
+      if (detail.status !== 'live') {
+        useSessionStore
+          .getState()
+          .patchSession(sid, { status: detail.status as SessionStatus });
+        return;
+      }
+    } catch {
+      return;
+    }
+    await sleep(RELEASE_CONFIRM_POLL_INTERVAL_MS);
+  }
 }
 
 /** 稳定空引用（避免 selector 每次返回新数组导致重渲染循环）。 */
@@ -182,45 +283,106 @@ export function ModuleWorkspacePage() {
   // （INTERRUPTED + recovered_context 落库，恢复会话时自动续接上下文），
   // 容器随即归还；不再让任务在后台继续占用容器。
   const prevSidRef = useRef<string | null>(null);
-  const releasedRef = useRef<Set<string>>(new Set());
+  // 释放中的会话 → in-flight promise（同 sid 重复调用复用，完成后即移除：
+  // 会话重新 live 后再切走仍需释放，不能用「已释放过」永久去重）
+  const releasingRef = useRef<Map<string, Promise<void>>>(new Map());
   const providerRef = useRef(sessionProvider);
   useEffect(() => {
     providerRef.current = sessionProvider;
   }, [sessionProvider]);
 
-  const releaseSessionIfIdle = useCallback((sid: string) => {
+  /**
+   * 释放会话并确认中断状态落地（返回可 await 的 Promise）。
+   *
+   * 串行语义（修复「一并发却报超并发」）：deactivate 在后端是耗时操作
+   * （中断轮次 → 存档 → 归还容器），槽位到响应返回才空出。此前这里是
+   * fire-and-forget，新会话 WS 立即建连 → 撞后端并发准入 → QUOTA_EXCEEDED /
+   * CAPACITY_FULL。现在改为：①开闸门（新会话 WS 暂不建连）②await deactivate
+   * ③回查确认已离开 live ④关闸门放行。任一步超时/失败也一定关闸（闸门自身
+   * 另有兜底超时），绝不把新会话永久挡在门外。
+   */
+  const releaseSessionIfIdle = useCallback((sid: string): Promise<void> => {
+    const inflight = releasingRef.current.get(sid);
+    if (inflight) return inflight;
     const st = useSessionStore.getState();
     const s = st.sessions[sid];
-    if (!s || s.status !== 'live' || s.read_only) return;
-    if (releasedRef.current.has(sid)) return;
-    releasedRef.current.add(sid);
+    // 无需释放（已 cold / 只读 / 会话不存在）：若卸载路径已预开闸门，立即开闸
+    if (!s || s.status !== 'live' || s.read_only) {
+      useSessionHandoffStore.getState().end(sid);
+      return Promise.resolve();
+    }
+    const provider = providerRef.current;
+    if (!provider) {
+      useSessionHandoffStore.getState().end(sid);
+      return Promise.resolve();
+    }
+
+    useSessionHandoffStore.getState().begin(sid);
     // 乐观标记 COLD：列表不闪回 live；后端失败时由会话列表刷新纠正
     st.patchSession(sid, { status: 'cold' });
-    void providerRef.current?.deactivate(sid).catch(() => {
-      // deactivate 失败（404/409 等）说明会话已不在 live，忽略
-    });
+
+    const task = (async () => {
+      try {
+        await withTimeout(provider.deactivate(sid), RELEASE_CONFIRM_TIMEOUT_MS);
+        await confirmReleased(provider, sid);
+      } catch {
+        // deactivate 失败（404/409/超时）说明会话已不在 live 或不可达；
+        // 交由后端准入层裁决，闸门已开即不会阻塞新会话太久
+      } finally {
+        releasingRef.current.delete(sid);
+        useSessionHandoffStore.getState().end(sid);
+        // 会话已释放：连接状态同步归位（避免残留 ready/connecting 造成状态滞后）
+        useWsStore.getState().setStatus(sid, 'idle');
+        // 释放落地即同步列表：状态圆点（live→cold）不再等下次轮询
+        requestSessionListRefresh(useSessionStore.getState().sessions[sid]?.session_type);
+      }
+    })();
+    releasingRef.current.set(sid, task);
+    return task;
   }, []);
 
-  // 切走即释放：currentId 从 A → B/null 时，A 若无进行中轮次则立即释放
+  // 切走即释放 + 切入即同步：currentId A → B 时释放 A，并立即拉取服务端
+  // 权威状态 —— B 若已 live 则绿标当场点亮，不必等 session_ready 帧。
   useEffect(() => {
     const prev = prevSidRef.current;
     prevSidRef.current = currentId;
-    if (prev && prev !== currentId) releaseSessionIfIdle(prev);
-  }, [currentId, releaseSessionIfIdle]);
+    if (prev && prev !== currentId) void releaseSessionIfIdle(prev);
+    if (currentId) requestSessionListRefresh(agent?.sessionType);
+  }, [currentId, releaseSessionIfIdle, agent?.sessionType]);
 
-  // 返回主页（组件卸载）时释放当前 live 会话。
+  // 返回主页 / 切换模块（组件卸载）时释放当前 live 会话。
   // 延迟 0ms 防误杀：StrictMode 开发态双挂载（mount→unmount→mount）时，
   // 重挂载的 effect body 会清掉卸载期挂起的定时器，避免刚进入页面即释放。
+  // 闸门同步开启（不等 0ms）：跨模块切换时新模块的 WS 不会抢在释放前建连。
   const unmountTimerRef = useRef<number | null>(null);
+  const pendingReleaseSidRef = useRef<string | null>(null);
   useEffect(() => {
     if (unmountTimerRef.current != null) window.clearTimeout(unmountTimerRef.current);
     unmountTimerRef.current = null;
+    // 释放中集合（Map 引用恒定，局部复制供 cleanup 读取最新内容）
+    const releasing = releasingRef.current;
+    // 重挂载：撤销挂起的释放并立即开闸（StrictMode 双挂载 / 快速往返）
+    const cancelled = pendingReleaseSidRef.current;
+    if (cancelled) {
+      pendingReleaseSidRef.current = null;
+      useSessionHandoffStore.getState().end(cancelled);
+    }
     return () => {
       if (unmountTimerRef.current != null) window.clearTimeout(unmountTimerRef.current);
+      const sid = prevSidRef.current;
+      if (!sid) {
+        unmountTimerRef.current = null;
+        return;
+      }
+      const s = useSessionStore.getState().sessions[sid];
+      if (s && s.status === 'live' && !s.read_only && !releasing.has(sid)) {
+        useSessionHandoffStore.getState().begin(sid);
+        pendingReleaseSidRef.current = sid;
+      }
       unmountTimerRef.current = window.setTimeout(() => {
         unmountTimerRef.current = null;
-        const sid = prevSidRef.current;
-        if (sid) releaseSessionIfIdle(sid);
+        pendingReleaseSidRef.current = null;
+        void releaseSessionIfIdle(sid);
       }, 0);
     };
   }, [releaseSessionIfIdle]);
@@ -304,6 +466,23 @@ export function ModuleWorkspacePage() {
   const createSession = async (): Promise<boolean> => {
     if (creating || !sessionProvider || !agent) return false;
     setCreating(true);
+    // 乐观占位：点击即在列表顶部出现「新会话」（琥珀点「正在创建…」），
+    // 创建落地后替换为真实会话、失败即移除。resumable=false 确保占位即使
+    // 被选中也不会触发 WS 建连；同时避免黄点错闪在旧会话上。
+    const optimisticId = `optimistic-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const nowIso = new Date().toISOString();
+    useSessionStore.getState().addSession({
+      session_id: optimisticId,
+      status: 'creating',
+      session_type: sessionType,
+      turn_count: 0,
+      created_at: nowIso,
+      last_active_at: nowIso,
+      title: '新会话',
+      resumable: false,
+      read_only: false,
+      optimistic: true,
+    });
     try {
       // 新建自动让位（tenant_max_concurrent=1）：旧 live 会话占位会让创建
       // 被 429 拒绝（进入排队）。新建即表达切换意图 —— deactivate 将快照
@@ -319,11 +498,8 @@ export function ModuleWorkspacePage() {
         (s) => s.status === 'live' && s.session_type === sessionType,
       );
       for (const s of occupying) {
-        try {
-          await sessionProvider.deactivate(s.session_id);
-        } catch {
-          // 让位失败：继续创建，由后端准入层裁决
-        }
+        // 复用串行释放：await 到确认释放落地再创建，避免新会话撞并发准入
+        await releaseSessionIfIdle(s.session_id);
       }
       const summary = await sessionProvider.create({
         sessionType,
@@ -335,15 +511,24 @@ export function ModuleWorkspacePage() {
       store.addSession(
         summaryToSession(summary, { sessionType, permissionPolicy: executionPolicy }),
       );
+      store.removeSession(optimisticId);
+      // 先跳转再选中，两者同步相邻（URL 是选中会话的唯一真相）：若两者之间
+      // 插入 await，URL effect 会在 sidFromUrl 仍为 null 时把 currentId 清回
+      // null —— 新会话随即被「切走即释放」误 deactivate，进行中的列表刷新
+      // 也会把它从列表移除（replace 只保留第一页 + currentId），表现为
+      // 「列表没有新会话、黄点落在断开的会话上」。
+      // 基于 agent.route（不含 basename）拼接，Router 自动补 /design_agent 前缀
+      navigate(`${agent.route}/${summary.session_id}`);
       store.selectSession(summary.session_id);
       requestSessionListRefresh(sessionType);
-      // StartView 阶段暂存的需求文档：会话创建后补传并入库（await 完成再返回，
-      // 使首条消息提交时 files 列表已包含这些文档 —— 见 useConversation.submit）
+      // StartView 阶段暂存的需求文档：创建后补传入库（移到跳转之后 ——
+      // 不阻塞进入会话，也消除 selectSession/navigate 之间的竞态窗口；
+      // 首条消息提交时 files 列表仍会包含这些文档，见 useConversation.submit）
       if (pendingFiles.length > 0) {
         const newSid = summary.session_id;
         const files = pendingFiles;
         setPendingFiles([]);
-        await Promise.all(
+        void Promise.all(
           files.map(async (file) => {
             try {
               const doc = await uploadSessionFile(newSid, file);
@@ -362,10 +547,10 @@ export function ModuleWorkspacePage() {
           }),
         );
       }
-      // 基于 agent.route（不含 basename）拼接，Router 自动补 /design_agent 前缀
-      navigate(`${agent.route}/${summary.session_id}`);
       return true;
     } catch (err) {
+      // 创建失败：移除乐观占位（用户可重试，不再残留幽灵条目）
+      useSessionStore.getState().removeSession(optimisticId);
       setCreating(false);
       const mapped = await mapCreateError(err);
       useUiStore.getState().showBanner('error', mapped.text);
@@ -469,12 +654,35 @@ export function ModuleWorkspacePage() {
   );
 
   const readonly = session ? isReadonlySession(session) : false;
+  // 交接闸门状态：有（其他）会话正在释放 → 本会话 WS 尚未建连，显式提示而非静默等待
+  const handingOff = useSessionHandoffStore((s) => Object.keys(s.pending).length > 0);
   const wsStatus = conversation.ws.status;
   const waking =
     session !== undefined &&
     canResumeSession(session) &&
     session.status === 'cold' &&
     (wsStatus === 'connecting' || wsStatus === 'reconnecting');
+
+  // 并发准入自愈（QUOTA_EXCEEDED）：本会话被后端以「并发配额超限」拒绝时，
+  // 若本地仍有其它 live 会话占位（切换竞态 / 其它入口残留 / 多窗口），先
+  // 释放它们再自动重连 —— 用户实际只有一并发，不该被迫手动重试或刷新页面。
+  // 每个会话只自愈一次，避免「释放 ↔ 重试」死循环。
+  const quotaHealedRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!currentId || wsStatus !== 'quota_exceeded') return;
+    if (quotaHealedRef.current.has(currentId)) return;
+    const others = Object.values(useSessionStore.getState().sessions).filter(
+      (s) => s.session_id !== currentId && s.status === 'live' && !s.read_only,
+    );
+    if (others.length === 0) return;
+    quotaHealedRef.current.add(currentId);
+    void (async () => {
+      for (const s of others) {
+        await releaseSessionIfIdle(s.session_id);
+      }
+      // 闸门随之关闭 → useWebSocket 的建连 effect 重入并重新连接本会话
+    })();
+  }, [currentId, wsStatus, releaseSessionIfIdle]);
 
   // 模型切换通道②：会话空闲态经 WS 提交 /model 命令（乐观更新，回执见消息流）
   const runtimeSwitch =
@@ -533,10 +741,16 @@ export function ModuleWorkspacePage() {
               </div>
             </div>
 
-            {waking ? (
+            {handingOff ? (
+              <HandoffNotice />
+            ) : waking ? (
               <WakeupNotice status={session.status} />
             ) : (
-              <LifecycleNotice session={session} />
+              <LifecycleNotice
+                session={session}
+                wsStatus={wsStatus}
+                onRetry={conversation.ws.retry}
+              />
             )}
 
             <ChatView
