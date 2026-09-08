@@ -165,9 +165,13 @@ oh 去找 `/root/.openharness/skills/hyperframes/SKILL.md` —— 不存在（�
 
 技能清单由插件注册表解析：
 
-- `app/plugins/registry.py` 的 `resolve_skill_names(session_type)`
+- `app/plugins/registry.py` 的 `COMMON_SKILLS`（当前 `("read-document", "icons")`）
+  → **所有会话类型恒注入**，且位于返回清单最前；
+- `resolve_skill_names(session_type)`
   → `[COMMON_SKILLS...] + [skill_dir] + [depends_on...]`
-- `hyperframes` 会话解析结果：`["read-document", "hyperframes"]`
+- `hyperframes` 会话解析结果：`["read-document", "icons", "hyperframes"]`
+- 会话类型未注册时也不影响通用技能：解析失败回退为空业务技能清单，
+  `COMMON_SKILLS` 仍会拼在最前。
 - 插件 `extra_args` **不含 `--skill`**（只有 `--append-system-prompt`），
   技能完全依赖目录注入，不走命令行参数。
 
@@ -185,24 +189,25 @@ oh 去找 `/root/.openharness/skills/hyperframes/SKILL.md` —— 不存在（�
 ## 6. 验证结果（实测）
 
 在仓库根目录以 `SKILLS_ROOT=<repo>/skills` 调用
-`build_skill_tarball(["read-document", "hyperframes"])` 解包检查：
+`build_skill_tarball(["read-document", "icons", "hyperframes"])` 解包检查：
 
 ```
-packed: ['read-document', 'hyperframes']
-top-level entries: 24
-  [-----] README.md          ← bundle 说明文件，非技能
-  [-----] assets             ← 共享资源目录（被子技能 ../assets 引用）
+packed: ['read-document', 'icons', 'hyperframes']
+top-level entries: 25
+  [-----] assets             ← 共享资源目录（tts-ref / README；图标库已于 2026-09-08 迁出为顶层技能 icons）
   [SKILL] embedded-captions
   [SKILL] faceless-explainer
   [SKILL] figma
   [SKILL] general-video
   [SKILL] hyperframes        ← 入口技能
   [SKILL] hyperframes-animation
+  [SKILL] hyperframes-audio
   [SKILL] hyperframes-cli
   [SKILL] hyperframes-core
   [SKILL] hyperframes-creative
   [SKILL] hyperframes-keyframes
   [SKILL] hyperframes-registry
+  [SKILL] icons              ← 通用技能（本地 SVG 图标库，6732 个）
   [SKILL] media-use
   [SKILL] motion-graphics
   [SKILL] music-to-video
@@ -217,11 +222,16 @@ top-level entries: 24
 
 hyperframes/SKILL.md  : True   ← 关键：入口就位，修复生效
 read-document/SKILL.md: True
+icons/SKILL.md        : True   ← 通用技能按标准目录整包注入，未被展开
 ```
 
-24 个顶层条目中 20 个含 `SKILL.md`（可作为技能注册）；4 个无 `SKILL.md` 的条目
-（`README.md`、`assets/`、`qwen3-asr/`、`qwen3-tts/`）是资源/工具目录，oh 扫描时
+25 个顶层条目中 22 个含 `SKILL.md`（可作为技能注册）；3 个无 `SKILL.md` 的条目
+（`assets/`、`qwen3-asr/`、`qwen3-tts/`）是资源/工具目录，oh 扫描时
 因找不到 `SKILL.md` 自动跳过，无副作用。
+
+实测开销（2026-09-08，`design-agent-backend` 容器内）：
+`["read-document", "icons", "hyperframes"]` → tar 34.8MB，打包 0.63s，
+`put_archive` 约 1.1s，合计约 1.7s。
 
 其它验证方式：
 
