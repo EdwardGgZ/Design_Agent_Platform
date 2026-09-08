@@ -198,6 +198,9 @@ curl -s -H "X-User-Login-Name: <login>" http://localhost:8848/design_agent/v1/st
 
 > 累计口径下 `totals.active_user_count` / `totals.actual_user_count` 均为**跨模块整体去重**值，
 > 不等于三模块之和（同一用户可能使用多个模块）。
+>
+> 注意 `active_user_count` 在 `/daily` 里是**人次口径**（按日按模块累加），与本接口的去重人数
+> 数值不同 —— 详见「按日读取」章节的对照表。
 
 ### 埋点：`POST /v1/stats/module-access`
 
@@ -264,6 +267,19 @@ curl -s -H "X-User-Login-Name: <login>" \
   **只建缺失的表、不会给已存在的表补索引**，故"表在、代码后来才加索引"的原地升级路径必须显式补。
   访问侧按 `module_access_daily` 的 `day` 主键范围扫描，无需额外索引。
 - ⚠️ **两个用户指标的可加性不同**：`active_user_count`（活跃量）**可加**，区间为逐日之和（人次口径）；`actual_user_count`（实际量）**不可加**，区间在整个窗口内跨天去重（同一用户 3 天都实际使用 → 每天各 1，区间仍为 1）。
+- ⚠️ **`/overview` 与 `/daily` 的 `active_user_count` 常常不相等 —— 这是正常的**：活跃量只在
+  「日 × 模块」粒度内按人去重，**向上按人次累加**，因此两个接口是不同口径：
+
+  | 接口 | `active_user_count` 含义 |
+  | --- | --- |
+  | `/daily` 的平台日值 | 三模块之和（**人次**）；区间值 = 逐日之和 |
+  | `/overview` 的 `totals` | 跨模块**整体去重**人数 |
+
+  > 实例：用户 A 当天用了 UI 和视频两个模块、用户 B 用了 drawio。
+  > 三模块 `active_user_count` 各为 1 → `/daily` 当天平台值 = **3**（人次）；
+  > 而 `/overview` 的 `totals.active_user_count` = **2**（A、B 两个人）。
+  >
+  > ⇒ **看人数（去重）用 `/overview`，看日活人次/趋势用 `/daily`**，不要拿两者直接比对。
 - ⚠️ **按日 `turn_count` 与累计口径算法不同**：按日数的是 `conversation_turns` 行数（按 `started_at` 归日），而 `/v1/stats/overview` 的累计口径是 `SUM(conversations.turn_count)`；二者可能因中断 / 崩溃轮次存在偏差，上线后需对账。
 
 ## 测试

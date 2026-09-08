@@ -98,6 +98,18 @@ class Settings(BaseSettings):
     permission_policy: str = "full_auto"
     # 未回复审批 / 问题超时（秒）→ 视为拒绝
     approval_timeout_seconds: int = 300
+    # 全自动模式（full_auto）下「智能体提问」等待用户作答的上限（秒）。超时
+    # 不再按拒绝/轮次失败处理，而是以 question_auto_answer_text 自动作答，
+    # 让轮次继续（无值守场景无人可问；空答案会让模型拿到 "(no response)" 空转）。
+    # 仅对 modal.kind == "question" 生效，其他审批仍用 approval_timeout_seconds。
+    question_auto_answer_seconds: int = 120
+    # 全自动模式下提问超时的自动作答文本。oh 的 ask_user_question 入参只有
+    # 纯文本 question（无结构化 options / 默认项），平台侧无法识别哪一个是
+    # 推荐项，故以「按你推荐的来」授权模型自行决策并继续执行。
+    question_auto_answer_text: str = (
+        "（用户在 2 分钟内未回复）请按你推荐的默认方案继续执行，"
+        "并在本轮回复中简要说明你所做的选择；用户可在后续轮次中纠正。"
+    )
     # 会话重度降级后的重连截止窗口（秒），超时即彻底关闭 WS（SS-11）
     session_dead_seconds: int = 60
     # 会话恢复最大重试次数

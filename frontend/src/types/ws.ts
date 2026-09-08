@@ -102,6 +102,17 @@ export interface ApprovalRequestFrame {
   turn_index: number;
 }
 
+/**
+ * 全自动模式下的提问自动作答回执：等待用户超过阈值后，后端以
+ * question_auto_answer_text 代替用户作答并让轮次继续（非失败帧）。
+ */
+export interface QuestionAutoAnsweredFrame {
+  type: 'question_auto_answered';
+  request_id: string | null;
+  answer: string;
+  turn_index: number;
+}
+
 export interface BusyFrame {
   type: 'busy';
 }
@@ -163,6 +174,7 @@ export type ServerFrame =
   | ToolEndFrame
   | TodoFrame
   | ApprovalRequestFrame
+  | QuestionAutoAnsweredFrame
   | BusyFrame
   | PongFrame
   | ErrorFrame

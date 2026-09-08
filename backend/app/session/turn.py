@@ -811,6 +811,16 @@ class TurnHandler:
                     "message": event.message or "approval request timed out; treated as rejected",
                     "turn_index": turn_index,
                 }
+            if t == "question_auto_answered":
+                # 全自动模式下提问等待超时后自动作答（非失败）：通知前端把对应
+                # 提问卡片置为已答复并回显自动答案，轮次继续由 oh 侧驱动。
+                item = event.item or {}
+                return {
+                    "type": "question_auto_answered",
+                    "request_id": item.get("request_id"),
+                    "answer": item.get("answer") or "",
+                    "turn_index": turn_index,
+                }
             if t == "ready":
                 return {"type": "session_ready"}
             # 未知事件：透明透传（规范健壮性要求）。
@@ -830,8 +840,11 @@ class TurnHandler:
                 return
             try:
                 if (modal.get("kind") or "") == "question":
-                    # 无人值守无法作答：以空答案关闭，避免轮次卡死。
-                    await live.adapter.respond_question(rid, "")
+                    # 无人值守无法作答：以「按你推荐的来」自动作答关闭，避免
+                    # 轮次卡死（空答案会让模型拿到 "(no response)" 后空转）。
+                    await live.adapter.respond_question(
+                        rid, settings.question_auto_answer_text
+                    )
                 else:
                     await live.adapter.respond_permission(rid, True, None)
                 await log_stream.log_event(
@@ -847,32 +860,67 @@ class TurnHandler:
             rid = modal.get("request_id")
             if not rid:
                 return
+            # 全自动模式下的智能体提问（kind=question）：无值守场景无人可问，
+            # 等待上限缩短到 question_auto_answer_seconds，超时不判失败，而是
+            # 以 question_auto_answer_text 自动作答让轮次继续（空答案会让模型
+            # 拿到 "(no response)" 后空转）。其余情形维持原「超时即拒绝」语义。
+            is_question = (modal.get("kind") or "") == "question"
+            auto_answer = is_question and live.permission_policy == "full_auto"
+            timeout_seconds = (
+                settings.question_auto_answer_seconds
+                if auto_answer
+                else settings.approval_timeout_seconds
+            )
             loop = asyncio.get_running_loop()
             fut: asyncio.Future[dict[str, Any]] = loop.create_future()
             live._pending_approvals[rid] = fut
             # 审批超时后自动拒绝（规范：未答复 -> 拒绝）。
             async def _timeout():
                 try:
-                    await asyncio.wait_for(asyncio.shield(fut), timeout=settings.approval_timeout_seconds)
+                    await asyncio.wait_for(asyncio.shield(fut), timeout=timeout_seconds)
                 except asyncio.TimeoutError:
                     if not fut.done():
-                        fut.set_result({"allowed": False, "reply": "reject", "answer": ""})
+                        answer = settings.question_auto_answer_text if auto_answer else ""
+                        fut.set_result(
+                            {
+                                "allowed": bool(auto_answer),
+                                "reply": None if auto_answer else "reject",
+                                "answer": answer,
+                            }
+                        )
                         live._pending_approvals.pop(rid, None)
                         try:
                             if live.adapter is not None:
-                                # 转发拒绝响应，使子进程解除阻塞。
-                                if (modal.get("kind") or "") == "question":
-                                    await live.adapter.respond_question(rid, "")
+                                # 转发响应，使子进程解除阻塞。
+                                if is_question:
+                                    await live.adapter.respond_question(rid, answer)
+                                    # 自动作答不是失败：只通知前端卡片回显，不下发
+                                    # turn_error（否则轮次被误标失败并提示重试）。
+                                    if auto_answer:
+                                        await live.adapter.events.put(
+                                            BackendEvent(
+                                                type="question_auto_answered",
+                                                item={"request_id": rid, "answer": answer},
+                                                message="question auto answered: no user reply in full_auto mode",
+                                            )
+                                        )
+                                    else:
+                                        await live.adapter.events.put(
+                                            BackendEvent(
+                                                type="approval_timeout",
+                                                message="approval request timed out; treated as rejected",
+                                            )
+                                        )
                                 else:
                                     await live.adapter.respond_permission(rid, False, "reject")
-                                # 向客户端推送结构化的 turn_error 帧
-                                #（A4：code=approval_timeout，在 _map_event 中映射）。
-                                await live.adapter.events.put(
-                                    BackendEvent(
-                                        type="approval_timeout",
-                                        message="approval request timed out; treated as rejected",
+                                    # 向客户端推送结构化的 turn_error 帧
+                                    #（A4：code=approval_timeout，在 _map_event 中映射）。
+                                    await live.adapter.events.put(
+                                        BackendEvent(
+                                            type="approval_timeout",
+                                            message="approval request timed out; treated as rejected",
+                                        )
                                     )
-                                )
                         except Exception:
                             log.warning("审批超时转发失败 (sid=%s)", live.sid)
                 except asyncio.CancelledError:

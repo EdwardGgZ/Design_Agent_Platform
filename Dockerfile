@@ -38,6 +38,11 @@ RUN sed -i 's|http://deb.debian.org|https://mirrors.tuna.tsinghua.edu.cn|g' /etc
 
 # ── Node.js 22（hyperframes 0.8.20 的依赖 puppeteer-core@25.10.0 要求 node >= 22.12.0；
 #    Debian trixie 官方源仅提供 Node 20，故改用 NodeSource 源）──
+# 注意：NodeSource 的 npm 默认 prefix=/usr，须固定为 /usr/local 才能与 runtime 阶段
+# `COPY --from=builder /usr/local/lib/node_modules/` 对齐；否则容器内 `npm ls -g`
+# 看不到 hyperframes、`npx hyperframes` 会转而联网下载最新版。
+# prefix 由下方 `ENV npm_config_prefix=/usr/local` 设置（多阶段 ENV 不继承，
+# runtime 阶段必须另行声明，见 runtime 的 ENV 块）。
 RUN curl -fsSL --retry 5 --retry-delay 3 https://deb.nodesource.com/setup_22.x | bash - \
     && apt-get install -y --no-install-recommends -o Acquire::Retries=5 nodejs \
     && node -v \
@@ -75,6 +80,11 @@ RUN python -m venv /opt/venv \
     && uv cache clean
 
 # ── Node.js 全局包：hyperframes 引擎锁定 0.8.20（与 skills/hyperframes 技能集合版本对齐）──
+# 禁止 CLI 自更新：0.8.x 的 CLI 内置 AUTO_UPDATE 逻辑，builder 阶段随后的
+# `npx hyperframes browser ensure` 会把锁定版就地升级到最新（曾观察到 0.8.20 → 0.8.30）。
+ENV HYPERFRAMES_AUTO_UPDATE=false \
+    HYPERFRAMES_NO_UPDATE_CHECK=1 \
+    HYPERFRAMES_SKIP_SKILLS=1
 RUN npm install -g hyperframes@0.8.20 \
     && npm cache clean --force
 
@@ -156,6 +166,9 @@ RUN sed -i 's|http://deb.debian.org|https://mirrors.tuna.tsinghua.edu.cn|g' /etc
     && apt-get clean
 
 # ── Node.js 22（同 builder 阶段：hyperframes 0.8.20 要求 node >= 22.12.0）──
+# prefix 由下方 ENV 块的 `npm_config_prefix=/usr/local` 设置（多阶段 ENV 不继承 builder，
+# 此处必须单独声明），与 COPY --from=builder /usr/local/lib/node_modules/ 对齐，
+# 保证 `npx hyperframes` 命中镜像内锁定版而非联网下载。
 RUN curl -fsSL --retry 5 --retry-delay 3 https://deb.nodesource.com/setup_22.x | bash - \
     && apt-get install -y --no-install-recommends -o Acquire::Retries=5 nodejs \
     && node -v \
@@ -212,7 +225,8 @@ ENV PATH="/root/.local/bin:/opt/venv/bin:/usr/local/bin:${PATH}" \
     HYPERFRAMES_AUTO_UPDATE=false \
     HYPERFRAMES_NO_AUTO_INSTALL=1 \
     HYPERFRAMES_NO_UPDATE_CHECK=1 \
-    HYPERFRAMES_SKIP_SKILLS=1
+    HYPERFRAMES_SKIP_SKILLS=1 \
+    npm_config_prefix=/usr/local
 
 WORKDIR /app
 # 产物走 MinIO，不预建视频目录（local 模式自动创建）
@@ -237,7 +251,8 @@ RUN mkdir -p /root/.cache/hyperframes/tts/models /root/.cache/hyperframes/tts/vo
 RUN ln -sf /opt/venv/bin/oh /usr/local/bin/oh \
     && ln -sf /opt/venv/bin/ohmo /usr/local/bin/ohmo \
     && ln -sf /opt/venv/bin/openharness /usr/local/bin/openharness \
-    && ln -sf /usr/local/lib/node_modules/hyperframes/dist/cli.js /usr/local/bin/hyperframes
+    && ln -sf /usr/local/lib/node_modules/hyperframes/dist/cli.js /usr/local/bin/hyperframes \
+    && hyperframes --version | grep -q "0.8.20" || { echo "hyperframes version mismatch: expected 0.8.20"; exit 1; }
 
 # ── 后端服务代码 ──
 COPY backend /opt/design-agent-backend

@@ -315,6 +315,14 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
           }
           break;
         }
+        case 'question_auto_answered': {
+          // 全自动模式：等待用户超过阈值后后端已代答，轮次继续 —— 只把卡片
+          // 置为已答复并回显自动答案，不走 turn_error（否则误标轮次失败）。
+          if (frame.request_id) {
+            conv.markQuestionAnswered(sid, frame.request_id, frame.answer);
+          }
+          break;
+        }
         case 'system':
           // 后端命令回执（/model 用法错误、未知模型等）：消息流展示。
           // 切换成功走 model_switched（静默），不在此处插入消息。
