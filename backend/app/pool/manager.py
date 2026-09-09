@@ -360,6 +360,11 @@ class WarmPool:
                 "Memory": _parse_mem_limit(settings.container_mem_limit),
                 "NanoCpus": int(settings.container_cpus * 1e9) if settings.container_cpus else 0,
                 "PidsLimit": settings.container_pids_limit,
+                # Chrome headless-shell 渲染视频帧需要充足的 /dev/shm：
+                # Docker 默认仅 64MB，池容器此前未设置导致 oh 被动辄
+                # SIGKILL（exit=-9，视频任务十余秒即被杀）。与
+                # runtime/container.py（一次性容器路径）的 1GB 对齐。
+                "ShmSize": 1024 ** 3,
                 # 挂载宿主当前源码（与 backend 同源）覆盖镜像内可能过期的
                 # 代码 —— 只读挂载：容器内 oh 以 full_auto 运行，绝不可
                 # 写宿主网关源码（安全加固）。

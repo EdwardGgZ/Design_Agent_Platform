@@ -98,6 +98,10 @@ services:
       - SESSION_RUNTIME=${SESSION_RUNTIME:-warm_pool}
       - SESSION_IMAGE=${SESSION_IMAGE:-design-agent-platform:latest}
       - WARM_POOL_SIZE=${WARM_POOL_SIZE:-3}
+      # 池容器资源限额（backend 创建池容器时读取，见 app/pool/manager.py）
+      - CONTAINER_MEM_LIMIT=${CONTAINER_MEM_LIMIT:-4g}
+      - CONTAINER_CPUS=${CONTAINER_CPUS:-4}
+      - CONTAINER_PIDS_LIMIT=${CONTAINER_PIDS_LIMIT:-512}
       - WARM_POOL_NETWORK=${WARM_POOL_NETWORK:-design-agent-platform_default}
       # 单轮对话超时：设计技能完整轮次（模板探索+生成+截图验证）常超
       # 默认 900s，会被误杀成 timed out（默认 2700s = 45 分钟）
