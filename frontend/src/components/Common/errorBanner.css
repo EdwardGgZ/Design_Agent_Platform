@@ -50,20 +50,28 @@
 }
 .error-banner-close:hover { opacity: 0.7; background: rgba(0, 0, 0, 0.06); }
 
-/* ===== 分级配色（派生自 --app-* 主题令牌，跟随主题） ===== */
+/* ===== 分级配色（派生自 --app-* 主题令牌，跟随主题） =====
+ * 每组均为「静态 fallback 在前 + color-mix 在后」双写：老内核浏览器
+ * （不支持 color-mix，需 Chrome 111+）取前一行静态近似色，新内核被覆盖。 */
 .error-banner--info {
+  background: rgb(237, 242, 254);
   background: color-mix(in srgb, var(--app-accent, #2563eb) 10%, var(--app-surface, #fff));
   color: var(--app-accent, #2563eb);
+  border-color: rgb(201, 216, 253);
   border-color: color-mix(in srgb, var(--app-accent, #2563eb) 30%, transparent);
 }
 .error-banner--warning {
+  background: rgb(251, 241, 230);
   background: color-mix(in srgb, var(--app-warning, #d97706) 10%, var(--app-surface, #fff));
   color: var(--app-warning, #d97706);
+  border-color: rgb(244, 214, 180);
   border-color: color-mix(in srgb, var(--app-warning, #d97706) 30%, transparent);
 }
 .error-banner--error {
+  background: rgb(251, 233, 233);
   background: color-mix(in srgb, var(--app-error, #dc2626) 10%, var(--app-surface, #fff));
   color: var(--app-error, #dc2626);
+  border-color: rgb(244, 190, 190);
   border-color: color-mix(in srgb, var(--app-error, #dc2626) 30%, transparent);
 }
 .error-banner--fatal {

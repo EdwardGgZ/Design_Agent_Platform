@@ -4,15 +4,23 @@
   --bg-page: var(--app-bg);
   --bg-module: var(--app-surface);
   --bg-input: var(--app-surface-alt);
-  --bg-hover: color-mix(in srgb, var(--app-surface) 92%, var(--app-text) 8%);
+  --bg-hover: #edeeef;
   --border-light: var(--app-border);
   --border-focus: var(--app-accent);
   --accent: var(--app-accent);
-  --accent-light: color-mix(in srgb, var(--app-accent) 12%, var(--app-surface));
-  --accent-hover: color-mix(in srgb, var(--app-accent) 88%, #000 12%);
+  --accent-light: #e9effe;
+  --accent-hover: #416dd9;
   --text-primary: var(--app-text);
   --text-secondary: var(--app-text-muted);
-  --text-tertiary: color-mix(in srgb, var(--app-text-muted) 70%, var(--app-bg) 30%);
+  --text-tertiary: #9298a3;
+  /* ↑ 四个派生色原为 color-mix()（in srgb 按 --app-* 静态基础值预计算）：
+   *   bg-hover  = surface 92% + text 8%   → #edeeef
+   *   accent-light = accent 12% + surface → #e9effe
+   *   accent-hover = accent 88% + #000 12% → #416dd9
+   *   text-tertiary = text-muted 70% + bg 30% → #9298a3
+   *   改静态值：color-mix 需 Chrome 111+，内网老内核浏览器不支持时
+   *   这组变量整体失效，导致大面积文字/背景不可见。基础 token
+   *   （--app-accent 等）调整时需同步重算。 */
   --text-on-accent: var(--app-accent-fg);
   /* ====== 静态令牌（与主题无关） ====== */
   --shadow-card: 0 2px 8px rgba(0,0,0,0.06), 0 0 1px rgba(0,0,0,0.04);
@@ -392,16 +400,20 @@ body { font-family: var(--font-stack); background: var(--bg-page); color: var(--
 }
 .btn-upload {
   position: relative;
+  /* fallback 在前：老内核（不支持 color-mix）用静态近似色，新内核被后行覆盖 */
+  background: rgba(102, 204, 153, 0.08);
   background: color-mix(in srgb, var(--app-success) 8%, transparent);
-  color: var(--app-success);
+  /* 文字加深一档提升对比（原 var(--app-success) #66cc99 在 8% 绿底上几乎不可见） */
+  color: #3d8b63;
+  border: 1px solid rgba(102, 204, 153, 0.35);
   border: 1px solid color-mix(in srgb, var(--app-success) 15%, transparent);
   border-radius: 14px;
   font-weight: 500;
   font-size: 12px;
   padding: 0 10px;
 }
-.btn-upload:hover { background: color-mix(in srgb, var(--app-success) 14%, transparent); color: color-mix(in srgb, var(--app-success) 88%, #000 12%); border-color: color-mix(in srgb, var(--app-success) 25%, transparent); }
-.btn-upload.active { background: color-mix(in srgb, var(--app-success) 18%, transparent); color: color-mix(in srgb, var(--app-success) 88%, #000 12%); border-color: color-mix(in srgb, var(--app-success) 30%, transparent); }
+.btn-upload:hover { background: rgba(102, 204, 153, 0.14); background: color-mix(in srgb, var(--app-success) 14%, transparent); color: #2e7d52; color: color-mix(in srgb, var(--app-success) 88%, #000 12%); border-color: rgba(102, 204, 153, 0.45); border-color: color-mix(in srgb, var(--app-success) 25%, transparent); }
+.btn-upload.active { background: rgba(102, 204, 153, 0.18); background: color-mix(in srgb, var(--app-success) 18%, transparent); color: #2e7d52; color: color-mix(in srgb, var(--app-success) 88%, #000 12%); border-color: rgba(102, 204, 153, 0.5); border-color: color-mix(in srgb, var(--app-success) 30%, transparent); }
 .btn-upload input[type="file"] {
   display: none;
 }

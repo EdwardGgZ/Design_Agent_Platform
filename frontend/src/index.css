@@ -1,6 +1,8 @@
 @import 'tailwindcss';
 /* demo 设计系统（唯一色值源，design D5）：:root 令牌 + 全量组件类 + 响应式断点 */
 @import './styles/demo.css';
+/* 老内核（< Chrome 111）color-mix() 兜底：@supports not 检测，新内核整块跳过 */
+@import './styles/legacyColorFallback.css';
 
 /*
  * 设计系统唯一色值源（demo 亮色令牌）：--app-* 静态令牌定义于此，

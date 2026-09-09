@@ -1,0 +1,73 @@
+/* ============================================================================
+ * 老内核浏览器 color-mix() 兜底（内网机器常见 Chrome 108）
+ * ============================================================================
+ * color-mix() 需要 Chrome 111+；108 不支持时整条声明失效（不是回退，是丢弃），
+ * 表现为「布局正常但大片文字/背景不可见」。本文件用 @supports not 检测：
+ *   - 老内核（108）：条件成立，应用下方静态近似色；
+ *   - 新内核（111+）：条件不成立，整块跳过，行为与之前完全一致。
+ *
+ * 静态值按 --app-* 当前基础值（accent rgb(74,124,247) / surface #ffffff /
+ * success rgb(102,204,153) / warning #d97706 / text #1f2937 / text-muted #6b7280 /
+ * border #e2e6ec）在 sRGB 空间逐通道预计算，改基础 token 时需同步重算。
+ * 与 transparent 混合者等价于 rgba(同色, 百分比)，无需求值。
+ *
+ * 只兜底「影响可见性/可读性」的规则（选中态、文字色、渐变底色）；
+ * hover 光晕、滚动条等纯装饰项缺失不影响使用，未予处理。
+ * ========================================================================== */
+
+@supports not (color: color-mix(in srgb, red 50%, blue)) {
+  /* ── 会话列表：选中项高亮（accent 7% + #fff → 242,246,254；
+        边框 accent 45% + border → 158,182,241）── */
+  .history-item.active {
+    background: rgb(242, 246, 254);
+    border-color: rgb(158, 182, 241);
+  }
+
+  /* ── 会话列表底部身份文字（「中文名|所属部门」等）：
+        text 70% + text-muted 30% → 54,63,77。缺失时整行隐形 ── */
+  .history-footer-identity {
+    color: rgb(54, 63, 77);
+  }
+
+  /* ── 新建会话按钮 hover 底色（accent 88% + #000 → 65,109,217）── */
+  .btn-new-session:hover:not(:disabled) {
+    background: rgb(65, 109, 217);
+  }
+
+  /* ── 模型下拉：选中项描述文字（accent 72% + transparent）── */
+  .model-option.active .model-option-desc {
+    color: rgba(74, 124, 247, 0.72);
+  }
+
+  /* ── 个人空间：选中 tab 底色与卡片 hover 边框（accent 6% / 25%）── */
+  .space-tab.active {
+    background: rgba(74, 124, 247, 0.06);
+  }
+  .space-card:hover {
+    border-color: rgba(74, 124, 247, 0.25);
+  }
+
+  /* ── 渐变底色：渐变中含 color-mix 时整条声明失效 → 元素完全无背景。
+        终点值 = 主色 70% + #fff 30% ── */
+  .thumb-ui,
+  .icon-ui {
+    background: linear-gradient(135deg, var(--app-accent) 0%, rgb(128, 163, 249) 100%);
+  }
+  .thumb-drawio,
+  .icon-drawio {
+    background: linear-gradient(135deg, var(--app-success) 0%, rgb(148, 219, 184) 100%);
+  }
+  .thumb-video,
+  .icon-video {
+    background: linear-gradient(135deg, var(--app-warning) 0%, rgb(228, 160, 81) 100%);
+  }
+  .icon-space {
+    background: linear-gradient(135deg, var(--app-text-muted) 0%, rgb(151, 156, 166) 100%);
+  }
+
+  /* ── 视频占位图标（warning 12% / 35% + transparent）── */
+  .video-placeholder-icon {
+    background: rgba(217, 119, 6, 0.12);
+    border: 2px dashed rgba(217, 119, 6, 0.35);
+  }
+}
