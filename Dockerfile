@@ -160,10 +160,14 @@ RUN sed -i 's|http://deb.debian.org|https://mirrors.tuna.tsinghua.edu.cn|g' /etc
 # prefix 由下方 ENV 块的 `npm_config_prefix=/usr/local` 设置（多阶段 ENV 不继承 builder，
 # 此处必须单独声明），与 COPY --from=builder /usr/local/lib/node_modules/ 对齐，
 # 保证 `npx hyperframes` 命中镜像内锁定版而非联网下载。
+# 另：离线/内网下 npm 拉取失败应快速返回——默认重试会耗尽 oh 的 30~60s 命令超时，
+# 导致模型误判为"命令卡死"。builder 阶段仍需正常重试，故只在此处关闭。
 RUN curl -fsSL --retry 5 --retry-delay 3 https://deb.nodesource.com/setup_22.x | bash - \
     && apt-get install -y --no-install-recommends -o Acquire::Retries=5 nodejs \
     && node -v \
     && npm -v \
+    && npm config set fetch-retries 0 \
+    && npm config set fetch-timeout 5000 \
     && rm -rf /var/lib/apt/lists/*
 
 # ── 从 builder 复制产物 ──
@@ -220,6 +224,8 @@ ENV PATH="/root/.local/bin:/opt/venv/bin:/usr/local/bin:${PATH}" \
     HYPERFRAMES_NO_AUTO_INSTALL=1 \
     HYPERFRAMES_NO_UPDATE_CHECK=1 \
     HYPERFRAMES_SKIP_SKILLS=1 \
+    HYPERFRAMES_NO_TELEMETRY=1 \
+    DO_NOT_TRACK=1 \
     npm_config_prefix=/usr/local
 
 WORKDIR /app

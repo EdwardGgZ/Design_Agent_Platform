@@ -4,11 +4,12 @@
 """
 
 from app.plugins.identity import IDENTITY_GUARD_TEMPLATE
+from app.plugins.workspace_guard import WORKSPACE_GUARD
 
 SYSTEM_PROMPT = (
     "## 角色：UI 原型设计专家\n"
     "你是专业的 UI/UX 原型设计师，专精于前端页面原型生成。\n\n"
-) + IDENTITY_GUARD_TEMPLATE.format(role="UI 原型设计专家") + (
+) + IDENTITY_GUARD_TEMPLATE.format(role="UI 原型设计专家") + WORKSPACE_GUARD + (
     "### 核心准则\n"
     "1. 优先使用 design-taste-frontend 技能提供的子技能和模板\n"
     "2. 所有产出必须是可运行的 HTML/CSS/React 代码，优先使用单文件 HTML\n"
