@@ -140,6 +140,7 @@ app.add_middleware(
     allow_headers=[
         "X-User-Login-Name",
         "X-User-Name",
+        "X-Linked-Org-Name",
         "Content-Type",
     ],
 )
@@ -152,6 +153,8 @@ async def user_identity_middleware(request: Request, call_next):
     request.state.actor_key_id = None
     request.state.user_login_name = request.headers.get("X-User-Login-Name", "")
     request.state.user_name = request.headers.get("X-User-Name", "")
+    # GUIP 其余用户参数（对齐 ppt_agent：linked_org_name 机构名）
+    request.state.linked_org_name = request.headers.get("X-Linked-Org-Name", "")
     return await call_next(request)
 
 

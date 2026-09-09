@@ -40,6 +40,10 @@ export interface GuipGlobalInfo {
     loginName?: string;
     linkedOrgName?: string;
     linkedOrgId?: number;
+    /** 机构号（内网 GUIP 下发，字段名对齐 ppt_agent）。 */
+    bbosOrgCode?: string;
+    /** 分行号（内网 GUIP 下发）。 */
+    bbosBranchCode?: string;
     [key: string]: unknown;
   };
 }
@@ -51,6 +55,10 @@ export interface GuipUserInfo {
   loginName: string;
   linkedOrgName: string;
   linkedOrgId: number;
+  /** 机构号（内网 GUIP 下发）。 */
+  bbosOrgCode: string;
+  /** 分行号（内网 GUIP 下发）。 */
+  bbosBranchCode: string;
   /** 头像图片地址；GUIP 未下发时为空串，UI 回退为文字徽标「用户」。 */
   avatarUrl: string;
 }
@@ -78,6 +86,8 @@ export function extractUserInfo(info: GuipGlobalInfo | null | undefined): Omit<G
     loginName: u?.loginName ?? '',
     linkedOrgName: u?.linkedOrgName ?? '',
     linkedOrgId: u?.linkedOrgId ?? 0,
+    bbosOrgCode: u?.bbosOrgCode ?? '',
+    bbosBranchCode: u?.bbosBranchCode ?? '',
     avatarUrl,
   };
 }
@@ -125,23 +135,31 @@ export const useAuthStore = create<AuthState>()(
   ),
 );
 
-/** 从 GUIP 平台获取 globalInfo：同步优先，异步 promise.globalInfo() 兜底（带超时）。 */
+/**
+ * 从 GUIP 平台获取 globalInfo（探测顺序对齐 ppt_agent）：promise.globalInfo()
+ * 优先 —— 内网部分 SDK 版本的同步 globalInfo() 会返回空对象，异步接口才携带
+ * 完整数据；同步 globalInfo() 仅作兜底（要求 userInfo 非空才采纳，带超时）。
+ */
 async function fetchGuipInfo(): Promise<GuipGlobalInfo | null> {
-  if (typeof window.globalInfo === 'function') {
-    try {
-      return window.globalInfo();
-    } catch {
-      console.warn('[GUIP] globalInfo() 调用失败，尝试异步 promise');
-    }
-  }
   if (typeof window.promise?.globalInfo === 'function') {
     try {
       const timeout = new Promise<never>((_, reject) =>
         setTimeout(() => reject(new Error('GUIP promise.globalInfo() 超时')), GUIP_ASYNC_TIMEOUT_MS),
       );
-      return await Promise.race([window.promise.globalInfo(), timeout]);
+      const info = await Promise.race([window.promise.globalInfo(), timeout]);
+      if (info?.userInfo) return info;
+      console.warn('[GUIP] promise.globalInfo() 未返回 userInfo，尝试同步 globalInfo()');
     } catch {
-      console.warn('[GUIP] promise.globalInfo() 不可用或超时');
+      console.warn('[GUIP] promise.globalInfo() 不可用或超时，尝试同步 globalInfo()');
+    }
+  }
+  if (typeof window.globalInfo === 'function') {
+    try {
+      const info = window.globalInfo();
+      if (info?.userInfo && Object.keys(info.userInfo).length > 0) return info;
+      console.warn('[GUIP] 同步 globalInfo() 返回空 userInfo');
+    } catch {
+      console.warn('[GUIP] globalInfo() 调用失败');
     }
   }
   return null;
@@ -176,6 +194,8 @@ export async function initGuipUser(): Promise<void> {
     base.userId = persisted.userId;
     base.linkedOrgName = persisted.linkedOrgName;
     base.linkedOrgId = persisted.linkedOrgId;
+    base.bbosOrgCode = persisted.bbosOrgCode;
+    base.bbosBranchCode = persisted.bbosBranchCode;
   }
 
   // 4. 仍然为空 → 最终降级默认值
@@ -188,5 +208,13 @@ export async function initGuipUser(): Promise<void> {
   setGuipUser(user);
   markGuipReady();
 
+  // 诊断日志（对齐 ppt_agent）：字段名与内网 GUIP 下发一致，便于排查身份问题
   console.log('[User] initialized:', user.loginName);
+  console.log('  userId             :', user.userId || '（空）');
+  console.log('  userCode (柜员号)   :', user.userCode || '（空）');
+  console.log('  userName (姓名)    :', user.userName || '（空）');
+  console.log('  loginName (登录名) :', user.loginName || '（空）');
+  console.log('  linkedOrgName (机构):', user.linkedOrgName || '（空）');
+  console.log('  bbosOrgCode (机构号):', user.bbosOrgCode || '（空）');
+  console.log('  bbosBranchCode (分行号):', user.bbosBranchCode || '（空）');
 }

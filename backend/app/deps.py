@@ -24,6 +24,7 @@ class GuipUserInfo:
     """用户身份（GUIP 平台 / URL ?User=xxx 传递）。"""
     login_name: str   # 登录名（唯一标识）——依赖保证非空
     user_name: str    # 中文姓名
+    linked_org_name: str = ""  # 所属机构（GUIP 下发，可空）
 
 
 async def get_guip_user_info(request: Request) -> GuipUserInfo:
@@ -32,6 +33,9 @@ async def get_guip_user_info(request: Request) -> GuipUserInfo:
     参考 ppt_agent：login_name 由前端统一获取后经头传递，后端信任该值并
     按此维度隔离数据。空值直接拒绝（401）——前端 initGuipUser 保证
     GUIP / URL / localStorage / 'local-dev' 四级降级后必有非空值。
+
+    其余 GUIP 用户参数经 X-Linked-Org-Name / X-User-Code 头传递（前端
+    client.ts 统一注入，可缺省）。
 
     头缺失时回退 ``?user_login=`` query param：产物 URL 由 <iframe>/
     <video>/<a download> 等浏览器导航加载，无法携带自定义头（与 WS
@@ -48,4 +52,5 @@ async def get_guip_user_info(request: Request) -> GuipUserInfo:
     return GuipUserInfo(
         login_name=login_name,
         user_name=getattr(request.state, "user_name", ""),
+        linked_org_name=getattr(request.state, "linked_org_name", ""),
     )

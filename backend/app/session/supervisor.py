@@ -203,13 +203,14 @@ class SessionSupervisor(TurnHandler):
         permission_policy: str | None = None,
         extra_args: list[str] | None = None,
         user_name: str = "",
+        linked_org_name: str = "",
         extra_oh_args: list[str] | None = None,
     ) -> Conversation:
         """创建会话：DB 行 + 持久化工作空间 + 启动子进程。
 
         session_type 决定加载哪个设计技能，会话生命周期内不可变（一会话一技能）。
         session_id 在启动前从 cwd 推导（spec D8），确保 --resume 可用。
-        login_name / user_name：GUIP 用户身份（内网环境真实值，dev 时为空）。
+        login_name / user_name / linked_org_name：GUIP 用户身份（内网环境真实值，dev 时为空）。
         """
         # 解析技能专属配置。
         st = session_type or SessionType.DESIGN_TASTE_FRONTEND
@@ -290,6 +291,7 @@ class SessionSupervisor(TurnHandler):
                 extra_args=json.dumps(merged_extra_args or []),
                 expires_at=expires_at,
                 user_name=user_name,
+                linked_org_name=linked_org_name,
             )
             db.add(conv)
             await db.commit()

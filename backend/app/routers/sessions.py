@@ -148,6 +148,7 @@ def _to_response(conv: Conversation, request: Request) -> SessionResponse:
         read_only=read_only,
         login_name=conv.login_name,
         user_name=conv.user_name,
+        linked_org_name=conv.linked_org_name,
     )
 
 
@@ -347,6 +348,7 @@ async def create_session(
                 permission_policy=body.permission_policy,
                 extra_args=body.extra_args,
                 user_name=user_name,
+                linked_org_name=user.linked_org_name,
                 extra_oh_args=body.extra_oh_args,
             )
             break
