@@ -365,6 +365,11 @@ class WarmPool:
                 # SIGKILL（exit=-9，视频任务十余秒即被杀）。与
                 # runtime/container.py（一次性容器路径）的 1GB 对齐。
                 "ShmSize": 1024 ** 3,
+                # 用 daemon 内建 tini（docker-init）作 PID 1：oh 被 SIGKILL 时
+                # 其 spawn 的 Chrome/ffmpeg/node 变孤儿并被 PID 1 收养，而
+                # python（agent）不 reap 非亲缘子进程 → 僵尸进程堆积，占用
+                # PidsLimit 名额，最终 "Resource temporarily unavailable"。
+                "Init": True,
                 # 挂载宿主当前源码（与 backend 同源）覆盖镜像内可能过期的
                 # 代码 —— 只读挂载：容器内 oh 以 full_auto 运行，绝不可
                 # 写宿主网关源码（安全加固）。

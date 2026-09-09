@@ -65,6 +65,9 @@ services:
     # 不发布宿主机端口：后端只经容器内网访问（design-frontend nginx 同源反代
     # SESSION_HOST=backend:SESSION_PORT=8001），外部统一走 gateway(:80)。
     # 本地调试请 docker exec 进容器，或临时加 -p 映射，勿长驻暴露。
+    # init: 以 daemon 内建 tini 作 PID 1，回收被 exec uvicorn 收养的孤儿
+    # 进程，避免僵尸堆积（backend 会 fork 池容器管理相关的子进程）
+    init: true
     security_opt:
       - no-new-privileges:true
     environment:
