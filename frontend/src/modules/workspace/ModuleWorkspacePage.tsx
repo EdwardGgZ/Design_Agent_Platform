@@ -18,23 +18,18 @@ import { useConversation } from '../../hooks/useConversation';
 import { requestSessionListRefresh, useSessionList } from '../../hooks/useSessionList';
 import { useTurnHistory } from '../../hooks/useTurnHistory';
 import { getAgentByRoute, stripBasePath } from '../../platform/registry';
-import type { AgentDescriptor, SessionProvider, SessionSummary } from '../../platform/types';
+import { isReleasing, releaseSessionWithGate } from '../../platform/sessionRelease';
+import type { AgentDescriptor, SessionSummary } from '../../platform/types';
 import { useConversationStore } from '../../store/conversationStore';
 import { useSessionHandoffStore } from '../../store/sessionHandoffStore';
 import type { UploadDocResponse } from '../../types/api';
 import { useSessionStore } from '../../store/sessionStore';
 import { useUiStore } from '../../store/uiStore';
-import { useWsStore } from '../../store/wsStore';
 import type { PermissionPolicy, Session, SessionStatus, SessionType } from '../../types/session';
 import { canResumeSession, isReadonlySession } from '../../types/session';
 import type { WsStatus } from '../../types/ws';
 import { MonitorIcon } from '../../shared/icons';
-import {
-  RELEASE_CONFIRM_POLL_INTERVAL_MS,
-  RELEASE_CONFIRM_POLL_TIMES,
-  RELEASE_CONFIRM_TIMEOUT_MS,
-  WAKEUP_SLOW_HINT_MS,
-} from '../../utils/constants';
+import { WAKEUP_SLOW_HINT_MS } from '../../utils/constants';
 import { modelSwitchCommand } from '../../utils/model';
 import { ArtifactPreview } from './ArtifactPreview';
 import { DocChip, UploadButton, removeUploadedDoc } from './DocChips';
@@ -151,50 +146,6 @@ function HandoffNotice() {
   );
 }
 
-/** 给 Promise 加超时：释放请求不能无限期挂起（后端存档偶发慢）。 */
-function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const timer = window.setTimeout(() => reject(new Error('release-timeout')), ms);
-    promise.then(
-      (value) => {
-        window.clearTimeout(timer);
-        resolve(value);
-      },
-      (err: unknown) => {
-        window.clearTimeout(timer);
-        reject(err);
-      },
-    );
-  });
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => window.setTimeout(resolve, ms));
-}
-
-/**
- * 确认中断状态已落地：回查服务端，会话须已离开 live（容器槽位已归还）才放行
- * 新会话建连。deactivate 的 HTTP 响应本身代表 sup.deactivate 已完成，此处是
- * 二次确认（覆盖本地 store 过期、后端异步收敛等导致的状态不一致）。
- * 回查失败（404 / 网络错误）按「已释放」处理 —— 会话不存在即不占槽。
- */
-async function confirmReleased(provider: SessionProvider, sid: string): Promise<void> {
-  for (let i = 0; i < RELEASE_CONFIRM_POLL_TIMES; i += 1) {
-    try {
-      const detail = await provider.get(sid);
-      if (detail.status !== 'live') {
-        useSessionStore
-          .getState()
-          .patchSession(sid, { status: detail.status as SessionStatus });
-        return;
-      }
-    } catch {
-      return;
-    }
-    await sleep(RELEASE_CONFIRM_POLL_INTERVAL_MS);
-  }
-}
-
 /** 稳定空引用（避免 selector 每次返回新数组导致重渲染循环）。 */
 const EMPTY_DOCS: UploadDocResponse[] = [];
 /** 稳定空引用（savedTurns selector 默认值，避免每帧新数组）。 */
@@ -283,62 +234,21 @@ export function ModuleWorkspacePage() {
   // （INTERRUPTED + recovered_context 落库，恢复会话时自动续接上下文），
   // 容器随即归还；不再让任务在后台继续占用容器。
   const prevSidRef = useRef<string | null>(null);
-  // 释放中的会话 → in-flight promise（同 sid 重复调用复用，完成后即移除：
-  // 会话重新 live 后再切走仍需释放，不能用「已释放过」永久去重）
-  const releasingRef = useRef<Map<string, Promise<void>>>(new Map());
   const providerRef = useRef(sessionProvider);
   useEffect(() => {
     providerRef.current = sessionProvider;
   }, [sessionProvider]);
 
   /**
-   * 释放会话并确认中断状态落地（返回可 await 的 Promise）。
-   *
-   * 串行语义（修复「一并发却报超并发」）：deactivate 在后端是耗时操作
-   * （中断轮次 → 存档 → 归还容器），槽位到响应返回才空出。此前这里是
-   * fire-and-forget，新会话 WS 立即建连 → 撞后端并发准入 → QUOTA_EXCEEDED /
-   * CAPACITY_FULL。现在改为：①开闸门（新会话 WS 暂不建连）②await deactivate
-   * ③回查确认已离开 live ④关闸门放行。任一步超时/失败也一定关闸（闸门自身
-   * 另有兜底超时），绝不把新会话永久挡在门外。
+   * 释放会话（薄封装）：闸门 + 串行确认 + in-flight 去重的完整实现在
+   * platform/sessionRelease.ts::releaseSessionWithGate —— 供本组件、
+   * SessionHistory / AppHeader 的离开确认弹窗等所有释放点共用，保证
+   * 任何调用点都不会绕过闸门或重复发出 deactivate。
    */
   const releaseSessionIfIdle = useCallback((sid: string): Promise<void> => {
-    const inflight = releasingRef.current.get(sid);
-    if (inflight) return inflight;
-    const st = useSessionStore.getState();
-    const s = st.sessions[sid];
-    // 无需释放（已 cold / 只读 / 会话不存在）：若卸载路径已预开闸门，立即开闸
-    if (!s || s.status !== 'live' || s.read_only) {
-      useSessionHandoffStore.getState().end(sid);
-      return Promise.resolve();
-    }
     const provider = providerRef.current;
-    if (!provider) {
-      useSessionHandoffStore.getState().end(sid);
-      return Promise.resolve();
-    }
-
-    useSessionHandoffStore.getState().begin(sid);
-    // 乐观标记 COLD：列表不闪回 live；后端失败时由会话列表刷新纠正
-    st.patchSession(sid, { status: 'cold' });
-
-    const task = (async () => {
-      try {
-        await withTimeout(provider.deactivate(sid), RELEASE_CONFIRM_TIMEOUT_MS);
-        await confirmReleased(provider, sid);
-      } catch {
-        // deactivate 失败（404/409/超时）说明会话已不在 live 或不可达；
-        // 交由后端准入层裁决，闸门已开即不会阻塞新会话太久
-      } finally {
-        releasingRef.current.delete(sid);
-        useSessionHandoffStore.getState().end(sid);
-        // 会话已释放：连接状态同步归位（避免残留 ready/connecting 造成状态滞后）
-        useWsStore.getState().setStatus(sid, 'idle');
-        // 释放落地即同步列表：状态圆点（live→cold）不再等下次轮询
-        requestSessionListRefresh(useSessionStore.getState().sessions[sid]?.session_type);
-      }
-    })();
-    releasingRef.current.set(sid, task);
-    return task;
+    if (!provider) return Promise.resolve();
+    return releaseSessionWithGate(sid, provider);
   }, []);
 
   // 切走即释放 + 切入即同步：currentId A → B 时释放 A，并立即拉取服务端
@@ -359,8 +269,6 @@ export function ModuleWorkspacePage() {
   useEffect(() => {
     if (unmountTimerRef.current != null) window.clearTimeout(unmountTimerRef.current);
     unmountTimerRef.current = null;
-    // 释放中集合（Map 引用恒定，局部复制供 cleanup 读取最新内容）
-    const releasing = releasingRef.current;
     // 重挂载：撤销挂起的释放并立即开闸（StrictMode 双挂载 / 快速往返）
     const cancelled = pendingReleaseSidRef.current;
     if (cancelled) {
@@ -375,7 +283,7 @@ export function ModuleWorkspacePage() {
         return;
       }
       const s = useSessionStore.getState().sessions[sid];
-      if (s && s.status === 'live' && !s.read_only && !releasing.has(sid)) {
+      if (s && s.status === 'live' && !s.read_only && !isReleasing(sid)) {
         useSessionHandoffStore.getState().begin(sid);
         pendingReleaseSidRef.current = sid;
       }
