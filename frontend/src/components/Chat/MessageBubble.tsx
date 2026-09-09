@@ -4,11 +4,10 @@
 // - 系统：居中轻提示；工具调用由 MessageList 聚合为可折叠的「执行过程」组
 
 import { memo } from 'react';
-import { AlertTriangle, Info, Pencil, XCircle } from 'lucide-react';
+import { AlertTriangle, Info, XCircle } from 'lucide-react';
 import { useLocation } from 'react-router-dom';
 import { getAgentByRoute } from '../../platform/registry';
 import { useAuthStore } from '../../store/authStore';
-import { useConversationStore } from '../../store/conversationStore';
 import type { Message } from '../../types/conversation';
 import type { ApprovalReply } from '../../types/ws';
 import { ArtifactCard } from '../Artifact/ArtifactCard';
@@ -41,10 +40,6 @@ export const MessageBubble = memo(function MessageBubble({
   /** 用户头像（GUIP 下发；未下发时回退为文字徽标「用户」）。
       智能体头像/名字由 MessageList 的轮次组头行（TurnHeaderRow）统一承载。 */
   const userAvatar = useAuthStore((s) => s.guipUser?.avatarUrl || undefined);
-  // 失败轮的用户消息（编辑按钮定位）
-  const failedMsgId = useConversationStore(
-    (s) => s.conversations[sid]?.lastFailed?.msgId ?? null,
-  );
 
   if (message.kind === 'question') {
     return (
@@ -82,24 +77,10 @@ export const MessageBubble = memo(function MessageBubble({
   }
 
   if (message.kind === 'user') {
-    const failed = failedMsgId === message.id;
     return (
       <div className="chat-col msg-user-row">
         {/* relative：作为用户头像（右外侧悬停）的定位锚点 */}
         <div className="msg-user-wrap relative">
-          {failed && (
-            <button
-              type="button"
-              className="msg-edit-btn"
-              title="编辑后重新提交"
-              aria-label="编辑后重新提交"
-              data-testid="msg-edit-btn"
-              onClick={() => useConversationStore.getState().requestEditRetry(sid)}
-            >
-              <Pencil size={12} />
-              编辑
-            </button>
-          )}
           <div className="msg-user-bubble">
             <p>{message.text}</p>
           </div>
