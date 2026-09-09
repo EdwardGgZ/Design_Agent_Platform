@@ -273,6 +273,9 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
           });
           useWsStore.getState().setLastTurnIndex(sid, frame.turn_index);
           // 轮次计数同步到会话卡片
+          // 本轮结束：移除本轮已随 submit 注入的需求文档，附件不再残留在输入框
+          // （重放的轮次没有消费记录，clearConsumedDocs 为 no-op）
+          conv.clearConsumedDocs(sid);
           const session = useSessionStore.getState().sessions[sid];
           if (session && session.turn_count <= frame.turn_index) {
             useSessionStore.getState().patchSession(sid, {
@@ -340,6 +343,8 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
           // turnActive，否则输入区会永久停留在「轮次执行中」，只能刷新页面恢复。
           useUiStore.getState().setModelSwitching(false);
           conv.setTurnActive(sid, false);
+          // 本轮未被受理：撤回「已消费」标记，避免下一轮完成时误删这些附件
+          conv.clearPendingTurnFiles(sid);
           conv.addSystemMessage(sid, 'warning', '当前有轮次正在执行，请等待完成');
           break;
         case 'error': {

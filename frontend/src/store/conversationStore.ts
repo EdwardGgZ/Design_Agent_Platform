@@ -30,6 +30,12 @@ export interface ConversationState {
   editRetry: { text: string; nonce: number } | null;
   /** 已上传的需求说明文档（read-document 解析后的元数据），随每次提交注入 agent。 */
   uploadedDocs: UploadDocResponse[];
+  /**
+   * 本轮已随 submit 提交、待轮次结束后从 uploadedDocs 移除的文档路径。
+   * 语义是「已被本轮消费」：轮次执行中新增上传的文档不在此列，
+   * 因而会保留到下一轮（用户显然是下一轮才要用）。
+   */
+  pendingTurnFiles: string[];
 }
 
 const emptyConversation = (): ConversationState => ({
@@ -42,6 +48,7 @@ const emptyConversation = (): ConversationState => ({
   lastFailed: null,
   editRetry: null,
   uploadedDocs: [],
+  pendingTurnFiles: [],
 });
 
 let messageSeq = 0;
@@ -99,6 +106,15 @@ interface ConversationStoreState {
   addUploadedDoc: (sid: string, doc: UploadDocResponse) => void;
   /** 删除已上传需求文档（前端状态；实际文件删除走后端 REST）。 */
   removeUploadedDoc: (sid: string, path: string) => void;
+  /** 记录本轮随 submit 提交的文档路径（轮次结束后据此清理输入框附件）。 */
+  markTurnFiles: (sid: string, paths: string[]) => void;
+  /**
+   * 轮次正常结束（turn_complete，含中断）：移除本轮已消费的文档，
+   * 附件不再残留在输入框。仅清前端状态，不删服务端源文件。
+   */
+  clearConsumedDocs: (sid: string) => void;
+  /** 提交被后端拒绝（busy）：本轮未真正开始，撤销「已消费」标记（不动附件）。 */
+  clearPendingTurnFiles: (sid: string) => void;
   /** 最近一轮失败：取最后一条用户消息文本为待重试 prompt。 */
   markLastTurnFailed: (sid: string) => void;
   /** 新一轮开始/完成：清除失败标记。 */
@@ -747,6 +763,32 @@ export const useConversationStore = create<ConversationStoreState>((set) => ({
         ...conv,
         uploadedDocs: conv.uploadedDocs.filter((d) => d.path !== path),
       })),
+    ),
+
+  markTurnFiles: (sid, paths) =>
+    set((state) =>
+      withConversation(state, sid, (conv) => ({ ...conv, pendingTurnFiles: [...new Set(paths)] })),
+    ),
+
+  clearConsumedDocs: (sid) =>
+    set((state) =>
+      withConversation(state, sid, (conv) => {
+        // 未消费过文档（含历史重放的 turn_complete）：原样返回，避免无谓重渲染
+        if (conv.pendingTurnFiles.length === 0) return conv;
+        const consumed = new Set(conv.pendingTurnFiles);
+        return {
+          ...conv,
+          uploadedDocs: conv.uploadedDocs.filter((d) => !consumed.has(d.path)),
+          pendingTurnFiles: [],
+        };
+      }),
+    ),
+
+  clearPendingTurnFiles: (sid) =>
+    set((state) =>
+      withConversation(state, sid, (conv) =>
+        conv.pendingTurnFiles.length === 0 ? conv : { ...conv, pendingTurnFiles: [] },
+      ),
     ),
 
   removeConversation: (sid) =>

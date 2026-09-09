@@ -46,6 +46,11 @@ export interface ChatViewProps {
  * 提示形态不带文字，仅三个闪烁的跳动点。
  */
 function ThinkingRow({ withIdentity }: { withIdentity: boolean }) {
+  // hooks 必须无条件调用：本组件的 withIdentity 会在一次渲染 True、
+  // 下一次 False 之间来回切换（助手产出内容前后），放在条件分支之后调用
+  // 会导致同一次挂载内 hook 数量变化，触发「Rendered more hooks than
+  // during the previous render」并使 React 卸载整棵子树。
+  const agentAvatar = getAgentByRoute(useLocation().pathname)?.avatar || undefined;
   if (!withIdentity) {
     return (
       <div role="status">
@@ -57,7 +62,6 @@ function ThinkingRow({ withIdentity }: { withIdentity: boolean }) {
       </div>
     );
   }
-  const agentAvatar = getAgentByRoute(useLocation().pathname)?.avatar || undefined;
   return (
     <div role="status">
       {/* 两段式：首行同组头 TurnHeaderRow（头像 + 名字垂直居中并排）；
