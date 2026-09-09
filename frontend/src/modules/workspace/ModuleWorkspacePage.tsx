@@ -524,19 +524,43 @@ export function ModuleWorkspacePage() {
     };
   }, [sid, needDetail]);
 
+  // 展示层产物收敛（后端保留策略镜像）：后端在轮次完成时会物理裁剪超出
+  // ``retain_artifact_turns`` 的旧产物（视频仅保留最近 1 轮），但本地已
+  // hydrate 的历史消息仍带着旧轮的 hasArtifact 标记 —— 会残留「点开即 404」
+  // 的产物卡片，且轮次切换条仍列着已被删除的轮次。
+  // 此处按保留数把超出范围的旧轮按「无产物」呈现（正文气泡保留，仅去掉
+  // 产物卡/预览入口），使页面与后端存储一致；新一轮完成即同步生效。
+  const retainTurns = agent?.retainArtifactTurns ?? 10;
+  const displayMessages = useMemo(() => {
+    const all = extractArtifactTurns(conversation.messages);
+    if (all.length === 0) return conversation.messages;
+    const keep = new Set(retainTurns > 0 ? all.slice(-retainTurns) : []);
+    if (keep.size === all.length) return conversation.messages;
+    return conversation.messages.map((m) =>
+      m.kind === 'assistant' && m.hasArtifact && !keep.has(m.turnIndex)
+        ? { ...m, hasArtifact: false, filename: undefined }
+        : m,
+    );
+  }, [conversation.messages, retainTurns]);
+  // 展示用会话对象：仅替换 messages（产物收敛后的视图），其余引用保持不变。
+  const displayConversation = useMemo(
+    () => ({ ...conversation, messages: displayMessages }),
+    [conversation, displayMessages],
+  );
+
   // 产物轮次（多轮切换条数据源）
   const artifactTurns = useMemo(
-    () => extractArtifactTurns(conversation.messages),
-    [conversation.messages],
+    () => extractArtifactTurns(displayMessages),
+    [displayMessages],
   );
   // 轮次 → 产物真实文件名（历史回显 / WS complete 帧下发；仅预览标题展示用）
   const artifactFilenames = useMemo(() => {
     const map: Record<number, string | undefined> = {};
-    for (const m of conversation.messages) {
+    for (const m of displayMessages) {
       if (m.kind === 'assistant' && m.filename) map[m.turnIndex] = m.filename;
     }
     return map;
-  }, [conversation.messages]);
+  }, [displayMessages]);
   const latestArtifact = artifactTurns.length > 0 ? artifactTurns[artifactTurns.length - 1] : null;
 
   // 多轮产物预览轮次（activeTurn 单一权威）：仅由 artifactTurns/latestArtifact 推导，
@@ -674,9 +698,10 @@ export function ModuleWorkspacePage() {
               />
             )}
 
+            {/* 产物收敛后的消息视图：旧轮（超出后端保留数）不再显示产物卡 */}
             <ChatView
               session={session}
-              conversation={conversation}
+              conversation={displayConversation}
               hydrating={history.loading}
               hydrateError={history.error}
               onRetryHydrate={history.retry}

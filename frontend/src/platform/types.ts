@@ -242,6 +242,16 @@ export interface AgentDescriptor {
   theme: AgentTheme;
   /** 该域产物媒体类型（个人空间 tab 过滤依据，首位为默认预览媒体类型）。 */
   artifactMediaTypes: string[];
+  /**
+   * 后端实际保留的最近产物轮数（镜像后端
+   * ``SkillConfig.retain_artifact_turns``；页面/流程图 10 轮，视频 1 轮）。
+   *
+   * 仅用于**展示层收敛**：后端在轮次完成时会物理裁剪超出保留数的旧产物，
+   * 但前端内存态（已 hydrate 的历史消息）仍带着旧轮的 hasArtifact 标记，
+   * 会残留「点了 404」的产物卡片。此处据此把超出保留范围的旧轮按无产物
+   * 呈现，使页面与后端存储保持一致。缺省按 10 处理。
+   */
+  retainArtifactTurns?: number;
   capabilities: AgentCapabilities;
   providers: AgentProviders;
   /** 模块页组件（懒加载入口，路由表派生用）。 */

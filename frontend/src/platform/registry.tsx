@@ -30,6 +30,8 @@ const AGENTS: AgentDescriptor[] = [
     sessionType: 'design-taste-frontend',
     theme: { iconClass: 'icon-ui' },
     artifactMediaTypes: ['text/html'],
+    // 页面产物小，后端保留最近 10 轮（retain_artifact_turns=10）
+    retainArtifactTurns: 10,
     capabilities: { modelSwitch: true, approvals: true, upload: true },
     providers: uiAdapter,
     page: ModuleWorkspacePage,
@@ -50,6 +52,9 @@ const AGENTS: AgentDescriptor[] = [
     sessionType: 'hyperframes',
     theme: { iconClass: 'icon-video' },
     artifactMediaTypes: ['video/mp4'],
+    // 视频产物体积大，后端仅保留最近 1 轮（retain_artifact_turns=1）：
+    // 新一轮完成后，更早轮次的产物在后端已被裁剪，前端同步不再展示其卡片。
+    retainArtifactTurns: 1,
     capabilities: { modelSwitch: true, approvals: true, upload: true, multiRoundPreview: false },
     providers: videoAdapter,
     page: ModuleWorkspacePage,
@@ -70,6 +75,8 @@ const AGENTS: AgentDescriptor[] = [
     sessionType: 'drawio-skill',
     theme: { iconClass: 'icon-drawio' },
     artifactMediaTypes: ['image/svg+xml'],
+    // 流程图产物小，后端保留最近 10 轮（retain_artifact_turns=10）
+    retainArtifactTurns: 10,
     capabilities: { modelSwitch: true, approvals: true, upload: true },
     providers: drawioAdapter,
     page: ModuleWorkspacePage,
