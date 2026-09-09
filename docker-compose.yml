@@ -86,6 +86,7 @@ services:
       # 阻止 hyperframes CLI 在 init/skills 时从 GitHub 刷新技能而覆盖 backend
       # 注入的 Qwen 适配技能（--skip-skills 标志在 0.8.20 仍被官方标注为忽略）
       - HYPERFRAMES_SKIP_SKILLS=1
+      - HYPERFRAMES_NO_TELEMETRY=1
       # 模型网关（OpenAI 兼容；外网测试用 DeepSeek 官方 API）— 通过 .env 配置。
       # MODELS 为唯一配置源（JSON 数组）：name 支持逗号分隔多个模型名（同一
       # 网关多模型写一个条目，自动展开并自动进入 oh 的 allowed_models）；

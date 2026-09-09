@@ -174,7 +174,7 @@ class Settings(BaseSettings):
     # 0 = 不设置生命周期规则（永久保留，需自行清理）。
     session_archive_retention_days: int = 30
     # 每容器资源限额
-    container_mem_limit: str = "2g"
+    container_mem_limit: str = "4g"
     container_cpus: float = 2.0
     container_pids_limit: int = 512
     # 默认 cap_drop=ALL。仅当 Chrome 需要某些内核能力且不可单独添加时改为 False
