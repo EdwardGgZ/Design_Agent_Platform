@@ -13,6 +13,7 @@ import { useCloseSession } from '../../hooks/useCloseSession';
 import { useAuthStore } from '../../store/authStore';
 import { useConversationStore } from '../../store/conversationStore';
 import { getAgentByRoute } from '../../platform/registry';
+import { releaseSessionWithGate } from '../../platform/sessionRelease';
 import { useSessionHandoffStore } from '../../store/sessionHandoffStore';
 import { useSessionStore } from '../../store/sessionStore';
 import { useWsStore } from '../../store/wsStore';
@@ -281,11 +282,9 @@ export function SessionHistory({
           if (currentId) {
             useConversationStore.getState().abortActiveTurn(currentId);
             if (agent) {
-              const st = useSessionStore.getState().sessions[currentId];
-              if (st?.status === 'live') {
-                useSessionStore.getState().patchSession(currentId, { status: 'cold' });
-                void agent.providers.session.deactivate(currentId).catch(() => {});
-              }
+              // 释放必须走统一入口（闸门 + 串行确认 + in-flight 去重）：
+              // 裸调 deactivate 会让新会话 WS 抢跑并撞并发准入（超并发回归）
+              void releaseSessionWithGate(currentId, agent.providers.session);
             }
           }
           if (p.kind === 'switch') {

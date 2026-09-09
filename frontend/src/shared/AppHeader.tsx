@@ -8,6 +8,7 @@
 
 import { useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
+import { releaseSessionWithGate } from '../platform/sessionRelease';
 import { getAgentByRoute, stripBasePath } from '../platform/registry';
 import { SessionLeaveConfirm } from '../components/Common/SessionLeaveConfirm';
 import { useConversationStore } from '../store/conversationStore';
@@ -108,11 +109,9 @@ export function AppHeader() {
           if (currentId) {
             useConversationStore.getState().abortActiveTurn(currentId);
             if (agentHere) {
-              const st = useSessionStore.getState().sessions[currentId];
-              if (st?.status === 'live') {
-                useSessionStore.getState().patchSession(currentId, { status: 'cold' });
-                void agentHere.providers.session.deactivate(currentId).catch(() => {});
-              }
+              // 释放必须走统一入口（闸门 + 串行确认 + in-flight 去重）：
+              // 裸调 deactivate 会让跳转后页面的 WS 抢跑并撞并发准入
+              void releaseSessionWithGate(currentId, agentHere.providers.session);
             }
           }
           if (target) navigate(target);
