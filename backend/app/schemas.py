@@ -105,6 +105,7 @@ class SessionResponse(BaseModel):
     # GUIP 用户身份
     login_name: str = ""
     user_name: str = ""
+    linked_org_name: str = ""
 
     model_config = {"from_attributes": True}
 

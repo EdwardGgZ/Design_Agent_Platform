@@ -25,6 +25,9 @@ export const api = ky.create({
         const loginName = guipUser?.loginName || 'local-dev';
         request.headers.set('X-User-Login-Name', loginName);
         request.headers.set('X-User-Name', guipUser?.userName || 'local-dev');
+        // GUIP 其余用户参数（对齐 ppt_agent 的 login_name/user_name/linked_org_name
+        // 参数集）：机构名供后端审计/归属扩展使用，可缺省
+        request.headers.set('X-Linked-Org-Name', guipUser?.linkedOrgName || '');
       },
     ],
     afterResponse: [

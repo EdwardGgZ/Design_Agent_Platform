@@ -74,6 +74,10 @@ export function SessionHistory({
   const total = useSessionStore((s) => s.total);
   const selectSession = useSessionStore((s) => s.selectSession);
   const loginName = useAuthStore((s) => s.guipUser?.loginName ?? '');
+  const userName = useAuthStore((s) => s.guipUser?.userName || s.guipUser?.loginName || '');
+  const linkedOrgName = useAuthStore((s) => s.guipUser?.linkedOrgName || '');
+  // 身份栏渲染「中文名|所属部门」；机构缺失只显中文名，loginName 作悬停提示
+  const displayName = linkedOrgName ? `${userName}|${linkedOrgName}` : userName;
   const { pendingSid, requestClose, confirmClose, cancelClose } = useCloseSession();
   // 接入/释放判定数据源：WS 状态表 + 交接闸门的释放中会话表
   const wsStatuses = useWsStore((s) => s.status);
@@ -256,8 +260,8 @@ export function SessionHistory({
         )}
       </div>
       <div className="panel-history-footer">
-        <span className="history-footer-identity" title={loginName}>
-          {loginName || '—'}
+        <span className="history-footer-identity" title={loginName || displayName}>
+          {displayName || '—'}
         </span>
         <span>共 {total} 个会话</span>
       </div>
