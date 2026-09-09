@@ -587,6 +587,19 @@ export function ModuleWorkspacePage() {
 
   // 列表 summary 不含 permission_policy，选中后懒加载 detail 补齐
   const sid = session?.session_id ?? null;
+
+  // 收敛被中止/释放会话的本地残留执行态：
+  // cold 表示容器已归还，不可能真有轮次执行中；但切走时中断的轮次没有终态帧，
+  // 且重连补发的增量会让 appendAssistantText 把 turnActive 重新置 true ——
+  // 结果是切回后输入栏永久停在「轮次执行中」。故在会话为非 live 时
+  // 用 abortActiveTurn 收尾（含「轮次已中断」提示，末尾去重幂等）。
+  useEffect(() => {
+    if (!sid) return;
+    const st = useSessionStore.getState().sessions[sid];
+    if (!st || st.status === 'live') return;
+    const conv = useConversationStore.getState().conversations[sid];
+    if (conv?.turnActive) useConversationStore.getState().abortActiveTurn(sid);
+  }, [sid, history.hydrated]);
   const needDetail = session !== undefined && session.permission_policy === undefined;
   useEffect(() => {
     if (!sid || !needDetail) return;

@@ -102,6 +102,19 @@ export function AppHeader() {
         onConfirm={() => {
           const target = pendingNav;
           setPendingNav(null);
+          // 本地收尾无条件执行（弹窗能弹出即说明本地 turnActive=true，
+          // 与后端状态无关；条件挂在这个状态上会导致中断提示不插入、
+          // 需刷新后才从后端回显）；deactivate 仅在容器仍 live 时调用
+          if (currentId) {
+            useConversationStore.getState().abortActiveTurn(currentId);
+            if (agentHere) {
+              const st = useSessionStore.getState().sessions[currentId];
+              if (st?.status === 'live') {
+                useSessionStore.getState().patchSession(currentId, { status: 'cold' });
+                void agentHere.providers.session.deactivate(currentId).catch(() => {});
+              }
+            }
+          }
           if (target) navigate(target);
         }}
       />

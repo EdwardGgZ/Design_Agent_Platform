@@ -3,6 +3,7 @@
 // flush 时调用这里的 appendAssistantText。
 
 import { create } from 'zustand';
+import { isBlankText } from '../utils/text';
 import type { ToolEventResponse, TurnResponse, UploadDocResponse } from '../types/api';
 import type { ApprovalRequestFrame } from '../types/ws';
 import type {
@@ -76,6 +77,8 @@ interface ConversationStoreState {
    * running（否则永远显示「执行中」）。产品语义要求中断步骤显示失败。
    */
   failRunningTools: (sid: string, turnIndex: number) => void;
+  /** 中止当前轮次并就地收尾（含「轮次已中断」提示），用于确认「继续中止」场景。 */
+  abortActiveTurn: (sid: string) => void;
   addToolEnd: (sid: string, turnIndex: number, toolName: string, output: string | null, isError: boolean) => void;
   setTodo: (sid: string, markdown: string) => void;
   /** 智能体提问 → 以卡片形式插入消息流（去重：同 request_id 忽略）。 */
@@ -197,9 +200,10 @@ export const useConversationStore = create<ConversationStoreState>((set) => ({
   appendAssistantText: (sid, turnIndex, text) =>
     set((state) =>
       withConversation(state, sid, (conv) => {
-        // 空增量（oh 工具调用间的空 assistant_delta）直接忽略：不追加、
-        // 不创建空消息，避免渲染出只有头像没有正文的孤立助手消息。
-        if (!text) return conv;
+        // 空/纯空白增量（oh 工具调用间的空 assistant_delta，或只有空格/换行的
+        // 输出）直接忽略：不追加、不创建空消息，避免渲染出只有头像没有正文的
+        // 孤立助手消息（最终由 replaceAssistantText 的权威全文兜底删除）。
+        if (isBlankText(text)) return conv;
         const messages = [...conv.messages];
         // 找当前轮次仍在流式的助手消息（从尾部找）
         for (let i = messages.length - 1; i >= 0; i--) {
@@ -230,18 +234,32 @@ export const useConversationStore = create<ConversationStoreState>((set) => ({
   replaceAssistantText: (sid, turnIndex, text) =>
     set((state) =>
       withConversation(state, sid, (conv) => {
-        // 空 complete（模型只调工具未输出文本）：不覆盖内容、不创建空消息，
-        // 仅结束可能存在的流式状态，避免孤立头像消息。
-        if (!text) {
-          const messages = [...conv.messages];
-          for (let i = messages.length - 1; i >= 0; i--) {
-            const m = messages[i];
-            if (m.kind === 'assistant' && m.turnIndex === turnIndex && m.streaming) {
-              messages[i] = { ...m, streaming: false };
-              return { ...conv, messages, turnActive: true };
-            }
+        // 定位当前轮次仍处于流式的助手消息（final 覆盖的是这一段）
+        let streamIdx = -1;
+        for (let i = conv.messages.length - 1; i >= 0; i--) {
+          const m = conv.messages[i];
+          if (m.kind === 'assistant' && m.turnIndex === turnIndex && m.streaming) {
+            streamIdx = i;
+            break;
           }
-          return conv;
+        }
+        // 权威全文为空白（模型本段没有实质输出，或只输出了空格/换行/全角空格）：
+        // 从消息列表彻底移除该条 —— 不留空白气泡、不留孤立头像；
+        // 刷新与历史回显也不会再出现。
+        if (isBlankText(text)) {
+          if (streamIdx === -1) return conv;
+          const streamMsg = conv.messages[streamIdx];
+          // 异常兜底：本地已有真实正文而 final 为空时保留已渲染内容，仅结束流式
+          if (streamMsg.kind === 'assistant' && !isBlankText(streamMsg.text)) {
+            const messages = [...conv.messages];
+            messages[streamIdx] = { ...streamMsg, streaming: false };
+            return { ...conv, messages, turnActive: true };
+          }
+          return {
+            ...conv,
+            messages: conv.messages.filter((_, i) => i !== streamIdx),
+            turnActive: true,
+          };
         }
         const messages = [...conv.messages];
         for (let i = messages.length - 1; i >= 0; i--) {
@@ -414,6 +432,63 @@ export const useConversationStore = create<ConversationStoreState>((set) => ({
           return m;
         });
         return changed ? { ...conv, messages } : conv;
+      }),
+    ),
+
+  /**
+   * 中止当前轮次（确认弹窗「继续中止」时调用）：结束流式、running 工具收尾为
+   * unknown、插入「轮次已中断」系统消息并清除执行中标记。
+   * 目的：中止后切回该会话**无需刷新**即可看到中断结果 —— 此前本地没有任何
+   * 中断痕迹（只有后端回显/刷新才有），输入栏还会残留执行中状态。
+   */
+  abortActiveTurn: (sid) =>
+    set((state) =>
+      withConversation(state, sid, (conv) => {
+        // 当前轮次：取最后一条助手消息的 turnIndex（无助手消息则 -1）
+        let turnIndex = -1;
+        for (let i = conv.messages.length - 1; i >= 0; i--) {
+          const m = conv.messages[i];
+          if (m.kind === 'assistant') {
+            turnIndex = m.turnIndex;
+            break;
+          }
+        }
+        let messages = conv.messages.map((m) => {
+          if (m.kind === 'assistant' && m.streaming) return { ...m, streaming: false };
+          if (
+            m.kind === 'tool' &&
+            m.turnIndex === turnIndex &&
+            m.toolCall.status === 'running'
+          ) {
+            return {
+              ...m,
+              toolCall: {
+                ...m.toolCall,
+                status: 'unknown' as ToolCall['status'],
+                output: '未返回结果（轮次中断）',
+              },
+            };
+          }
+          return m;
+        });
+        // 去重：末尾若已有「轮次已中断」提示则不再插入（避免重复中止堆叠）
+        const already = messages
+          .slice(-3)
+          .some((m) => m.kind === 'system' && m.text === '轮次已中断');
+        if (!already) {
+          messages = [
+            ...messages,
+            {
+              kind: 'system',
+              id: nextMessageId(),
+              level: 'warning',
+              text: '轮次已中断',
+              turnIndex,
+              createdAt: Date.now(),
+            },
+          ];
+        }
+        return { ...conv, messages, turnActive: false };
       }),
     ),
 
@@ -666,7 +741,9 @@ export const useConversationStore = create<ConversationStoreState>((set) => ({
               createdAt: startedAt,
             });
           }
-          if (turn.assistant_text) {
+          // 空白助手文本（含历史数据里只有空格/换行的）不建消息，
+          // 与实时路径（replaceAssistantText / toRows）口径一致
+          if (turn.assistant_text && !isBlankText(turn.assistant_text)) {
             messages.push({
               kind: 'assistant',
               id: nextMessageId(),

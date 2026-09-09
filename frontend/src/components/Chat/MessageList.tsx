@@ -7,6 +7,7 @@ import { useLocation } from 'react-router-dom';
 import type { Message } from '../../types/conversation';
 import type { ApprovalReply } from '../../types/ws';
 import { getAgentByRoute } from '../../platform/registry';
+import { isBlankText } from '../../utils/text';
 import { Avatar } from './Avatar';
 import { MessageBubble } from './MessageBubble';
 import { ProcessGroup } from './ProcessGroup';
@@ -33,9 +34,9 @@ function toRows(messages: Message[]): Row[] {
   for (const m of messages) {
     // 只读类内部操作（文件浏览 / 搜索）不进入对话流，也避免撑出空的过程组
     if (m.kind === 'tool' && HIDDEN_TOOLS.has(m.toolCall.toolName)) continue;
-    // 空助手消息（无正文且非流式）不渲染 —— 不消费 needHeader，
-    // 否则后续真正的智能体内容会缺失组头
-    if (m.kind === 'assistant' && !m.text && !m.streaming) continue;
+    // 空/纯空白助手消息（无正文或只有空格换行等，且非流式）不渲染 ——
+    // 不消费 needHeader，否则后续真正的智能体内容（如工具步骤）会缺失组头
+    if (m.kind === 'assistant' && !m.streaming && isBlankText(m.text)) continue;
 
     // 用户消息：开始新回合，渲染用户气泡（右侧）
     if (m.kind === 'user') {

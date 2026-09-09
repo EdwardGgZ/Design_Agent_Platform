@@ -276,6 +276,18 @@ export function SessionHistory({
           const p = pendingLeave;
           setPendingLeave(null);
           if (!p) return;
+          // 本地收尾无条件执行（同 AppHeader：弹窗能弹出即本地 turnActive=true，
+          // 不能挂在后端 status 上）；deactivate 仅在容器仍 live 时调用
+          if (currentId) {
+            useConversationStore.getState().abortActiveTurn(currentId);
+            if (agent) {
+              const st = useSessionStore.getState().sessions[currentId];
+              if (st?.status === 'live') {
+                useSessionStore.getState().patchSession(currentId, { status: 'cold' });
+                void agent.providers.session.deactivate(currentId).catch(() => {});
+              }
+            }
+          }
           if (p.kind === 'switch') {
             selectSession(p.sid);
             if (agent) navigate(`${agent.route}/${p.sid}`);
