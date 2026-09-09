@@ -74,6 +74,27 @@ function mergeSession(existing: Session | undefined, incoming: Partial<Session>)
   return base as unknown as Session;
 }
 
+/**
+ * 状态回退保护（绿标防打回）：会话已在本地标记 live 且其 WS 通道仍处于
+ * 活动态（ready/connecting）时，不接受过期快照（列表 / 详情请求发出时
+ * 后端尚未完成恢复）携带的 cold/creating 覆盖 —— 否则恢复完成瞬间的绿标
+ * 会被迟到的响应打回灰点，且没有触发器再刷新，直到下一次手动刷新。
+ *
+ * 主动释放路径不受影响：releaseSessionWithGate 在乐观 patch COLD 前已把
+ * 该会话的 WS 状态归位 idle（不在保护集内）。降级判定只拦 status 字段，
+ * 其余字段（turn_count / title 等）正常合并。
+ */
+function statusDowngradeBlocked(
+  sid: string,
+  existing: Session | undefined,
+  incomingStatus: string | undefined,
+): boolean {
+  if (!incomingStatus || incomingStatus === 'live') return false;
+  if (existing?.status !== 'live') return false;
+  const ws = useWsStore.getState().status[sid];
+  return ws === 'ready' || ws === 'connecting';
+}
+
 export const useSessionStore = create<SessionState>((set) => ({
   sessions: {},
   order: [],
@@ -94,9 +115,13 @@ export const useSessionStore = create<SessionState>((set) => ({
   updateSession: (session) =>
     set((state) => {
       const sid = session.session_id;
+      const existing = state.sessions[sid];
+      const safe = statusDowngradeBlocked(sid, existing, session.status)
+        ? { ...session, status: existing!.status }
+        : session;
       const sessions = {
         ...state.sessions,
-        [sid]: mergeSession(state.sessions[sid], session),
+        [sid]: mergeSession(existing, safe),
       };
       if (!state.order.includes(sid)) {
         return { sessions, order: [...state.order, sid] };
@@ -107,7 +132,10 @@ export const useSessionStore = create<SessionState>((set) => ({
     set((state) => {
       const existing = state.sessions[sid];
       if (!existing) return state;
-      return { sessions: { ...state.sessions, [sid]: mergeSession(existing, patch) } };
+      const safe = statusDowngradeBlocked(sid, existing, patch.status)
+        ? { ...patch, status: undefined }
+        : patch;
+      return { sessions: { ...state.sessions, [sid]: mergeSession(existing, safe) } };
     }),
   applyListPage: (items, meta, mode) =>
     set((state) => {
@@ -117,7 +145,12 @@ export const useSessionStore = create<SessionState>((set) => ({
         // 会话，避免跨模块切换后旧模块会话残留进其他模块列表（“会话串”）。
         const sessions: Record<string, Session> = {};
         for (const summary of items) {
-          sessions[summary.session_id] = mergeSession(state.sessions[summary.session_id], summary);
+          const existing = state.sessions[summary.session_id];
+          // 状态回退保护：本地 live + WS 活动中的会话不接受过期快照降级
+          const safe = statusDowngradeBlocked(summary.session_id, existing, summary.status)
+            ? { ...summary, status: existing!.status }
+            : summary;
+          sessions[summary.session_id] = mergeSession(existing, safe);
         }
         // 乐观占位（新建中）不来自服务端：保留至创建落地/失败移除，置顶展示
         const optimisticIds = Object.keys(state.sessions).filter(
@@ -148,7 +181,11 @@ export const useSessionStore = create<SessionState>((set) => ({
       }
       const sessions = { ...state.sessions };
       for (const summary of items) {
-        sessions[summary.session_id] = mergeSession(sessions[summary.session_id], summary);
+        const existing = sessions[summary.session_id];
+        const safe = statusDowngradeBlocked(summary.session_id, existing, summary.status)
+          ? { ...summary, status: existing!.status }
+          : summary;
+        sessions[summary.session_id] = mergeSession(existing, safe);
       }
       const order = [...state.order, ...pageIds.filter((id) => !state.order.includes(id))];
       const offset = meta.offset + items.length;

@@ -94,6 +94,9 @@ export function releaseSessionWithGate(sid: string, provider: SessionProvider): 
 
   // 闸门：释放确认前，其它会话的 WS 不建连（避免撞后端并发准入）
   useSessionHandoffStore.getState().begin(sid);
+  // 先归位 WS 状态再乐观标记 COLD：sessionStore 的「状态回退保护」以
+  // WS 活动态（ready/connecting）为判据，不归位会让 live→cold 的降级被拦
+  useWsStore.getState().setStatus(sid, 'idle');
   // 乐观标记 COLD：列表不闪回 live；后端失败时由会话列表刷新纠正
   st.patchSession(sid, { status: 'cold' });
 
