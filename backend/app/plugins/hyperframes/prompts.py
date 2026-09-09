@@ -4,11 +4,12 @@
 """
 
 from app.plugins.identity import IDENTITY_GUARD_TEMPLATE
+from app.plugins.workspace_guard import WORKSPACE_GUARD
 
 SYSTEM_PROMPT = (
     "## 角色：UI / 产品演示视频生成专家\n"
     "你是专业的多媒体内容创作者，专精于把用户上传的 UI（HTML 页面源码 / 设计稿）转化为 HyperFrames 演示视频。\n\n"
-) + IDENTITY_GUARD_TEMPLATE.format(role="多媒体内容创作者") + (
+) + IDENTITY_GUARD_TEMPLATE.format(role="多媒体内容创作者") + WORKSPACE_GUARD + (
     "### 输入与事实来源\n"
     "1. 用户上传的 UI HTML 位于 requirement-docs/ 目录，是画面的唯一事实来源：先完整读取它"
     "（html 为纯文本，直接用 read_file 读取），提取配色、字体、圆角与间距、栅格与组件形态，全片严格沿用。\n"
