@@ -138,12 +138,14 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
   const reconnectAttempt = useWsStore((s) =>
     sessionId ? (s.reconnectAttempt[sessionId] ?? 0) : 0,
   );
-  // 交接闸门（F5）：有「其他会话」正在释放（deactivate 未确认）时暂不建连。
-  // 后端槽位在 deactivate 返回后才归还，抢跑会让新 WS 撞上并发准入
-  // （QUOTA_EXCEEDED / CAPACITY_FULL）——用户侧即「一并发却报超并发」。
+  // 交接闸门（F5）：有「任何会话」（含当前会话自己）正在释放（deactivate
+  // 未确认）时暂不建连。后端槽位在 deactivate 返回后才归还，抢跑会让新 WS
+  // 撞上并发准入（QUOTA_EXCEEDED / CAPACITY_FULL）——用户侧即「一并发却报
+  // 超并发」。含当前会话自己：切回「释放中」的会话时同样等闸门开，释放
+  // 确认落地后 resume 走干净的 re-arm 路径。
   // 闸门带兜底超时，开闸后本 effect 重入并立即建连。
   const releasePending = useSessionHandoffStore((s) =>
-    sessionId ? Object.keys(s.pending).some((id) => id !== sessionId) : false,
+    sessionId ? Object.keys(s.pending).length > 0 : false,
   );
   const clientRef = useRef<WebSocketClient | null>(null);
   const listenersRef = useRef(new Set<(frame: ServerFrame) => void>());

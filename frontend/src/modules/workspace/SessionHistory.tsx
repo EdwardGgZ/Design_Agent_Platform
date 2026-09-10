@@ -17,6 +17,7 @@ import { releaseSessionWithGate } from '../../platform/sessionRelease';
 import { useSessionHandoffStore } from '../../store/sessionHandoffStore';
 import { useSessionStore } from '../../store/sessionStore';
 import { useWsStore } from '../../store/wsStore';
+import { canConnectSession } from '../../types/session';
 import { formatRelativeTime } from '../../utils/format';
 import './sessionHistory.css';
 
@@ -90,6 +91,24 @@ export function SessionHistory({
   const isGenerating = useConversationStore((s) =>
     currentId ? (s.conversations[currentId]?.turnActive ?? false) : false,
   );
+  // ── 交接锁定：以下任一状态时禁止点击其他会话切换 ──
+  // - 新建创建中（optimistic 占位 / POST 未返回）
+  // - 有会话释放中（deactivate 未确认落地，含当前会话自己）
+  // - 当前会话接入未就绪（黄标等待：WS 尚未 ready）
+  // 切换在后端是昂贵操作（容器归还 + 存档 + 重新分配 + --resume 重注水），
+  // 交接期间锁定保证各会话的释放/接入严格串行、互不踩踏。
+  // 当前会话的「关闭（退出）」与会话内「中断」不受影响。
+  const pendingCount = Object.keys(pendingReleases).length;
+  const currentConnecting =
+    currentId != null &&
+    (() => {
+      const s = sessions[currentId];
+      // 只读 / 终态会话本就不建 WS，不纳入锁定
+      if (!s || !canConnectSession(s)) return false;
+      const ws = wsStatuses[currentId];
+      return ws === undefined || ws === 'connecting' || ws === 'reconnecting';
+    })();
+  const handoffLocked = creating || pendingCount > 0 || currentConnecting;
 
   /** 打开历史会话：选中并同步 URL（/route/:sid），URL 为选中会话唯一真相。 */
   const openSession = (sid: string) => {
@@ -147,7 +166,8 @@ export function SessionHistory({
           type="button"
           className="btn-new-session"
           onClick={handleNewSession}
-          disabled={creating || !onNewSession}
+          disabled={creating || handoffLocked || !onNewSession}
+          title={handoffLocked && !creating ? '当前会话就绪前暂不可新建' : undefined}
         >
           {creating ? <Loader2 size={14} className="spin" /> : <Plus size={14} />}
           {creating ? '创建中…' : '新建会话'}
@@ -215,12 +235,15 @@ export function SessionHistory({
           return (
             <div
               key={sid}
-              className={`history-item${sid === currentId ? ' active' : ''}`}
+              className={`history-item${sid === currentId ? ' active' : ''}${
+                handoffLocked && sid !== currentId ? ' locked' : ''
+              }`}
               onClick={() => openSession(sid)}
               onKeyDown={(e) => e.key === 'Enter' && openSession(sid)}
               role="button"
               tabIndex={0}
               aria-current={sid === currentId}
+              aria-disabled={handoffLocked && sid !== currentId}
             >
               <div className="history-item-row">
                 <StatusDot phase={phase} />

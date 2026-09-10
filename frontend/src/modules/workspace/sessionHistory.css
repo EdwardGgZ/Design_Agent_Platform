@@ -121,6 +121,13 @@
   border-radius: 10px;
 }
 .history-item.active .history-item-title { color: var(--app-accent); }
+/* 交接锁定（创建中 / 释放中 / 当前会话接入未就绪）：其他会话暂不可切换 */
+.history-item.locked {
+  opacity: 0.5;
+  pointer-events: none;
+}
+/* 锁定期间当前会话保持可点（无操作）与可关闭 */
+.history-item.locked.active { opacity: 1; pointer-events: auto; }
 
 .history-item-row { display: flex; align-items: center; gap: 8px; }
 .history-item-title {

@@ -402,6 +402,7 @@ export function ModuleWorkspacePage() {
       // “会话串”——如 UI 设计执行中，进视频模块新建会话把 UI 会话杀掉）；
       // 跨模块占位由后端 yield_for_login（仅让位空闲）+ 429 排队语义兜底。
       const store0 = useSessionStore.getState();
+      const originCurrentId = store0.currentId;
       const occupying = Object.values(store0.sessions).filter(
         (s) => s.status === 'live' && s.session_type === sessionType,
       );
@@ -420,6 +421,14 @@ export function ModuleWorkspacePage() {
         summaryToSession(summary, { sessionType, permissionPolicy: executionPolicy }),
       );
       store.removeSession(optimisticId);
+      // 创建期间用户已切走（点了其他会话）：不强行跳回新会话 —— 会话已在
+      // 列表中可随时点入，强行 navigate 会打断用户的当前操作。
+      const switchedAway = useSessionStore.getState().currentId !== originCurrentId;
+      if (switchedAway) {
+        setCreating(false);
+        requestSessionListRefresh(sessionType);
+        return true;
+      }
       // 先跳转再选中，两者同步相邻（URL 是选中会话的唯一真相）：若两者之间
       // 插入 await，URL effect 会在 sidFromUrl 仍为 null 时把 currentId 清回
       // null —— 新会话随即被「切走即释放」误 deactivate，进行中的列表刷新
