@@ -1325,6 +1325,28 @@ body { font-family: var(--font-stack); background: var(--bg-page); color: var(--
 }
 .msg-thinking-text { margin-left: 8px; font-size: 12px; color: var(--app-text-muted); }
 
+/* ── 模型思考内容（回复中的 <think> 段）：灰色小字弱化展示 ──────────
+ * 与正文气泡同框但视觉降权：左侧竖线 + 浅底 + 12px 次要色。
+ * 内容按纯文本渲染（white-space: pre-wrap 保留换行），不走 Markdown ——
+ * 思考过程不是给用户的正式输出，避免标题/列表把气泡撑变形。 */
+.msg-think {
+  margin: 4px 0 10px;
+  padding: 8px 12px;
+  border-left: 2px solid var(--app-border);
+  border-radius: 0 8px 8px 0;
+  background: var(--app-surface-alt);
+  color: var(--app-text-muted);
+  font-size: 12px;
+  line-height: 1.75;
+}
+.msg-think-label {
+  margin-bottom: 4px;
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  opacity: 0.75;
+}
+.msg-think-body { white-space: pre-wrap; word-break: break-word; }
+
 /* ── 系统消息：居中轻提示 ───────────────────────────────────────────── */
 .msg-system {
   display: flex; align-items: center; justify-content: center; gap: 6px;
