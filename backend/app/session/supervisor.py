@@ -55,6 +55,7 @@ from app.session.recovery_context import (
     _DELTA_LOG_CHARS,
     _INTRANET_NOTICE,
     _REQUIREMENT_DOC_HINT,
+    _SECURITY_NOTICE,
     _TOOL_CALL_GUARD,
     _build_recovered_context,
     _clip_text,
@@ -231,7 +232,8 @@ class SessionSupervisor(TurnHandler):
         # ① 工具调用护栏：约束模型不要发出空参数的工具调用
         #（openharness 0.1.9 对空 arguments 静默降级为 {}，会触发
         # FileWriteTool 校验失败并拖长 turn），并要求大文件分批写入。
-        # ② 内网环境声明：告知模型没有外网权限，从源头避免其尝试联网
+        # ② 内网环境声明 + 安全要求：告知模型没有外网权限、禁止任何形式的
+        # 联网获取（含撰写脚本再执行的迂回），从源头避免其尝试联网
         #（容器 settings.json 的 denied_* 只是事后拦截，模型不知情时仍会
         # 反复尝试并拖长轮次）。与容器侧开关 OPENHARNESS_DENY_NETWORK 一致：
         # 显式放行时不再声明禁网，避免与实际能力矛盾。
@@ -248,6 +250,9 @@ class SessionSupervisor(TurnHandler):
         ):
             merged_extra_args = _merge_system_prompt(
                 merged_extra_args, "intranet-notice", _INTRANET_NOTICE
+            )
+            merged_extra_args = _merge_system_prompt(
+                merged_extra_args, "security-notice", _SECURITY_NOTICE
             )
         merged_extra_args = _merge_system_prompt(
             merged_extra_args, "requirement-doc-hint", _REQUIREMENT_DOC_HINT

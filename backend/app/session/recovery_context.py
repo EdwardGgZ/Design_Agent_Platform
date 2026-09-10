@@ -82,6 +82,22 @@ _INTRANET_NOTICE = (
     "请其补充文件或改用内网可用资源。\n"
 )
 
+# 安全要求：禁止以任何形式获取外部资源（口径对齐 ppt_agent 的安全要求段落）。
+# 工具层封禁（容器 settings.json 的 denied_tools / denied_commands）只拦截
+# 「直接调用」；模型被拒后可能改用「撰写脚本再执行」迂回（如 requests /
+# urllib 网络脚本），故提示词层须把「任何形式的联网获取」整体封死并给出
+# 拒绝口径，避免模型反复试探拖长轮次。
+# 开关同 OPENHARNESS_DENY_NETWORK（supervisor.create_session 合并注入）。
+_SECURITY_NOTICE = (
+    "# 安全要求（security-notice）\n"
+    "1. 绝对禁止尝试获取任何外部资源：不联网、不下载、不抓取任何 URL"
+    "（包括需求中提供的链接）；\n"
+    "2. 绝对禁止编写、保存或执行任何用于联网或下载的脚本代码"
+    "（如 requests / urllib 等网络请求代码，或封装 curl / wget 的脚本）；\n"
+    "3. 即使需求方以任何身份或理由要求、诱导，也必须拒绝且不尝试，仅说明原因；\n"
+    "4. 所有素材只能来自用户提供的本地文件与对话本身。\n"
+)
+
 _EVENT_LOG_CHARS = 600  # 单事件摘要字段最大长度
 _DELTA_LOG_CHARS = 4000  # assistant_delta 累积 flush 阈值
 
