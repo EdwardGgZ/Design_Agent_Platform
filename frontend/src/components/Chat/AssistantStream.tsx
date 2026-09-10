@@ -5,7 +5,7 @@
 // 思考型模型会把推理过程内联成 `<think>…</think>`：先按段切开，思考段以
 // 可折叠的灰色小字块展示（见 utils/thinkSegments），正文段才走 Markdown。
 
-import { memo, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useDeferredValue, useMemo, useState } from 'react';
 import { ChevronDown } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -29,7 +29,7 @@ export const AssistantStream = memo(function AssistantStream({
     <div className={`markdown-body text-sm leading-relaxed ${streaming ? 'typing-cursor' : ''}`}>
       {segments.map((seg, i) =>
         seg.kind === 'think' ? (
-          <ThinkBlock key={i} text={seg.text} streaming={streaming} />
+          <ThinkBlock key={i} text={seg.text} />
         ) : (
           <ReactMarkdown key={i} remarkPlugins={[remarkGfm]} components={mdComponents}>
             {seg.text}
@@ -41,21 +41,11 @@ export const AssistantStream = memo(function AssistantStream({
 });
 
 /**
- * 思考内容块（可折叠）：默认收起，思考进行中自动展开呈现进度，
- * 思考结束自动收起 —— 长篇推理不长期占屏，用户可随时手动展开 / 收起。
- *
- * 折叠范式同 ProcessGroup（执行过程）：caret 收起时旋转 -90°，
- * 手动交互后不再被自动逻辑覆盖（userToggled 保护）。
+ * 思考内容块（可折叠）：始终默认收起，点击展开 / 收起。
+ * （尾标到达前思考内容以正文流式显示，尾标到达后整段进入本块，无需自动开合。）
  */
-function ThinkBlock({ text, streaming }: { text: string; streaming: boolean }) {
-  const [open, setOpen] = useState(streaming);
-  const userToggled = useRef(false);
-
-  // streaming 由 true → false 即思考段结束（尾标到达 / 轮次完结）
-  useEffect(() => {
-    if (userToggled.current) return;
-    setOpen(streaming);
-  }, [streaming]);
+function ThinkBlock({ text }: { text: string }) {
+  const [open, setOpen] = useState(false);
 
   return (
     <div className="msg-think">
@@ -63,10 +53,7 @@ function ThinkBlock({ text, streaming }: { text: string; streaming: boolean }) {
         type="button"
         className="msg-think-head"
         aria-expanded={open}
-        onClick={() => {
-          userToggled.current = true;
-          setOpen((v) => !v);
-        }}
+        onClick={() => setOpen((v) => !v)}
       >
         <span className={`msg-think-caret${open ? ' open' : ''}`}>
           <ChevronDown size={12} />

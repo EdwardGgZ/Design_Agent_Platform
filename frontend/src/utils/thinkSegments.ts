@@ -1,89 +1,53 @@
-// 拆分模型回复正文里的 <think> / <thinking> 思考段。
+// 拆分模型回复里的 </think> 尾标。
 //
-// 背景：思考型模型（混元 / DeepSeek 等）把推理过程内联输出成
-// `<think>…</think>` 后接正文。助手正文走 react-markdown 渲染，未启用
-// raw HTML —— 标签会被当纯文本显示，思考内容与正文挤在同一个气泡里，
-// 标签也露出来（"直接换行一个气泡"）。这里在渲染前切段，由
-// AssistantStream 把思考段以灰色小字弱化展示。
+// 该模型思考结束后只在正文里输出尾标 `</think>`（没有开标签），实际只有
+// 三种位置：
+// - 回复开头：`</think>正文`          → 无思考段，正文照常
+// - 回复末尾：`思考内容</think>`       → 思考内容进灰色折叠块
+// - 单独一行（正文中间）：`思考</think>正文` → 尾标前思考、之后正文
 //
-// 现实里这套标签经常残缺，一次性扫全才稳：
-// - `<think>…</think>`（完整配对 / `<thinking>` 变体）：最常见
-// - 只有开标签（流式未闭合）：半截内容归思考段，避免标签外泄
-// - 只有尾标：开标签被上游 / 网关吞掉，闭标签之前的内容算思考
-// - 多个独立尾标（如 `A</think>B</think>C`）：逐个识别，绝不漏
+// 规则统一：把 </think> 当「思考 / 正文」分隔符 —— 尾标之前的内容都是思考
+// 段（灰字可折叠），最后一个尾标之后才是正文；尾标本身一律丢弃，绝不作为
+// 文本显示。助手正文走 react-markdown 且未启用 raw HTML，不切的话标签会
+// 连同思考内容一起以纯文本露出（"直接换行一个气泡"）。
 //
-// 一次性状态机比「先正则切完整块、再扫孤儿」的两阶段方案稳：后者会在多
-// 个连续孤儿闭标签时只消化第一个，剩下的 `</think>` 仍当文本显示。
-// 状态机按字符流推进，任意位置的标签都按当前模式（think / text）正确归类。
+// 流式期间尾标未到时整段按正文显示，尾标到达后前文跳入折叠块（一次重渲染）。
 
 export interface ContentSegment {
   kind: 'text' | 'think';
   text: string;
 }
 
-/** 所有 think 标签（开 / 闭 / 两种变体）。 */
-const THINK_TAG = /<think(?:ing)?\b[^>]*>|<\/think(?:ing)?>/gi;
+/** 尾标（思考 / 正文分隔符）。 */
+const CLOSE_TAG = /<\/think>/gi;
 
 /**
- * 孤儿尾标把「之前内容」判为思考的最小长度。
- * 兜底无法区分「开标签被吞的思考」与「正文里正好写了 </think>」——
- * 用长度过滤后者短句，代价是极短思考段（< 12 字）不弱化，仅以正文
- * 显示；无论如何，闭标签本身都会被丢弃，不会再出现裸 `</think>` 行。
+ * 截掉正文尾部的半截尾标：流式 delta 可能把 `</think>` 劈成 `</thi` + `nk>`
+ * 两帧，前一帧里半截标签会作为文本闪现。截掉后不渲染，下一帧全文重算自愈
+ * （代价：若最终定格文本里真有 `</thi` 这类残缺串会被吞，概率极低）。
  */
-const ORPHAN_PROMOTE_MIN_LEN = 12;
+function stripPartialCloseTag(text: string): string {
+  for (let len = Math.min(text.length, 7); len >= 1; len--) {
+    const tail = text.slice(-len);
+    if (tail[0] !== '<') continue;
+    if ('</think>'.startsWith(tail) && tail.length < 8) return text.slice(0, -len);
+  }
+  return text;
+}
 
 export function splitThinkSegments(raw: string): ContentSegment[] {
   if (!raw) return [];
+  const parts = raw.split(CLOSE_TAG);
+  // 没有尾标：整段就是正文（仍需截掉尾部半截尾标 —— 流式中 `</thi` 正在到达）
+  if (parts.length === 1) return [{ kind: 'text', text: stripPartialCloseTag(raw) }];
+
   const out: ContentSegment[] = [];
-  let cursor = 0;
-  let inThink = false;
-  let thinkStart = 0;
-
-  for (const m of raw.matchAll(THINK_TAG)) {
-    const start = m.index ?? 0;
-    const tag = m[0];
-    const isClose = tag.startsWith('</');
-
-    if (inThink) {
-      if (isClose) {
-        out.push({ kind: 'think', text: raw.slice(thinkStart, start) });
-        cursor = start + tag.length;
-        inThink = false;
-      }
-      // 嵌套开标签：继续等闭标签
-      continue;
-    }
-
-    if (isClose) {
-      // 孤儿闭标签：丢弃标签；之前的内容足够长则升格为思考段
-      const before = raw.slice(cursor, start);
-      if (before.length > 0) {
-        if (before.trim().length >= ORPHAN_PROMOTE_MIN_LEN) {
-          out.push({ kind: 'think', text: before });
-        } else {
-          out.push({ kind: 'text', text: before });
-        }
-      }
-      cursor = start + tag.length;
-    } else {
-      // 开标签：先结算之前的正文
-      if (start > cursor) {
-        out.push({ kind: 'text', text: raw.slice(cursor, start) });
-      }
-      cursor = start + tag.length;
-      thinkStart = cursor;
-      inThink = true;
-    }
+  // 最后一个尾标之前的部分都是思考内容（空段跳过：开头尾标 / 连续尾标）
+  for (let i = 0; i < parts.length - 1; i++) {
+    if (parts[i].trim()) out.push({ kind: 'think', text: parts[i] });
   }
-
-  // 结尾剩余
-  const remaining = raw.slice(cursor);
-  if (inThink) {
-    // 流式未闭合：整段当思考
-    out.push({ kind: 'think', text: remaining });
-  } else if (remaining.length > 0) {
-    out.push({ kind: 'text', text: remaining });
-  }
-
+  // 最后一个尾标之后是正文
+  const body = parts[parts.length - 1];
+  if (body) out.push({ kind: 'text', text: stripPartialCloseTag(body) });
   return out;
 }
