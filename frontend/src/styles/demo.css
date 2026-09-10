@@ -1339,13 +1339,36 @@ body { font-family: var(--font-stack); background: var(--bg-page); color: var(--
   font-size: 12px;
   line-height: 1.75;
 }
-.msg-think-label {
-  margin-bottom: 4px;
+/* 折叠头（范式同 .msg-process-head：caret 收起 rotate(-90deg)） */
+.msg-think-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 0;
+  background: transparent;
   font-size: 11px;
   letter-spacing: 0.04em;
-  opacity: 0.75;
+  color: inherit;
+  cursor: pointer;
+  user-select: none;
 }
-.msg-think-body { white-space: pre-wrap; word-break: break-word; }
+.msg-think-caret {
+  display: flex;
+  flex: none;
+  transform: rotate(-90deg);
+  transition: transform 0.2s ease;
+  opacity: 0.7;
+}
+.msg-think-caret.open { transform: none; }
+.msg-think-body {
+  margin-top: 6px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  /* 长推理不撑爆气泡：超过 240px 内部滚动（同 TodoPanel 的 max-h 思路） */
+  max-height: 240px;
+  overflow-y: auto;
+}
 
 /* ── 系统消息：居中轻提示 ───────────────────────────────────────────── */
 .msg-system {
