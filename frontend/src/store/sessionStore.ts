@@ -1,6 +1,8 @@
 // 会话列表状态：服务端权威列表（GET /v1/sessions 分页）+ summary ∪ detail 合并模型。
 // merge 为 patch 语义（新数据字段覆盖、未返回字段保留），杜绝 summary 刷新
-// 冲掉 permission_policy 等 detail 独有字段（F1.1）；localStorage 只持久化选中项（F1.7）。
+// 冲掉 permission_policy 等 detail 独有字段（F1.1）；sessionStorage 只持久化
+// 选中项（F1.7）—— 与身份同生命周期：刷新保留，关页即清（换人后不会自动
+// 选中上一用户的会话）。
 
 import { create } from 'zustand';
 import type { SessionSummary } from '../types/api';
@@ -47,10 +49,10 @@ interface SessionState {
   reset: () => void;
 }
 
-/** 启动时恢复持久化的选中会话 ID（F1.7）。 */
+/** 启动时恢复本标签页持久化的选中会话 ID（F1.7；关页即清，见模块头注释）。 */
 export function loadPersistedCurrentId(): string | null {
   try {
-    return localStorage.getItem(STORAGE_KEYS.currentSessionId);
+    return sessionStorage.getItem(STORAGE_KEYS.currentSessionId);
   } catch {
     return null;
   }
@@ -58,8 +60,8 @@ export function loadPersistedCurrentId(): string | null {
 
 function persistCurrentId(sid: string | null): void {
   try {
-    if (sid) localStorage.setItem(STORAGE_KEYS.currentSessionId, sid);
-    else localStorage.removeItem(STORAGE_KEYS.currentSessionId);
+    if (sid) sessionStorage.setItem(STORAGE_KEYS.currentSessionId, sid);
+    else sessionStorage.removeItem(STORAGE_KEYS.currentSessionId);
   } catch {
     // ignore
   }

@@ -5,7 +5,7 @@
 // 用户身份初始化（参考 ppt_agent bootstrap）：
 // - 内网环境：GuipAPI.xc2.js → globalInfo() / promise.globalInfo() 解析用户信息
 // - 外网 / dev 环境：URL 参数 ?User=xxx 获取用户标识（优先级高于 GUIP）
-// - localStorage 持久化的 guipUser（refresh 后身份不丢失）
+// - 身份纯内存不落盘：每次页面加载实时重新解析（对齐 ppt_agent）
 // - 三者都拿不到 → 无身份，阻断挂载（不再降级 "local-dev" 假身份）
 // - guwpToken 不传递到后端（它不是固定的）
 

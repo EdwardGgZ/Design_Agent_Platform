@@ -73,10 +73,9 @@ export function SessionHistory({
   const hasMore = useSessionStore((s) => s.hasMore);
   const total = useSessionStore((s) => s.total);
   const selectSession = useSessionStore((s) => s.selectSession);
-  const loginName = useAuthStore((s) => s.guipUser?.loginName ?? '');
   const userName = useAuthStore((s) => s.guipUser?.userName || s.guipUser?.loginName || '');
   const linkedOrgName = useAuthStore((s) => s.guipUser?.linkedOrgName || '');
-  // 身份栏渲染「中文名|所属部门」；机构缺失只显中文名，loginName 作悬停提示
+  // 身份栏渲染「中文名|所属部门」；机构缺失只显中文名（不展示 loginName）
   const displayName = linkedOrgName ? `${userName}|${linkedOrgName}` : userName;
   const { pendingSid, requestClose, confirmClose, cancelClose } = useCloseSession();
   // 接入/释放判定数据源：WS 状态表 + 交接闸门的释放中会话表
@@ -260,7 +259,13 @@ export function SessionHistory({
         )}
       </div>
       <div className="panel-history-footer">
-        <span className="history-footer-identity" title={loginName || displayName}>
+        <span
+          className="history-footer-identity"
+          // 悬停显示「中文名|部门」的完整内容（底部 max-width:60% 触发 ellipsis
+          // 会截断，hover 用来补全；不显示 loginName —— 它在侧栏顶 / 顶栏已可
+          // 见，重复占位反而挤压完整姓名 / 部门）。
+          title={displayName || undefined}
+        >
           {displayName || '—'}
         </span>
         <span>共 {total} 个会话</span>

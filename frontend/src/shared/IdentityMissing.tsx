@@ -1,6 +1,6 @@
-// 身份缺失阻断页：URL ?User= / GUIP / 本地持久化三者都拿不到登录名时挂载
-// （不再降级 'local-dev' 假身份）。独立成文件：main.tsx 内定义组件会触发
-// react-refresh/only-export-components 告警。
+// 身份缺失阻断页：URL ?User= 与 GUIP 实时信息都拿不到登录名时挂载
+// （身份纯内存不落盘，刷新即重新解析；不再降级 'local-dev' 假身份）。
+// 独立成文件：main.tsx 内定义组件会触发 react-refresh 告警。
 //
 // 文案面向最终用户：`?User=` 是开发 / 联调后门，不得在页面上提示，这里只
 // 引导用户从内网门户进入并联系管理员。

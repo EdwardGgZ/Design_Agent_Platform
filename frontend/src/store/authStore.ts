@@ -11,13 +11,13 @@
 //
 // guwpToken 不传递到后端（它不是固定的，后端不需要它）。
 //
-// 持久化（参考 ppt_agent 的 localStorage 方案）：
-// - guipUser 通过 zustand persist 写入 localStorage（AUTH_PERSIST_KEY）
-// - 刷新/冷启动后 store 创建时即同步水合，身份不丢失，无需等 GUIP SDK 重新注入
-// - guipReady 不持久化（每次启动由 initGuipUser 重新置位，保持建连门控语义）
+// 身份不落盘（对齐 ppt_agent）：
+// - guipUser 是纯内存 state，刷新 / 重开标签页即清空
+// - 每次页面加载由 initGuipUser 实时重新解析（URL ?User= > GUIP globalInfo）
+// - 不存在跨会话的身份缓存：换人 / 换账号不会串号，「不带参数还能用之前的
+//   身份」无从发生；旧版本 localStorage 里的身份残留启动时移除（见 purge）
 
 import { create } from 'zustand';
-import { createJSONStorage, persist } from 'zustand/middleware';
 
 /** GUIP 平台注入的全局方法（内网环境由 GuipAPI.xc2.js 提供）。 */
 declare global {
@@ -92,8 +92,22 @@ export function extractUserInfo(info: GuipGlobalInfo | null | undefined): Omit<G
   };
 }
 
-/** localStorage 持久化键名。 */
-export const AUTH_PERSIST_KEY = 'design-agent-auth';
+/**
+ * 旧版身份持久化的 localStorage 键。
+ * 历史包袱：早期版本把身份写进 localStorage（永久留存，关浏览器也不清），
+ * 导致「不带参数还一直能用之前的身份 / 换人串号」。现身份已改为纯内存、
+ * 每次启动实时解析（对齐 ppt_agent），启动时移除遗留键做一次性清理。
+ */
+export const LEGACY_AUTH_STORAGE_KEY = 'design-agent-auth';
+
+/** 迁移清理：移除旧版 localStorage 里的身份残留（模块加载时执行一次）。 */
+function purgeLegacyLocalAuth(): void {
+  try {
+    localStorage.removeItem(LEGACY_AUTH_STORAGE_KEY);
+  } catch {
+    // 存储被禁用：本来就没有可清的
+  }
+}
 
 /** GUIP 异步 globalInfo() 超时（ms），避免阻塞首屏渲染。 */
 const GUIP_ASYNC_TIMEOUT_MS = 1500;
@@ -109,35 +123,30 @@ function parseUrlUser(): string | null {
 }
 
 interface AuthState {
-  /** GUIP 用户身份（内网环境由 GuipAPI.xc2.js 注入，localStorage 持久化）。 */
+  /** GUIP 用户身份（内网环境由 GuipAPI.xc2.js 注入；纯内存，刷新即重新解析）。 */
   guipUser: GuipUserInfo | null;
   /** GUIP 初始化是否已完成。 */
   guipReady: boolean;
-  /** 写入 GUIP 用户信息（persist 自动落盘，覆盖本机旧身份）。 */
+  /** 写入 GUIP 用户信息（覆盖本页旧身份）。 */
   setGuipUser: (user: GuipUserInfo) => void;
-  /** 清除本机身份（清 localStorage 并置空 store）：换人 / 身份串号时手动兜底。 */
+  /** 清除本页身份（置空 store）：换人 / 身份串号时手动兜底。 */
   clearGuipUser: () => void;
   markGuipReady: () => void;
 }
 
-export const useAuthStore = create<AuthState>()(
-  persist(
-    (set) => ({
-      guipUser: null,
-      guipReady: false,
-      setGuipUser: (user) => set({ guipUser: user }),
-      // 置空即写盘：persist 会把空身份落盘，本机残留的旧身份随之清除
-      clearGuipUser: () => set({ guipUser: null }),
-      markGuipReady: () => set({ guipReady: true }),
-    }),
-    {
-      name: AUTH_PERSIST_KEY,
-      storage: createJSONStorage(() => localStorage),
-      // 仅持久化用户身份；guipReady 每次启动由 initGuipUser 重新置位
-      partialize: (state) => ({ guipUser: state.guipUser }),
-    },
-  ),
-);
+// 身份不落盘（对齐 ppt_agent）：每次页面加载由 initGuipUser 实时解析
+// （URL ?User= > GUIP globalInfo），刷新 / 重开标签页都重新来一遍 ——
+// 不存在跨会话的身份缓存，「不带参数还能用之前的身份」无从发生。
+export const useAuthStore = create<AuthState>()((set) => ({
+  guipUser: null,
+  guipReady: false,
+  setGuipUser: (user) => set({ guipUser: user }),
+  clearGuipUser: () => set({ guipUser: null }),
+  markGuipReady: () => set({ guipReady: true }),
+}));
+
+// 模块加载即清理旧版 localStorage 遗留身份（应用启动早于任何身份解析）
+purgeLegacyLocalAuth();
 
 /**
  * 从 GUIP 平台获取 globalInfo（探测顺序对齐 ppt_agent）：promise.globalInfo()
@@ -170,21 +179,18 @@ async function fetchGuipInfo(): Promise<GuipGlobalInfo | null> {
 }
 
 /**
- * 引导初始化：解析用户身份并写入 store（persist 自动落盘 localStorage）。
- * 优先级：URL ?User=xxx > GUIP 实时信息 > localStorage 持久化。
+ * 引导初始化：每次页面加载实时解析身份并写入内存 store（不落盘）。
+ * 优先级：URL ?User=xxx > GUIP 实时信息。
  *
- * 不再降级 'local-dev'：三个来源都拿不到就是没有身份（loginName 为空），
+ * 不再降级 'local-dev'：两个来源都拿不到就是没有身份（loginName 为空），
  * 由 main.tsx 阻断挂载、请求不带身份头（后端 401）。宁可拒绝服务，也不
  * 用假身份建会话造成数据归属错乱。
- *
- * 覆盖语义：只要解析出身份就 setGuipUser 覆盖写盘——本机残留的旧身份
- * （换人 / 换账号 / 旧的错误 GUIP 数据）会被立即顶掉，不会一直留着。
  */
 export async function initGuipUser(): Promise<void> {
-  const { setGuipUser, markGuipReady, guipUser: persisted } = useAuthStore.getState();
+  const { setGuipUser, markGuipReady } = useAuthStore.getState();
 
   // 1. URL ?User=xxx 最高优先级：显式指定即直接以该身份进入（不等 GUIP，
-  //    省掉 1.5s 探测、首屏更快），并覆盖 localStorage 清掉本机残留身份。
+  //    省掉 1.5s 探测、首屏更快）。这是开发 / 联调后门，页面上不提示。
   const urlUser = parseUrlUser();
   if (urlUser) {
     const user: GuipUserInfo = {
@@ -198,23 +204,8 @@ export async function initGuipUser(): Promise<void> {
     return;
   }
 
-  // 2. GUIP 实时信息（内网环境权威来源）
-  const base = extractUserInfo(await fetchGuipInfo());
-
-  // 3. GUIP 未返回 → 复用 localStorage 持久化的用户（刷新后身份不丢失）
-  if (!base.loginName && persisted?.loginName) {
-    base.loginName = persisted.loginName;
-    base.userName = persisted.userName || persisted.loginName;
-    base.userCode = persisted.userCode;
-    base.userId = persisted.userId;
-    base.linkedOrgName = persisted.linkedOrgName;
-    base.linkedOrgId = persisted.linkedOrgId;
-    base.bbosOrgCode = persisted.bbosOrgCode;
-    base.bbosBranchCode = persisted.bbosBranchCode;
-  }
-
-  // 4. 三个来源都没有 → 写入空身份（同时清掉持久化残留），由入口阻断
-  const user: GuipUserInfo = { ...base };
+  // 2. GUIP 实时信息（内网环境权威来源）；拿不到即无身份 → 入口阻断
+  const user = extractUserInfo(await fetchGuipInfo());
   setGuipUser(user);
   markGuipReady();
   logIdentity(user.loginName ? 'GUIP' : '无身份', user);
