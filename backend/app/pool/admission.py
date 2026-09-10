@@ -1,9 +1,9 @@
 """会话槽位准入与排队管理 —— 一会话一容器的单点入口。
 
-ContainerPool.acquire(login_name, sid) → BackendRuntime 封装了四级准入流程：
+ContainerPool.acquire(login_name, sid) → WarmPoolBackend 封装了四级准入流程：
 
   1. 租户并发配额检查 → LoginQuotaExceeded（HTTP 429）
-  2. 节点剩余容量（< max_live_sessions）→ 直接准入
+  2. 节点剩余容量（< 池容器数）→ 直接准入
   3. 淘汰最久空闲 IDLE 会话腾出槽位
   4. 有界 FIFO 等待队列（pool_queue_size / pool_queue_timeout）
      队满或超时 → 503 + Retry-After；队列大小=0 时回退到快速失败模式
@@ -32,7 +32,7 @@ from app.observability.metrics import (
     POOL_REJECTED,
 )
 from app.plugins.registry import resolve_skill_names
-from app.runtime.factory import BackendRuntime, make_backend
+from app.runtime.factory import BackendRuntime
 
 # 延迟导入预暖池（非预暖池模式不引入 Docker 依赖）
 async def _get_warm_pool():
@@ -46,6 +46,15 @@ log = logging.getLogger(__name__)
 
 # 满负载时每轮最多尝试驱逐次数（腾出的槽可能被队首拿走）
 _EVICT_ATTEMPTS = 3
+
+
+def effective_max_live_sessions() -> int:
+    """节点准入上限 = 池容器数（WARM_POOL_SIZE），与物理容量自动一致。
+
+    真实并发由池容器数决定：准入、排队、驱逐、让位均以该值为锚，
+    保证「可准入的会话数 ≤ 可用的容器数」。
+    """
+    return settings.warm_pool_size
 
 
 class CapacityFullError(Exception):
@@ -152,9 +161,7 @@ class ContainerPool:
                 POOL_EVICTIONS.inc()
                 continue
             if claimed:
-                if settings.session_runtime == "warm_pool":
-                    return await self._acquire_warm_pool(login_name, sid, backend_kwargs)
-                return self._build(login_name, sid, backend_kwargs)
+                return await self._acquire_warm_pool(login_name, sid, backend_kwargs)
             if self._evict_one is None:
                 break
             if not await self._evict_one():
@@ -200,9 +207,7 @@ class ContainerPool:
                 self._drop_waiter(waiter)
             raise
         POOL_QUEUE_WAIT.observe(time.monotonic() - start)
-        if settings.session_runtime == "warm_pool":
-            return await self._acquire_warm_pool(login_name, sid, backend_kwargs)
-        return self._build(login_name, sid, backend_kwargs)
+        return await self._acquire_warm_pool(login_name, sid, backend_kwargs)
 
     async def release(self, sid: Any) -> None:
         """释放 sid 槽位；空出的槽交给队首。"""
@@ -241,7 +246,7 @@ class ContainerPool:
         except BaseException:
             # 槽位已在本方法入口（或队列授予时）占上 —— warm pool 获取
             # 失败（超时/取消）必须归还，否则幽灵会话永久吃掉
-            # max_live_sessions（首次准入与队列授予两条路径共用此兜底）。
+            # 首次准入与队列授予两条路径共用此兜底。
             self._free_slot(sid)
             raise
         try:
@@ -266,31 +271,11 @@ class ContainerPool:
         if self.login_name_slot_count(login_name) >= settings.tenant_max_concurrent:
             POOL_REJECTED.labels(reason="tenant_quota").inc()
             raise LoginQuotaExceeded("并发会话配额超限")
-        if len(self._slots) < settings.max_live_sessions:
+        if len(self._slots) < effective_max_live_sessions():
             self._slots[sid] = login_name
             POOL_BACKENDS_LIVE.inc()
             return True
         return False
-
-    def _build(
-        self, login_name: str, sid: str, backend_kwargs: dict[str, Any]
-    ) -> BackendRuntime:
-        """构建 backend（不启动）；失败时归还槽位。"""
-        try:
-            # session_type 解析为技能注入清单（backend 侧 put_archive 在
-            # 容器 start() 之前注入，见 app/runtime/container.py）。
-            session_type = backend_kwargs.pop("session_type", None)
-            skill_names = resolve_skill_names(session_type) if session_type else None
-            # env_overrides 仅由 warm_pool 消费（经 /activate 注入容器
-            # env_vars）；一次性容器模式从 backend 自身 environ 派生环境。
-            backend_kwargs.pop("env_overrides", None)
-            return make_backend(
-                sid=sid, login_name=login_name,
-                skill_names=skill_names, **backend_kwargs,
-            )
-        except BaseException:
-            self._free_slot(sid)
-            raise
 
     def _free_slot(self, sid: str) -> None:
         if self._slots.pop(sid, None) is None:
@@ -300,7 +285,7 @@ class ContainerPool:
 
     def _grant_from_queue(self) -> None:
         """将空闲容量交给队首（严格 FIFO，跳过已取消 waiter）。"""
-        while self._queue and len(self._slots) < settings.max_live_sessions:
+        while self._queue and len(self._slots) < effective_max_live_sessions():
             waiter = self._queue.popleft()
             POOL_QUEUE_DEPTH.dec()
             if waiter.future.cancelled() or waiter.future.done():

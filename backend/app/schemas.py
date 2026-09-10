@@ -229,12 +229,9 @@ class SkillTypeInfo(BaseModel):
 class HealthResponse(BaseModel):
     status: str
     db: str
-    # P1-3 可观测字段：服务版本（pyproject source of truth）、容器内 oh
-    # 二进制路径、会话运行时（warm_pool/container）——实况验收/排障时
-    # 可直接从 healthz 读取。
+    # P1-3 可观测字段：服务版本（pyproject source of truth）——实况验收/
+    # 排障时可直接从 healthz 读取。
     version: str
-    openharness_bin: str
-    runtime: str
 
 
 class ReadyResponse(BaseModel):

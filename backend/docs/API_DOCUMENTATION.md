@@ -35,7 +35,7 @@
 | --- | --- | --- |
 | 用户每日配额 | 每用户每日（UTC 日历日）最多创建 `TENANT_MAX_DAILY`（默认 `200`）个会话；设为 `0` 关闭 | `403` `{"code": "daily_quota_exceeded", "message": "今日会话配额已用尽"}` |
 | 用户并发配额 | 每用户最多 `TENANT_MAX_CONCURRENT`（默认 `1`）个 live 会话。**创建时自动让位**：配额满时先尝试停用本用户最久空闲的 live 会话（`yield_for_login`，快照可恢复为 COLD）并重试一次；无可让位（如旧会话正在执行 turn）才拒绝 | `429` `{"detail": "并发会话配额已用尽"}` |
-| 节点容量 | 单节点最多 `MAX_LIVE_SESSIONS`（默认 `16`）个 live 后端（warm_pool 池容量 = `WARM_POOL_SIZE` 默认 3）。满时进入 FIFO 准入队列（`POOL_QUEUE_SIZE` 默认 `32`，等待上限 `POOL_QUEUE_TIMEOUT` 默认 `15s`）；`POOL_QUEUE_SIZE=0` 时退化为快速失败 | `503` + `Retry-After` 头（队满/超时）或 `503` `{"detail": "节点容量已满"}` |
+| 节点容量 | 单节点最多 `WARM_POOL_SIZE`（默认 `3`，container 模式固定 `16`）个 live 后端 —— 准入上限与池容量自动一致，无独立配置。满时进入 FIFO 准入队列（`POOL_QUEUE_SIZE` 默认 `32`，等待上限 `POOL_QUEUE_TIMEOUT` 默认 `15s`）；`POOL_QUEUE_SIZE=0` 时退化为快速失败 | `503` + `Retry-After` 头（队满/超时）或 `503` `{"detail": "节点容量已满"}` |
 | 后端启动失败 | oh 进程/容器无法拉起（如模型网关凭证缺失） | `503` `{"code": "backend_start_failed", "message": "..."}` |
 
 > `LoginQuotaExceeded`（并发满且无法让位）在 WS 恢复路径表现为 `error` 帧 `code=QUOTA_EXCEEDED` + close `3001`（见 §3.1）。
@@ -380,11 +380,11 @@ Router 前缀：`/v1/sessions`，tag：`sessions`。**所有端点需要 `X-User
 
 ### 2.9 会话激活 / 停用（预暖池）
 
-预暖池模式（`SESSION_RUNTIME=warm_pool`，默认）下，会话容器常驻池中；COLD 会话复活与 LIVE 会话释放通过以下两个端点显式管理：
+预暖池模式下，会话容器常驻池中；COLD 会话复活与 LIVE 会话释放通过以下两个端点显式管理：
 
 #### POST `/v1/sessions/{sid}/activate`
 
-- **说明**：激活 COLD 会话——从 MinIO 加载工作空间并分配预暖池容器（process/container 模式下降级为普通 rehydrate）。返回更新后的 `SessionResponse`（含 `ws_url`）。
+- **说明**：激活 COLD 会话——从 MinIO 加载工作空间并分配预暖池容器。返回更新后的 `SessionResponse`（含 `ws_url`）。
 - **幂等**：会话已在 supervisor 中存活时直接返回当前元数据。
 
 | 状态码 | 含义 |
@@ -671,7 +671,7 @@ Tag：`health`。**均豁免身份校验**（中间件直接放行）。
 | `status` | string | `ok` 或 `degraded` |
 | `db` | string | `ok` / `error` |
 | `live_sessions` | integer | 本节点 live 会话数 |
-| `capacity` | integer | 本节点容量（`MAX_LIVE_SESSIONS`，默认 16） |
+| `capacity` | integer | 本节点容量（warm_pool 模式 = `WARM_POOL_SIZE`；container 模式固定 16） |
 
 #### 响应示例
 

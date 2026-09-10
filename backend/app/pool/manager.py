@@ -330,8 +330,7 @@ class WarmPool:
             env_list.append(f"MODEL_OPTIONS={all_models}")
         # Qwen 语音服务透传：QwenTTS 克隆 TTS / QwenASR 远端转写变量原样透传
         # （含空值——技能侧"非空即启用"判定与未设置语义等价）。真正消费者是
-        # 容器内 oh 进程 spawn 的技能脚本（tts.mjs / qwenasr.mjs），与
-        # runtime/container.py::_ENV_PASSTHROUGH_PREFIXES 保持同前缀。
+        # 容器内 oh 进程 spawn 的技能脚本（tts.mjs / qwenasr.mjs）。
         for key, value in os.environ.items():
             if key.startswith(("QWENTTS_", "QWENASR_")):
                 env_list.append(f"{key}={value}")
@@ -362,8 +361,7 @@ class WarmPool:
                 "PidsLimit": settings.container_pids_limit,
                 # Chrome headless-shell 渲染视频帧需要充足的 /dev/shm：
                 # Docker 默认仅 64MB，池容器此前未设置导致 oh 被动辄
-                # SIGKILL（exit=-9，视频任务十余秒即被杀）。与
-                # runtime/container.py（一次性容器路径）的 1GB 对齐。
+                # SIGKILL（exit=-9，视频任务十余秒即被杀）。
                 "ShmSize": 1024 ** 3,
                 # 用 daemon 内建 tini（docker-init）作 PID 1：oh 被 SIGKILL 时
                 # 其 spawn 的 Chrome/ffmpeg/node 变孤儿并被 PID 1 收养，而

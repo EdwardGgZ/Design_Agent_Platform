@@ -24,10 +24,9 @@ from app.core.credentials import resolve_provider_credential  # noqa: F401
 
 # ── 运行时（重导出自 app.runtime）─────────────────────────────────
 from app.runtime.factory import (  # noqa: F401
-    BackendRuntime, make_backend,
+    BackendRuntime,
     BackendProcessError, BACKEND_START_FAILED_CODE, derive_session_id,
 )
-from app.runtime.container import OhBackendContainer, reclaim_orphan_containers  # noqa: F401
 
 # ── 预暖池（重导出自 app.pool）────────────────────────────────────
 from app.pool.manager import WarmPool, PoolSlot, PoolSlotState, get_warm_pool  # noqa: F401

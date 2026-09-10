@@ -59,18 +59,17 @@ async def lifespan(app: FastAPI):
     except Exception as exc:
         logger.warning("启动收敛跳过: %s", exc)
 
-    # 预暖池：服务启动即预热 N 个容器（warm_pool 模式）。
+    # 预暖池：服务启动即预热 N 个容器。
     # 三技能模块共用同一池，启动后便常驻容器，无需首个会话触发。
     warm_pool_ref = None
-    if settings.session_runtime == "warm_pool":
-        try:
-            from app.pool.manager import get_warm_pool
+    try:
+        from app.pool.manager import get_warm_pool
 
-            warm_pool_ref = await get_warm_pool()
-            logger.info("预热池已启动（%d 个容器常驻）", settings.warm_pool_size)
-        except Exception as exc:
-            logger.warning("预热池初始化失败，将退化为首个会话懒加载: %s", exc)
-            warm_pool_ref = None
+        warm_pool_ref = await get_warm_pool()
+        logger.info("预热池已启动（%d 个容器常驻）", settings.warm_pool_size)
+    except Exception as exc:
+        logger.warning("预热池初始化失败，将退化为首个会话懒加载: %s", exc)
+        warm_pool_ref = None
 
     # 会话日志保留：启动清理一次 + 每 24h 定期清理（删除超过保留天数的
     # data/logs/*.log，best-effort）。保留判定按文件最后修改时间，活跃

@@ -60,9 +60,7 @@ class Settings(BaseSettings):
     s3_secret_key: str | None = None
 
     # ── oh CLI ──
-    # 一次性会话容器内的 oh 真二进制：技能统一由 backend 在容器 start()
-    # 之前打包注入（见 app/runtime/container.py / app/pool/skills.py）。
-    session_container_oh_bin: str = "/opt/venv/bin/oh"
+    # 技能统一由 backend 在容器 start() 之前打包注入（见 app/pool/skills.py）。
     skills_root: str = "/skills"
     # 注入 oh 子进程的 API Key（服务端固定注入，非用户控制）
     agent_api_key: SecretStr | None = None
@@ -70,8 +68,6 @@ class Settings(BaseSettings):
     global_settings_path: Path = Path.home() / ".openharness" / "settings.json"
 
     # ── 会话生命周期 ──
-    # 节点最大活跃会话数
-    max_live_sessions: int = 16
     # 零 WebSocket 连接后的空闲宽限期（秒），超时后驱逐到 COLD。
     # 默认退出会话即释放容器（方便其他用户排队进入）：前端离开页面会主动
     # deactivate（立即释放），本值仅作兜底（直接关标签页 / 断网 / 前端失效）。
@@ -147,14 +143,9 @@ class Settings(BaseSettings):
     # MinIO 客户端 TLS 开关（compose 内部为 HTTP）
     minio_secure: bool = False
 
-    # ── 后端运行时 ──
-    # 会话运行时模式：warm_pool（默认，pool.admission 直接构造）/
-    # container（工厂构建的一次性容器）
-    session_runtime: str = "warm_pool"
-    # 会话容器镜像
+    # ── 预暖容器池（唯一运行模式）──
+    # 会话容器镜像（池容器由它创建，绝不重建）
     session_image: str = "design-agent-platform:latest"
-
-    # ── 预暖容器池（session_runtime = warm_pool）──
     # 预暖容器数量，最大并发活跃会话数等于池大小
     warm_pool_size: int = 3
     # 容器所属 Docker 网络（须与 compose 项目网络名一致：{project}_default）

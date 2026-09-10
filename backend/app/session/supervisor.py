@@ -190,7 +190,10 @@ class SessionSupervisor(TurnHandler):
 
     @property
     def capacity(self) -> int:
-        return settings.max_live_sessions
+        # 准入上限与物理容量自动一致：warm_pool = 池容器数（见 pool.admission）
+        from app.pool.admission import effective_max_live_sessions
+
+        return effective_max_live_sessions()
 
     # --- 创建会话 ------------------------------------------------------------
 
@@ -266,10 +269,8 @@ class SessionSupervisor(TurnHandler):
             permission_mode=permission_policy,
             # 统一传递 derive 快照 id（H4）：warm_pool 容器内 OH_SESSION_ID /
             # MinIO 存档 key 均以此为准，与 rehydrate 路径（live.session_id）
-            # 一致，避免同一会话两套存档前缀。container 模式非 resume 时不
-            # 携带——build_command 依据 session_id 非 None 注入 --resume，
-            # 全新会话会因 "Session not found" 启动失败。
-            session_id=session_id if settings.session_runtime == "warm_pool" else None,
+            # 一致，避免同一会话两套存档前缀。
+            session_id=session_id,
             # merged_extra_args 含 --model 及网关注入的 --base-url/--api-key/
             # --api-format，池子 oh 需要它们才能拿到凭据并路由模型
             extra_args=merged_extra_args or [],
@@ -523,26 +524,16 @@ class SessionSupervisor(TurnHandler):
         proc = backend
         if proc is None:
             # 恢复/重注水路径：会话 ID 统一使用 live.session_id（derive
-            # 值）——warm_pool 模式下容器内 OH_SESSION_ID / MinIO 存档 key /
-            # --resume 均以此为准（admission 优先取 backend_kwargs 的
-            # session_id），与 create 路径保持一致，避免存档 key 错位。
-            # 容器运行时仅在 resume 时携带 --resume（build_command 依据
-            # session_id 非 None 注入），全新会话传 --resume 会因
-            # "Session not found" 启动失败，因此非 resume 不传。
-            resume_session_id = live.session_id if (
-                resume or settings.session_runtime == "warm_pool"
-            ) else None
-            # 运行时工厂（WS-C、D3）位于池之后：SESSION_RUNTIME
-            # 选择 warm_pool（默认，admission 直接构造 WarmPoolBackend）
-            # 或每会话一个一次性容器。
-            # env_overrides 由 warm_pool 消费（经 /activate 注入容器
-            # env_vars）；一次性容器从 backend 自身 environ 派生环境。
+            # 值）——容器内 OH_SESSION_ID / MinIO 存档 key / --resume 均
+            # 以此为准（admission 优先取 backend_kwargs 的 session_id），
+            # 与 create 路径保持一致，避免存档 key 错位。
+            # env_overrides 经 /activate 注入容器 env_vars。
             proc = await self.pool.acquire(
                 live.login_name,
                 live.sid,
                 cwd=live.cwd,
                 permission_mode=live.permission_policy,
-                session_id=resume_session_id,
+                session_id=live.session_id,
                 extra_args=live.extra_args,
                 session_type=live.session_type.value if live.session_type else "unknown",
                 env_overrides=self._backend_env(live.login_name, live.session_id),
@@ -570,7 +561,7 @@ class SessionSupervisor(TurnHandler):
 
         await log_stream.log_event(
             str(live.sid), "info",
-            f"[lifecycle] backend process started (runtime={settings.session_runtime})",
+            "[lifecycle] backend process started (runtime=warm_pool)",
         )
 
         live.adapter = adapter
@@ -848,19 +839,25 @@ class SessionSupervisor(TurnHandler):
 
         与 ``close`` 一致，停用后从注册表移除该会话：后续 WS resume /
         REST activate 均走 re-arm（create_session_from_existing）路径重建。
+
+        摘除注册表先于拆除（顺序语义）：摘除后，拆除期间（存档 + 容器
+        reset/归还，秒级）切回本会话的 WS resume 走「本地无会话 + resume」
+        的干净 re-arm —— 新 live 独立注册、acquire 排队等旧槽位归还（FIFO），
+        与拆除中的旧 live 互不影响。
         """
         live = self.get(sid)
         # 切换即终止：执行中的轮次先按「用户主动中断」语义定格（INTERRUPTED +
         # recovered_context 落库，恢复会话时自动注入续接上下文），再优雅拆除；
         # 无进行中轮次时为无操作（interrupt 自带 RUNNING 守卫）。
+        # interrupt 依赖注册表查找（内部 get），必须在摘除之前执行。
         if live.busy:
             try:
                 await self.interrupt(sid)
             except SessionNotFound:
                 # 已 COLD（adapter 已拆）：无需中断，_evict 同样为无操作。
                 pass
-        await self._evict(live)
         self.remove_live_session(live.sid)
+        await self._evict(live)
 
     async def yield_for_login(self, login_name: str) -> int:
         """新建自动让位（tenant_max_concurrent=1）：停用该登录名全部空闲
@@ -1391,16 +1388,6 @@ class SessionSupervisor(TurnHandler):
         removed to bound disk growth.
         """
         cleaned = 0
-        # 容器模式孤儿回收（D6）：在最终 stage-out（④）之后，
-        # 强制删除本节点上没有活跃会话的会话容器。
-        if settings.session_runtime == "container":
-            try:
-                from app.runtime.container import reclaim_orphan_containers
-
-                active = {str(s.sid) for s in self._sessions.values() if s.is_live()}
-                await reclaim_orphan_containers(active)
-            except Exception as exc:
-                log.warning("orphan container reclaim failed: %s", exc)
         root = Path(settings.workspace_root)
         if not root.exists():
             return 0
