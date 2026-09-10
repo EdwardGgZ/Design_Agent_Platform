@@ -19,9 +19,9 @@ export const api = ky.create({
     beforeRequest: [
       (request) => {
         const { guipUser } = useAuthStore.getState();
-        // GUIP 用户身份头（内网环境真实值，dev 时为降级默认值）。
-        // initGuipUser 在 mount 前保证非空（四级降级），此处兜底注入
-        // 默认值，确保后端依赖（缺失 401）永远拿到非空身份（对齐 ppt_agent）。
+        // GUIP 用户身份头（内网环境真实值；URL ?User=xxx 时为显式指定的登录名）。
+        // 拿不到身份就不再降级 'local-dev'：不带该头，由后端直接 401 ——
+        // 宁可拒绝服务，也不用假身份建会话造成数据归属错乱。
         //
         // 只放 loginName：请求头值按规范只能是 ISO-8859-1（单字节），
         // 中文姓名 / 机构名 set 进 Headers 会被 Chromium 直接拒绝
@@ -29,7 +29,8 @@ export const api = ky.create({
         // beforeRequest 抛出后请求根本发不出去（会话列表拉不到、页面空白）。
         // 这两个中文身份字段改随「创建会话」的 JSON body 传递
         // （SessionCreateRequest.user_name / linked_org_name）。
-        request.headers.set('X-User-Login-Name', guipUser?.loginName || 'local-dev');
+        const loginName = guipUser?.loginName;
+        if (loginName) request.headers.set('X-User-Login-Name', loginName);
       },
     ],
     afterResponse: [

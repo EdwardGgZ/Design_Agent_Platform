@@ -6,8 +6,8 @@
 // - 写入 authStore 供全局使用
 //
 // 外网 / 本地开发（无 GUIP SDK）：
-// - 从 URL 参数 ?User=xxx 读取用户标识
-// - 降级默认值 "local-dev"
+// - 从 URL 参数 ?User=xxx 读取用户标识（优先级高于 GUIP：带参数即以该身份进入）
+// - 拿不到身份不再降级 "local-dev"：空身份由入口阻断（见 main.tsx）
 //
 // guwpToken 不传递到后端（它不是固定的，后端不需要它）。
 //
@@ -113,8 +113,10 @@ interface AuthState {
   guipUser: GuipUserInfo | null;
   /** GUIP 初始化是否已完成。 */
   guipReady: boolean;
-  /** 写入 GUIP 用户信息。 */
+  /** 写入 GUIP 用户信息（persist 自动落盘，覆盖本机旧身份）。 */
   setGuipUser: (user: GuipUserInfo) => void;
+  /** 清除本机身份（清 localStorage 并置空 store）：换人 / 身份串号时手动兜底。 */
+  clearGuipUser: () => void;
   markGuipReady: () => void;
 }
 
@@ -124,6 +126,8 @@ export const useAuthStore = create<AuthState>()(
       guipUser: null,
       guipReady: false,
       setGuipUser: (user) => set({ guipUser: user }),
+      // 置空即写盘：persist 会把空身份落盘，本机残留的旧身份随之清除
+      clearGuipUser: () => set({ guipUser: null }),
       markGuipReady: () => set({ guipReady: true }),
     }),
     {
@@ -167,27 +171,38 @@ async function fetchGuipInfo(): Promise<GuipGlobalInfo | null> {
 
 /**
  * 引导初始化：解析用户身份并写入 store（persist 自动落盘 localStorage）。
- * 优先级：GUIP 实时信息 > URL ?User=xxx > localStorage 持久化 > 默认 'local-dev'。
- * 参考 ppt_agent：mount 前完成身份初始化，避免首帧缺用户信息。
+ * 优先级：URL ?User=xxx > GUIP 实时信息 > localStorage 持久化。
+ *
+ * 不再降级 'local-dev'：三个来源都拿不到就是没有身份（loginName 为空），
+ * 由 main.tsx 阻断挂载、请求不带身份头（后端 401）。宁可拒绝服务，也不
+ * 用假身份建会话造成数据归属错乱。
+ *
+ * 覆盖语义：只要解析出身份就 setGuipUser 覆盖写盘——本机残留的旧身份
+ * （换人 / 换账号 / 旧的错误 GUIP 数据）会被立即顶掉，不会一直留着。
  */
 export async function initGuipUser(): Promise<void> {
   const { setGuipUser, markGuipReady, guipUser: persisted } = useAuthStore.getState();
 
-  // 1. GUIP 实时信息（内网环境每次启动仍可获取，最权威）
-  const rawInfo = await fetchGuipInfo();
-  const base = extractUserInfo(rawInfo);
-
-  // 2. GUIP 未返回 loginName → URL ?User=xxx（外网/dev 显式指定）
-  if (!base.loginName) {
-    const urlUser = parseUrlUser();
-    if (urlUser) {
-      base.loginName = urlUser;
-      base.userName = urlUser;
-    }
+  // 1. URL ?User=xxx 最高优先级：显式指定即直接以该身份进入（不等 GUIP，
+  //    省掉 1.5s 探测、首屏更快），并覆盖 localStorage 清掉本机残留身份。
+  const urlUser = parseUrlUser();
+  if (urlUser) {
+    const user: GuipUserInfo = {
+      ...extractUserInfo(null),
+      loginName: urlUser,
+      userName: urlUser,
+    };
+    setGuipUser(user);
+    markGuipReady();
+    logIdentity('URL ?User=', user);
+    return;
   }
 
-  // 3. 仍为空 → 复用 localStorage 持久化的用户（刷新后身份不丢失）
-  if (!base.loginName && persisted) {
+  // 2. GUIP 实时信息（内网环境权威来源）
+  const base = extractUserInfo(await fetchGuipInfo());
+
+  // 3. GUIP 未返回 → 复用 localStorage 持久化的用户（刷新后身份不丢失）
+  if (!base.loginName && persisted?.loginName) {
     base.loginName = persisted.loginName;
     base.userName = persisted.userName || persisted.loginName;
     base.userCode = persisted.userCode;
@@ -198,18 +213,16 @@ export async function initGuipUser(): Promise<void> {
     base.bbosBranchCode = persisted.bbosBranchCode;
   }
 
-  // 4. 仍然为空 → 最终降级默认值
-  if (!base.loginName) {
-    base.loginName = 'local-dev';
-    base.userName = 'local-dev';
-  }
-
+  // 4. 三个来源都没有 → 写入空身份（同时清掉持久化残留），由入口阻断
   const user: GuipUserInfo = { ...base };
   setGuipUser(user);
   markGuipReady();
+  logIdentity(user.loginName ? 'GUIP' : '无身份', user);
+}
 
-  // 诊断日志（对齐 ppt_agent）：字段名与内网 GUIP 下发一致，便于排查身份问题
-  console.log('[User] initialized:', user.loginName);
+/** 诊断日志（对齐 ppt_agent）：字段名与内网 GUIP 下发一致，便于排查身份问题。 */
+function logIdentity(source: string, user: GuipUserInfo): void {
+  console.log(`[User] initialized (${source}):`, user.loginName || '（空）');
   console.log('  userId             :', user.userId || '（空）');
   console.log('  userCode (柜员号)   :', user.userCode || '（空）');
   console.log('  userName (姓名)    :', user.userName || '（空）');

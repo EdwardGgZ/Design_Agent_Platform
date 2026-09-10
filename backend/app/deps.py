@@ -33,8 +33,9 @@ async def get_guip_user_info(request: Request) -> GuipUserInfo:
     """从 HTTP 请求头提取用户身份。
 
     参考 ppt_agent：login_name 由前端统一获取后经头传递，后端信任该值并
-    按此维度隔离数据。空值直接拒绝（401）——前端 initGuipUser 保证
-    GUIP / URL / localStorage / 'local-dev' 四级降级后必有非空值。
+    按此维度隔离数据。空值直接拒绝（401）——前端 initGuipUser 按
+    URL ?User= > GUIP 实时 > localStorage 三级解析，都拿不到就是无身份
+    （不再降级 'local-dev' 假身份），此时请求不带头、由本依赖 401 拒绝。
 
     其余 GUIP 用户参数（user_name / linked_org_name）由创建会话的 body
     传递；X-User-Name / X-Linked-Org-Name 头仅作旧客户端兜底。

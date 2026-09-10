@@ -4,9 +4,9 @@
 //
 // 用户身份初始化（参考 ppt_agent bootstrap）：
 // - 内网环境：GuipAPI.xc2.js → globalInfo() / promise.globalInfo() 解析用户信息
-// - 外网 / dev 环境：URL 参数 ?User=xxx 获取用户标识
+// - 外网 / dev 环境：URL 参数 ?User=xxx 获取用户标识（优先级高于 GUIP）
 // - localStorage 持久化的 guipUser（refresh 后身份不丢失）
-// - 降级默认值 "local-dev"
+// - 三者都拿不到 → 无身份，阻断挂载（不再降级 "local-dev" 假身份）
 // - guwpToken 不传递到后端（它不是固定的）
 
 import { StrictMode } from 'react';
@@ -17,15 +17,23 @@ import { createRoot } from 'react-dom/client';
 // 反被 demo.css 覆盖（曾导致 modules/home/index.css 的 background-color 失效）。
 import './index.css';
 import { App } from './App';
-import { initGuipUser } from './store/authStore';
+import { IdentityMissing } from './shared/IdentityMissing';
+import { initGuipUser, useAuthStore } from './store/authStore';
 
-// 先获取用户身份（GUIP 实时信息优先，持久化兜底），再挂载 UI，
+// 先获取用户身份（URL ?User= > GUIP 实时 > 本地持久化），再挂载 UI，
 // 避免首帧即缺用户信息、guipReady 未就绪导致 WS/API 请求缺少身份头。
 async function bootstrap(): Promise<void> {
   await initGuipUser();
 
   const container = document.getElementById('root');
   if (!container) throw new Error('missing #root element');
+
+  // 无身份：不挂载应用——否则所有请求都缺身份头（后端 401）、且可能以
+  // 假身份建会话。改为阻断页 + 一键清理本机身份缓存（换人/串号时兜底）。
+  if (!useAuthStore.getState().guipUser?.loginName) {
+    createRoot(container).render(<IdentityMissing />);
+    return;
+  }
 
   createRoot(container).render(
     <StrictMode>

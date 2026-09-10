@@ -129,8 +129,10 @@ export async function submitTurnRest(
  * 身份经 ?user_login= 传递（后端 deps.py 对无头请求的回退，同 WS 模式）。
  */
 export function artifactUrl(sid: string, turnIndex: number): string {
-  const login = useAuthStore.getState().guipUser?.loginName || 'local-dev';
-  return `${API_BASE_PATH}/v1/sessions/${sid}/turns/${turnIndex}/artifact?user_login=${encodeURIComponent(login)}`;
+  // 无身份时不带 user_login：让后端按 401 拒绝，而不是用 'local-dev' 假身份取他人产物
+  const login = useAuthStore.getState().guipUser?.loginName;
+  const qs = login ? `?user_login=${encodeURIComponent(login)}` : '';
+  return `${API_BASE_PATH}/v1/sessions/${sid}/turns/${turnIndex}/artifact${qs}`;
 }
 
 /** 视频内嵌播放 URL（mode=stream 走服务端流式，避免 302 CORS，支持 Range）。 */
@@ -143,9 +145,12 @@ export function artifactStreamUrl(sid: string, turnIndex: number): string {
  * 预览用 mode=stream，下载不带 mode（attachment）。
  */
 export function savedArtifactUrl(sid: string, turnIndex: number, mode?: 'stream' | 'source'): string {
-  const login = useAuthStore.getState().guipUser?.loginName || 'local-dev';
-  const qs = mode ? `&mode=${mode}` : '';
-  return `${API_BASE_PATH}/v1/sessions/${sid}/turns/${turnIndex}/artifact/saved?user_login=${encodeURIComponent(login)}${qs}`;
+  const login = useAuthStore.getState().guipUser?.loginName;
+  const parts: string[] = [];
+  if (login) parts.push(`user_login=${encodeURIComponent(login)}`);
+  if (mode) parts.push(`mode=${mode}`);
+  const qs = parts.length ? `?${parts.join('&')}` : '';
+  return `${API_BASE_PATH}/v1/sessions/${sid}/turns/${turnIndex}/artifact/saved${qs}`;
 }
 
 /** 收藏产物内嵌预览 URL。 */

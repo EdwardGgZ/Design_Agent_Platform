@@ -24,9 +24,10 @@ session-service 会话通道**：
 - **SessionServiceAdapter**（`src/platform/sessionServiceAdapter.ts`）：三个能力域
   复用同一真实会话适配器，仅产物媒体类型不同（`text/html` / `image/svg+xml` /
   `video/mp4`）——会话创建、WS 流式对话、轮次历史、产物预览、审批流全部同构。
-- **认证与身份**：登录名经 GUIP SDK / URL `?User=xxx` / localStorage 四级降级
-  获取（`initGuipUser`），只注入 `X-User-Login-Name` 头（中文姓名 / 机构名不能
-  进头，改随创建会话 body 传递）；401 自动回认证页。WS 握手无法携带自定义头，
+- **认证与身份**：登录名按 URL `?User=xxx` > GUIP SDK > localStorage 三级解析
+  （`initGuipUser`），只注入 `X-User-Login-Name` 头（中文姓名 / 机构名不能
+  进头，改随创建会话 body 传递）；三者都拿不到即无身份，入口阻断挂载且不发
+  请求（不再降级 `local-dev`）。WS 握手无法携带自定义头，
   登录名走 query param 拼接。
 - **WS 协议层**（`src/ws/`）：流式帧渲染（delta / tool_start / tool_end /
   todo / approval_request / turn_complete / turn_error）、断线重连（带

@@ -23,7 +23,7 @@
 - **WebSocket 鉴权方式**：浏览器 WS 握手无法自定义请求头，身份走查询参数 `?user_login=<login_name>`（必填，`min_length=1`）。归属不匹配时发送 `error` 帧后以关闭码 `3003` 关闭连接。
 - **数据隔离**：所有会话按 `login_name` 维度隔离（列表过滤、详情/轮次/产物/收藏的归属校验）；访问他人会话一律 `404`（不泄露存在性），收藏类接口为 `403`。
 - **豁免路径**：`/healthz`、`/readyz`、`/metrics`（中间件直接放行，无身份要求）。
-- **前端职责**：`login_name` 由前端统一获取并注入（GUIP SDK / URL `?User=xxx` / localStorage / `'local-dev'` 四级降级，`initGuipUser` 保证非空），后端不做 body 兜底。
+- **前端职责**：`login_name` 由前端统一获取并注入（URL `?User=xxx` > GUIP SDK > localStorage 三级解析），**不再降级 `'local-dev'`**：三者都拿不到即视为无身份，前端阻断挂载、请求不带身份头，后端返回 401。后端不做 body 兜底。
 
 ### 1.2 CORS
 
