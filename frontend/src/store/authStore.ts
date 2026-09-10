@@ -7,15 +7,14 @@
 //
 // 外网 / 本地开发（无 GUIP SDK）：
 // - 从 URL 参数 ?User=xxx 读取用户标识（优先级高于 GUIP：带参数即以该身份进入）
-// - 拿不到身份不再降级 "local-dev"：空身份由入口阻断（见 main.tsx）
+// - 两者都不可用 = 无身份：空身份由入口阻断（见 main.tsx）
 //
 // guwpToken 不传递到后端（它不是固定的，后端不需要它）。
 //
-// 身份不落盘（对齐 ppt_agent）：
+// 身份不落盘：
 // - guipUser 是纯内存 state，刷新 / 重开标签页即清空
 // - 每次页面加载由 initGuipUser 实时重新解析（URL ?User= > GUIP globalInfo）
-// - 不存在跨会话的身份缓存：换人 / 换账号不会串号，「不带参数还能用之前的
-//   身份」无从发生；旧版本 localStorage 里的身份残留启动时移除（见 purge）
+// - 不存在跨会话的身份缓存：换人 / 换账号不会串号
 
 import { create } from 'zustand';
 
@@ -93,14 +92,12 @@ export function extractUserInfo(info: GuipGlobalInfo | null | undefined): Omit<G
 }
 
 /**
- * 旧版身份持久化的 localStorage 键。
- * 历史包袱：早期版本把身份写进 localStorage（永久留存，关浏览器也不清），
- * 导致「不带参数还一直能用之前的身份 / 换人串号」。现身份已改为纯内存、
- * 每次启动实时解析（对齐 ppt_agent），启动时移除遗留键做一次性清理。
+ * 历史身份存储键（localStorage）：身份现已纯内存化，此函数仅在启动时
+ * 移除可能残留的旧存储，防止其被任何路径读到。
  */
 export const LEGACY_AUTH_STORAGE_KEY = 'design-agent-auth';
 
-/** 迁移清理：移除旧版 localStorage 里的身份残留（模块加载时执行一次）。 */
+/** 移除 localStorage 中可能残留的身份存储（模块加载时执行一次）。 */
 function purgeLegacyLocalAuth(): void {
   try {
     localStorage.removeItem(LEGACY_AUTH_STORAGE_KEY);
@@ -145,7 +142,7 @@ export const useAuthStore = create<AuthState>()((set) => ({
   markGuipReady: () => set({ guipReady: true }),
 }));
 
-// 模块加载即清理旧版 localStorage 遗留身份（应用启动早于任何身份解析）
+// 模块加载即清理 localStorage 中可能残留的身份键（应用启动早于任何身份解析）
 purgeLegacyLocalAuth();
 
 /**
@@ -182,9 +179,9 @@ async function fetchGuipInfo(): Promise<GuipGlobalInfo | null> {
  * 引导初始化：每次页面加载实时解析身份并写入内存 store（不落盘）。
  * 优先级：URL ?User=xxx > GUIP 实时信息。
  *
- * 不再降级 'local-dev'：两个来源都拿不到就是没有身份（loginName 为空），
- * 由 main.tsx 阻断挂载、请求不带身份头（后端 401）。宁可拒绝服务，也不
- * 用假身份建会话造成数据归属错乱。
+ * 两来源都拿不到就是没有身份（loginName 为空）：由 main.tsx 阻断挂载、
+ * 请求不带身份头（后端 401）。宁可拒绝服务，也不用假身份建会话造成
+ * 数据归属错乱。
  */
 export async function initGuipUser(): Promise<void> {
   const { setGuipUser, markGuipReady } = useAuthStore.getState();

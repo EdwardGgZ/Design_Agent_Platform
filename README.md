@@ -141,7 +141,7 @@ docker compose -f docker-compose-gateway.yml up -d
 | CORS | `CORS_ORIGINS` | 允许的跨域来源（逗号分隔）；compose 部署前端经 nginx 同源反代，通常无需配置 |
 | 会话超时 | `TURN_TIMEOUT_SECONDS` | 单轮超时（默认 2700s = 45 分钟；设计技能完整轮次常超 15 分钟，不宜调低） |
 | 热更新 | `HOST_SKILLS_DIR` / `HOST_BACKEND_DIR` | 可选（留空即可）：后端启动自动从自身容器挂载反查 compose 解析出的宿主绝对路径，挂载到池容器覆盖镜像内置代码/技能（`/skills`、`/opt/design-agent-backend`），改代码即时生效；仅当 compose 布局特殊时才需显式指定路径 |
-| 预暖池 | `SESSION_RUNTIME`（`warm_pool` 默认）/ `WARM_POOL_SIZE`（默认 3）/ `WARM_POOL_NETWORK` | 预暖容器数量即最大并发活跃会话数 |
+| 预暖池 | `WARM_POOL_SIZE`（默认 3）/ `WARM_POOL_NETWORK` | 预暖容器数量即最大并发活跃会话数 |
 
 ## 本地开发（不构建镜像）
 

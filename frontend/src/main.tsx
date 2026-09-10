@@ -6,7 +6,7 @@
 // - 内网环境：GuipAPI.xc2.js → globalInfo() / promise.globalInfo() 解析用户信息
 // - 外网 / dev 环境：URL 参数 ?User=xxx 获取用户标识（优先级高于 GUIP）
 // - 身份纯内存不落盘：每次页面加载实时重新解析（对齐 ppt_agent）
-// - 三者都拿不到 → 无身份，阻断挂载（不再降级 "local-dev" 假身份）
+// - 两者都拿不到 → 无身份，阻断挂载（身份必须来自 GUIP 或显式参数）
 // - guwpToken 不传递到后端（它不是固定的）
 
 import { StrictMode } from 'react';

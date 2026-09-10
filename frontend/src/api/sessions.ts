@@ -129,7 +129,7 @@ export async function submitTurnRest(
  * 身份经 ?user_login= 传递（后端 deps.py 对无头请求的回退，同 WS 模式）。
  */
 export function artifactUrl(sid: string, turnIndex: number): string {
-  // 无身份时不带 user_login：让后端按 401 拒绝，而不是用 'local-dev' 假身份取他人产物
+  // 无身份时不带 user_login：由后端按 401 拒绝（不带身份的请求不返回数据）
   const login = useAuthStore.getState().guipUser?.loginName;
   const qs = login ? `?user_login=${encodeURIComponent(login)}` : '';
   return `${API_BASE_PATH}/v1/sessions/${sid}/turns/${turnIndex}/artifact${qs}`;

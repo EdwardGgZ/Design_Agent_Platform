@@ -20,8 +20,8 @@ export const api = ky.create({
       (request) => {
         const { guipUser } = useAuthStore.getState();
         // GUIP 用户身份头（内网环境真实值；URL ?User=xxx 时为显式指定的登录名）。
-        // 拿不到身份就不再降级 'local-dev'：不带该头，由后端直接 401 ——
-        // 宁可拒绝服务，也不用假身份建会话造成数据归属错乱。
+        // 无身份时不带该头：由后端直接 401 拒绝 —— 宁可拒绝服务，也不用
+        // 假身份建会话造成数据归属错乱。
         //
         // 只放 loginName：请求头值按规范只能是 ISO-8859-1（单字节），
         // 中文姓名 / 机构名 set 进 Headers 会被 Chromium 直接拒绝
