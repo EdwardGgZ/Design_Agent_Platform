@@ -18,7 +18,8 @@
 
 本服务采用 **GUIP 平台用户身份维度**（参考 ppt_agent）：
 
-- **REST 鉴权方式**：请求头 `X-User-Login-Name: <login_name>`（必填）标识用户，`X-User-Name`（可选）携带中文姓名。由中间件（`app/main.py`）提取到 `request.state`，经 `get_guip_user_info()` 依赖暴露。**头缺失或为空 → `401`**，响应体 `{"detail": "身份缺失：请通过 X-User-Login-Name 头传递登录名"}`；另有 `?user_login=` 查询参数回退（产物 URL 由 `<iframe>`/`<video>`/`<a download>` 浏览器导航加载时无法携带自定义头）。
+- **REST 鉴权方式**：请求头 `X-User-Login-Name: <login_name>`（必填）标识用户。由中间件（`app/main.py`）提取到 `request.state`，经 `get_guip_user_info()` 依赖暴露。**头缺失或为空 → `401`**，响应体 `{"detail": "身份缺失：请通过 X-User-Login-Name 头传递登录名"}`；另有 `?user_login=` 查询参数回退（产物 URL 由 `<iframe>`/`<video>`/`<a download>` 浏览器导航加载时无法携带自定义头）。
+- **中文身份字段走 body，不走头**：HTTP 头值字符集仅 ISO-8859-1，中文姓名 / 机构名放进头会被浏览器直接拒绝（`Failed to execute 'set' on 'Headers'`，请求根本发不出去）。因此 `user_name` / `linked_org_name` 只在 **POST `/v1/sessions`** 的请求体中传递并落库（`SessionCreateRequest`），其余端点一律不需要；`X-User-Name` / `X-Linked-Org-Name` 头仅作旧客户端兼容兜底。
 - **WebSocket 鉴权方式**：浏览器 WS 握手无法自定义请求头，身份走查询参数 `?user_login=<login_name>`（必填，`min_length=1`）。归属不匹配时发送 `error` 帧后以关闭码 `3003` 关闭连接。
 - **数据隔离**：所有会话按 `login_name` 维度隔离（列表过滤、详情/轮次/产物/收藏的归属校验）；访问他人会话一律 `404`（不泄露存在性），收藏类接口为 `403`。
 - **豁免路径**：`/healthz`、`/readyz`、`/metrics`（中间件直接放行，无身份要求）。
@@ -26,7 +27,7 @@
 
 ### 1.2 CORS
 
-`CORS_ORIGINS`（逗号分隔显式来源）控制；默认空 => 不允许跨域。仅配置了显式来源时启用 `allow_credentials`。允许方法 `GET/POST/DELETE/OPTIONS`，允许头 `X-User-Login-Name`/`X-User-Name`/`Content-Type`。
+`CORS_ORIGINS`（逗号分隔显式来源）控制；默认空 => 不允许跨域。仅配置了显式来源时启用 `allow_credentials`。允许方法 `GET/POST/DELETE/OPTIONS`，允许头 `X-User-Login-Name`/`X-User-Name`/`X-Linked-Org-Name`/`Content-Type`（后两者仅旧客户端兼容）。
 
 ### 1.3 配额与准入
 

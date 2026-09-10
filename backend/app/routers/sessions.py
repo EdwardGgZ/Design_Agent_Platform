@@ -303,10 +303,11 @@ async def create_session(
             )
 
     sup = get_supervisor()
-    # 用户身份以服务端可信头为准（X-User-Login-Name），body 不接收
-    # login_name/user_name（参考 ppt_agent：login_name 由前端获取）。
+    # 登录名以服务端可信头为准（X-User-Login-Name）；中文姓名 / 机构名首选
+    # 请求体（头值字符集不支持中文），缺省时回退身份头（兼容旧前端）。
     login_name = user.login_name
-    user_name = user.user_name
+    user_name = body.user_name or user.user_name
+    linked_org_name = body.linked_org_name or user.linked_org_name
     # 租户级每日创建配额（SS-18），在配额锁（SS-3）下执行。
     # 按 login_name 统计当日创建数（每用户配额，非全局计数）。
     # 并发配额 + 容量检查在 ContainerPool.acquire（WS-D）内完成：
@@ -348,7 +349,7 @@ async def create_session(
                 permission_policy=body.permission_policy,
                 extra_args=body.extra_args,
                 user_name=user_name,
-                linked_org_name=user.linked_org_name,
+                linked_org_name=linked_org_name,
                 extra_oh_args=body.extra_oh_args,
             )
             break

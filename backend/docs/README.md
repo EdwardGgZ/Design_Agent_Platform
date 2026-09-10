@@ -40,8 +40,9 @@
   oh 运行时内存触发大模型接口 400。详见 `app/session/recovery_context.py`。
 - **单写者**：每个会话同一时刻至多一个轮次；并发提交返回 `busy` 帧（WS）或
   `409`（REST）。
-- **身份与隔离**：用户身份由前端经 `X-User-Login-Name` / `X-User-Name` 头传递
-  （GUIP SDK 或 URL `?User=xxx`），按 `login_name` 隔离会话与产物；头缺失 401。
+- **身份与隔离**：登录名由前端经 `X-User-Login-Name` 头传递（GUIP SDK 或 URL
+  `?User=xxx`），按 `login_name` 隔离会话与产物；头缺失 401。中文姓名 / 机构名
+  不能进头（字符集限制），随创建会话 body 落库。
 
 ## 架构（协议桥 + 预暖池）
 

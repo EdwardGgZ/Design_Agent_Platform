@@ -11,8 +11,11 @@ export interface SessionCreateRequest {
   model?: string;
   /** GUIP 登录名（内网环境真实值，dev 时降级默认值）。 */
   login_name?: string;
-  /** GUIP 中文姓名（内网环境真实值，dev 时降级默认值）。 */
+  /** GUIP 中文姓名（内网环境真实值，dev 时降级默认值）。
+   *  中文不能走请求头（Headers 仅允许 ISO-8859-1），故随创建会话 body 传递。 */
   user_name?: string;
+  /** GUIP 所属机构（中文，同 user_name：随 body 传递，可缺省）。 */
+  linked_org_name?: string;
 }
 
 export interface TurnSubmitRequest {

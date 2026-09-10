@@ -22,12 +22,14 @@ export const api = ky.create({
         // GUIP 用户身份头（内网环境真实值，dev 时为降级默认值）。
         // initGuipUser 在 mount 前保证非空（四级降级），此处兜底注入
         // 默认值，确保后端依赖（缺失 401）永远拿到非空身份（对齐 ppt_agent）。
-        const loginName = guipUser?.loginName || 'local-dev';
-        request.headers.set('X-User-Login-Name', loginName);
-        request.headers.set('X-User-Name', guipUser?.userName || 'local-dev');
-        // GUIP 其余用户参数（对齐 ppt_agent 的 login_name/user_name/linked_org_name
-        // 参数集）：机构名供后端审计/归属扩展使用，可缺省
-        request.headers.set('X-Linked-Org-Name', guipUser?.linkedOrgName || '');
+        //
+        // 只放 loginName：请求头值按规范只能是 ISO-8859-1（单字节），
+        // 中文姓名 / 机构名 set 进 Headers 会被 Chromium 直接拒绝
+        // （"String contains non ISO-8859-1 code point"），异常从
+        // beforeRequest 抛出后请求根本发不出去（会话列表拉不到、页面空白）。
+        // 这两个中文身份字段改随「创建会话」的 JSON body 传递
+        // （SessionCreateRequest.user_name / linked_org_name）。
+        request.headers.set('X-User-Login-Name', guipUser?.loginName || 'local-dev');
       },
     ],
     afterResponse: [

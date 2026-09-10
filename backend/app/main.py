@@ -152,8 +152,9 @@ async def user_identity_middleware(request: Request, call_next):
         return await call_next(request)
     request.state.actor_key_id = None
     request.state.user_login_name = request.headers.get("X-User-Login-Name", "")
+    # 中文姓名 / 机构名：主来源是「创建会话」的 JSON body（请求头值的字符集
+    # 只有 ISO-8859-1，中文会被浏览器拒绝），这里保留头读取仅作兼容兜底。
     request.state.user_name = request.headers.get("X-User-Name", "")
-    # GUIP 其余用户参数（对齐 ppt_agent：linked_org_name 机构名）
     request.state.linked_org_name = request.headers.get("X-Linked-Org-Name", "")
     return await call_next(request)
 

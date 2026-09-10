@@ -292,4 +292,4 @@ curl -s -H "X-User-Login-Name: <login>" \
 - 技能目录不 bake 进主镜像：`docker-compose.yml` 将 `./skills` 只读挂载为 `/skills`（唯一技能挂载点：平台读取，按 `session_type` 打包经 put_archive 注入容器技能目录），更新 `skills/` 即时生效。
 - 池容器挂载 `/var/run/docker.sock`（仅 backend 容器）：预暖池创建 oh 会话容器所需。**docker.sock 等同于 root 权限**，请确保 backend 容器仅在内网可信网络可达，或经 docker-socket-proxy 收紧权限。
 - 会话产物登记强制走 S3 兼容存储（同一 MinIO，`STORAGE_KIND=s3`）：容器内工作区/视频目录均为可丢弃运行态，重启不丢数据。
-- 用户身份：后端信任 `X-User-Login-Name` / `X-User-Name` 头（GUIP SDK 或 URL `?User=xxx` 传递），数据按 `login_name` 隔离；头缺失返回 401。
+- 用户身份：后端信任 `X-User-Login-Name` 头（GUIP SDK 或 URL `?User=xxx` 传递），数据按 `login_name` 隔离；头缺失返回 401。中文姓名 / 所属机构随「创建会话」请求体落库（头值字符集不支持中文）。

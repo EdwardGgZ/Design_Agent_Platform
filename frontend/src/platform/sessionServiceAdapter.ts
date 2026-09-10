@@ -248,6 +248,7 @@ class RealSessionProvider implements SessionProvider {
       extra_oh_args: extraArgs,
       login_name: guipUser?.loginName ?? '',
       user_name: guipUser?.userName ?? '',
+      linked_org_name: guipUser?.linkedOrgName ?? '',
     });
   }
 

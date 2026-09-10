@@ -28,8 +28,11 @@ class SessionCreateRequest(BaseModel):
     # 前端（OpenHarness 主 agent 模型切换通道①）实际发出的字段名：
     # 建会话时把 --model <name> 注入此列表。后端需接收并与 extra_args 合并。
     extra_oh_args: list[str] = Field(default_factory=list, max_length=50)
-    # 用户身份（login_name/user_name）统一由前端经 X-User-Login-Name /
-    # X-User-Name 头传递（参考 ppt_agent），后端不接收 body 兜底。
+    # 登录名仍只认请求头 X-User-Login-Name（身份唯一标识，ASCII，全端点都要，
+    # GET/DELETE 无 body 可带）；中文姓名 / 机构名不能放在头里（Headers 值
+    # 仅允许 ISO-8859-1，中文会被浏览器直接拒绝），改随本 body 传递。
+    user_name: str = Field(default="", max_length=128)
+    linked_org_name: str = Field(default="", max_length=128)
 
     @field_validator("extra_args", "extra_oh_args")
     @classmethod

@@ -1,8 +1,10 @@
 """FastAPI 依赖注入。
 
 用户身份（参考 ppt_agent）：
-- 中间件提取 X-User-Login-Name / X-User-Name 头，存入 ``request.state``，
-  通过 ``get_guip_user_info()`` 暴露。
+- 中间件提取 X-User-Login-Name 头（登录名，ASCII，全端点鉴权 / 隔离用），
+  存入 ``request.state``，通过 ``get_guip_user_info()`` 暴露。
+  中文姓名 / 机构名不走头（Headers 值仅 ISO-8859-1），由创建会话的 body
+  传入，头读取仅作旧客户端兜底。
 - login_name 统一由前端获取并注入（GUIP SDK / URL ?User=xxx / 降级默认值），
   后端不做任何 body 兜底；身份缺失（空 login_name）直接拒绝（401）。
 - WebSocket 握手无法携带自定义头部，因此 user_login 走
@@ -34,8 +36,8 @@ async def get_guip_user_info(request: Request) -> GuipUserInfo:
     按此维度隔离数据。空值直接拒绝（401）——前端 initGuipUser 保证
     GUIP / URL / localStorage / 'local-dev' 四级降级后必有非空值。
 
-    其余 GUIP 用户参数经 X-Linked-Org-Name / X-User-Code 头传递（前端
-    client.ts 统一注入，可缺省）。
+    其余 GUIP 用户参数（user_name / linked_org_name）由创建会话的 body
+    传递；X-User-Name / X-Linked-Org-Name 头仅作旧客户端兜底。
 
     头缺失时回退 ``?user_login=`` query param：产物 URL 由 <iframe>/
     <video>/<a download> 等浏览器导航加载，无法携带自定义头（与 WS
