@@ -68,9 +68,12 @@ class WarmPoolBackend:
         self._session_local = aiohttp.ClientSession()
         try:
             self._ws = await self._session_local.ws_connect(self._ws_url)
-        except Exception:
-            if self._session_local:
-                await self._session_local.close()
+        except BaseException:
+            # 必须用 BaseException：客户端断开触发 teardown 会取消本任务，
+            # CancelledError（BaseException 子类）不被 except Exception 捕获
+            # —— session 漏关，被 GC 时报警告 "Unclosed client session"。
+            await self._session_local.close()
+            self._session_local = None
             raise
         self._read_task = asyncio.create_task(self._read_ws())
 
@@ -113,18 +116,27 @@ class WarmPoolBackend:
         return self._exit_code if self._exit_code is not None else -1
 
     async def shutdown(self, grace: float = 10.0) -> int:
-        """关闭 WS 连接并归还预暖池槽位。"""
+        """关闭 WS 连接并归还预暖池槽位。
+
+        try/finally 保证 ClientSession 无条件关闭：若 _ws.close() 或读取任务
+        取消等待中途抛错 / 被取消，跳过 session close 会泄漏连接 —— GC 时
+        报警告 "Unclosed client session"。shutdown 幂等（各步骤均有空值 /
+        状态守卫），重复调用安全。
+        """
         self._shutting_down = True
-        if self._ws and not self._ws.closed:
-            await self._ws.close()
-        if self._read_task and not self._read_task.done():
-            self._read_task.cancel()
-            try:
-                await self._read_task
-            except asyncio.CancelledError:
-                pass
-        if self._session_local:
-            await self._session_local.close()
+        try:
+            if self._ws and not self._ws.closed:
+                await self._ws.close()
+        finally:
+            if self._read_task and not self._read_task.done():
+                self._read_task.cancel()
+                try:
+                    await self._read_task
+                except asyncio.CancelledError:
+                    pass
+            if self._session_local:
+                await self._session_local.close()
+                self._session_local = None
         return 0
 
     async def kill_group(self) -> None:
