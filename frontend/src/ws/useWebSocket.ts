@@ -18,6 +18,7 @@ import {
   STREAM_FLUSH_CHAR_THRESHOLD,
   STREAM_FLUSH_INTERVAL_MS,
   BACKEND_FAILURE_CODES,
+  BACKEND_FAILURE_LABELS,
   WS_ADMISSION_MESSAGES,
   WS_CLOSE_CODES,
   WS_CLOSE_MESSAGES,
@@ -381,9 +382,10 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
               );
             }
           } else if (frame.code && BACKEND_FAILURE_CODES.has(frame.code)) {
-            // 后端业务错误码（BACKEND_START_FAILED / RECOVERY_FAILED）：展示 code + message，
-            // 并上抛到 toast（Change3：error 状态 → UI toast 接线）。
-            const text = `${frame.code}${frame.message ? `：${frame.message}` : ''}`;
+            // 后端业务错误码（BACKEND_START_FAILED / RECOVERY_FAILED）：code 映射
+            // 中文标签后展示，并上抛到 toast（Change3：error 状态 → UI toast 接线）。
+            const label = BACKEND_FAILURE_LABELS[frame.code] ?? frame.code;
+            const text = `${label}${frame.message ? `：${frame.message}` : ''}`;
             conv.addSystemMessage(sid, 'error', text);
             useUiStore.getState().showToast({
               id: 'ws-backend-error',

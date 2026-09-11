@@ -46,6 +46,7 @@ skills/hyperframes/assets/tts-ref/*
 Thumbs.db
 .codebuddy/
 .qoder/
+.claude/
 
 # TypeScript incremental build info
 *.tsbuildinfo

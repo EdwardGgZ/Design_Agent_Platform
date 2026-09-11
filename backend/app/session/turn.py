@@ -52,6 +52,22 @@ from app.session.recovery_context import (
 )
 
 
+# ── oh 透传错误消息中文化 ──────────────────────────────────────────────
+# error 事件的 message 来自 oh 进程（英文原文），无法穷举翻译：
+# 已知高频文案做映射，未命中的保留原文兜底，避免信息丢失。
+_OH_ERROR_ZH: dict[str, str] = {
+    "model returns empty message": "模型返回空消息，请重试",
+    "API error": "模型接口调用失败，请稍后重试",
+}
+
+
+def _oh_error_zh(message: str | None) -> str | None:
+    """把 oh error 事件的英文 message 映射为中文；未知或空原文原样返回。"""
+    if not message:
+        return message
+    return _OH_ERROR_ZH.get(message.strip(), message)
+
+
 class TurnHandler:
         async def pump_ready(self, sid: uuid.UUID | str) -> AsyncGenerator[dict[str, Any], None]:
             """WS 连接握手就绪泵：把 oh 的 ready 事件转发为 session_ready 帧。
@@ -92,12 +108,12 @@ class TurnHandler:
                 except asyncio.TimeoutError:
                     return "容器启动超时，请重试"
                 if event is None:
-                    return "backend process exited unexpectedly"
+                    return "后端进程意外退出"
                 if event.type == "ready":
                     live.ready = True
                     return None
                 if event.type == "error":
-                    return event.message or "后端启动失败"
+                    return _oh_error_zh(event.message) or "后端启动失败"
                 # ready 前的其他事件（delta/tool 等）不应出现；忽略并继续等待
             return None
     
@@ -342,7 +358,7 @@ class TurnHandler:
                     )
                     .values(
                         status=TurnStatus.FAILED,
-                        error_message="interrupted by reconnection",
+                        error_message="重连导致轮次中断",
                         finished_at=datetime.now(timezone.utc),
                     )
                 )
@@ -522,8 +538,8 @@ class TurnHandler:
                                 live._interrupting = False
                                 await self._finalize_turn(live, turn, db, TurnStatus.INTERRUPTED, None)
                             else:
-                                await self._finalize_turn(live, turn, db, TurnStatus.TIMED_OUT, "turn timed out")
-                            yield {"type": "turn_error", "message": "turn timed out"}
+                                await self._finalize_turn(live, turn, db, TurnStatus.TIMED_OUT, "轮次超时")
+                            yield {"type": "turn_error", "message": "轮次超时"}
                             return
                         if event is None:
                             # stdout EOF —— 崩溃 → FAILED + COLD。
@@ -539,7 +555,8 @@ class TurnHandler:
                             # 返回 409、slot 也取不到，因此注册必须在释放之前完成。
                             # 主动中断若反常地落到 EOF 分支（SIGINT 后 oh 未正常收尾），
                             # 归为 INTERRUPTED 以保留 recovered_context。
-                            if live._interrupting:
+                            was_interrupting = live._interrupting
+                            if was_interrupting:
                                 live._interrupting = False
                                 has_artifact = await self._finalize_turn(
                                     live, turn, db, TurnStatus.INTERRUPTED, None
@@ -547,14 +564,25 @@ class TurnHandler:
                             else:
                                 has_artifact = await self._finalize_turn(
                                     live, turn, db, TurnStatus.FAILED,
-                                    "backend process exited unexpectedly",
+                                    "后端进程意外退出",
                                 )
                             await self._handle_crash(live)
                             await log_stream.log_event(
                                 str(live.sid), "error",
                                 f"[turn] 轮次失败 轮次={turn_index}: 后端进程意外退出",
                             )
-                            yield {"type": "turn_error", "message": "backend process exited unexpectedly", "turn_index": turn_index, "has_artifact": has_artifact}
+                            if was_interrupting:
+                                # 主动中断后 oh 以 EOF 收尾（SIGINT 后未正常发
+                                # line_complete）：中断语义优先，回 turn_complete
+                                # （interrupted=True），前端据此显示「轮次已中断」，
+                                # 不再下发 turn_error 崩溃报错。
+                                yield {
+                                    "type": "turn_complete", "turn_index": turn_index,
+                                    "interrupted": True, "has_artifact": has_artifact,
+                                    "filename": (turn.artifacts or {}).get("filename"),
+                                }
+                            else:
+                                yield {"type": "turn_error", "message": "后端进程意外退出", "turn_index": turn_index, "has_artifact": has_artifact}
                             return
                         if event.type == "assistant_delta":
                             delta_buf.append(event.message or "")
@@ -698,7 +726,7 @@ class TurnHandler:
                     f"[turn] 轮次失败 轮次={turn_index}: 后端桥接断开 — {exc}",
                 )
                 await self._finalize_turn(
-                    live, turn, db, TurnStatus.FAILED, f"backend bridge broken: {exc}"
+                    live, turn, db, TurnStatus.FAILED, f"后端桥接断开：{exc}"
                 )
                 await self._handle_crash(live)
                 yield {
@@ -805,14 +833,14 @@ class TurnHandler:
                     "turn_index": turn_index,
                 }
             if t == "error":
-                return {"type": "turn_error", "message": event.message, "turn_index": turn_index}
+                return {"type": "turn_error", "message": _oh_error_zh(event.message) or "后端错误", "turn_index": turn_index}
             if t == "approval_timeout":
                 # _await_approval 超时时注入的合成事件（A4）：
                 # 使用结构化代码，客户端无需依赖消息文本匹配。
                 return {
                     "type": "turn_error",
                     "code": "approval_timeout",
-                    "message": event.message or "approval request timed out; treated as rejected",
+                    "message": event.message or "审批请求超时，已视为拒绝",
                     "turn_index": turn_index,
                 }
             if t == "question_auto_answered":
@@ -905,14 +933,14 @@ class TurnHandler:
                                             BackendEvent(
                                                 type="question_auto_answered",
                                                 item={"request_id": rid, "answer": answer},
-                                                message="question auto answered: no user reply in full_auto mode",
+                                                message="全自动模式下无用户回复，已自动作答",
                                             )
                                         )
                                     else:
                                         await live.adapter.events.put(
                                             BackendEvent(
                                                 type="approval_timeout",
-                                                message="approval request timed out; treated as rejected",
+                                                message="审批请求超时，已视为拒绝",
                                             )
                                         )
                                 else:
@@ -922,7 +950,7 @@ class TurnHandler:
                                     await live.adapter.events.put(
                                         BackendEvent(
                                             type="approval_timeout",
-                                            message="approval request timed out; treated as rejected",
+                                            message="审批请求超时，已视为拒绝",
                                         )
                                     )
                         except Exception:

@@ -447,7 +447,7 @@ class SessionSupervisor(TurnHandler):
                 )
                 .values(
                     status=TurnStatus.FAILED,
-                    error_message="interrupted by reconnection",
+                    error_message="重连导致轮次中断",
                     finished_at=datetime.now(timezone.utc),
                 )
             )
@@ -635,7 +635,7 @@ class SessionSupervisor(TurnHandler):
         """
         if live.adapter is None or live.process is None:
             raise RuntimeError(
-                "session adapter/process not initialized before await_ready"
+                "等待就绪前会话适配器/进程未初始化"
             )
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout
@@ -652,7 +652,7 @@ class SessionSupervisor(TurnHandler):
                 )
                 await live.process.kill_group()
                 raise BackendProcessError(
-                    "backend produced no ready event within startup timeout"
+                    "后端启动超时：未在期限内收到就绪事件"
                 )
             if event is None:
                 # 桥接 EOF 可能是 teardown 打断（驱逐/停用/关闭会先发
@@ -664,7 +664,7 @@ class SessionSupervisor(TurnHandler):
                         "[lifecycle] backend startup interrupted by teardown",
                     )
                     raise BackendProcessError(
-                        "backend startup interrupted by session teardown"
+                        "后端启动被会话拆除中断"
                     )
                 # 进程在 ready 之前退出 —— 抛出退出码（覆盖因缺失
                 # credential 而立即非零退出的情况）。
@@ -680,7 +680,7 @@ class SessionSupervisor(TurnHandler):
                     f"[lifecycle] backend exited during startup (exit={code}){detail}",
                 )
                 raise BackendProcessError(
-                    f"backend exited during startup (exit={code}){detail}"
+                    f"后端启动期间退出（退出码={code}）{detail}"
                 )
             if event.type == "ready":
                 # 排出 ``ready`` 之后的启动事件爆发（state_snapshot、
