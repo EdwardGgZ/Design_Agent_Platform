@@ -531,11 +531,21 @@ export function ModuleWorkspacePage() {
   // 上次已知 latestArtifact，用于检测「新产物轮到达」并解除钉选、自动跟随最新
   const lastLatestRef = useRef<number | null>(null);
 
-  // 切会话：关闭预览面板、清空预览轮次与钉选态，并复位首条消息创建态
+  // ── 会话栏手动折叠：纯界面局部状态（仅影响当前会话界面）──
+  // 不持久化：切会话 / 刷新 / 换用户均恢复展开；预览展开时强制收起
+  // （collapsed = preview || manual），关闭预览后恢复用户选择。
+  const [historyCollapsed, setHistoryCollapsed] = useState(false);
+  const handleToggleCollapsed = useCallback(() => {
+    setHistoryCollapsed((v) => !v);
+  }, []);
+
+  // 切会话：关闭预览面板、清空预览轮次与钉选态、复位首条消息创建态，
+  // 并恢复会话栏默认展开（折叠属当前会话界面的临时状态，不跨会话残留）
   useEffect(() => {
     setPreviewOpen(false);
     setActiveTurn(null);
     setCreating(false);
+    setHistoryCollapsed(false);
     pinnedRef.current = false;
     lastLatestRef.current = null;
   }, [currentId]);
@@ -677,15 +687,20 @@ export function ModuleWorkspacePage() {
 
   return (
     <section
-      className={`page-detail visible view-fade-in${previewOpen ? ' preview-open' : ''}`}
+      className={`page-detail visible view-fade-in${previewOpen ? ' preview-open' : ''}${
+        historyCollapsed ? ' history-collapsed' : ''
+      }`}
       // 不可见的 WS 状态测试钩子（e2e 依赖，视觉零影响）
       data-ws-status={wsStatus}
     >
-      {/* 产物预览展开时收起会话列表：三域统一，对话区随之左移占满 */}
+      {/* 产物预览展开时自动收起会话列表：三域统一，对话区随之左移占满；
+          手动折叠（historyCollapsed）由头部按钮 / 折叠展开条切换，状态持久化 */}
       <SessionHistory
         onNewSession={() => void createSession()}
         creating={creating}
-        collapsed={previewOpen}
+        collapsed={previewOpen || historyCollapsed}
+        showRail={historyCollapsed}
+        onToggleCollapsed={handleToggleCollapsed}
       />
 
       <div className="panel-chat">

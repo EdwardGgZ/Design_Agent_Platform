@@ -11,6 +11,9 @@
 .panel-history {
   width: 264px;
   min-width: 264px;
+  /* 兜底默认宽度（= 可调下限，见 SessionHistory.tsx）：实际宽度由 JS 拖拽状态内联驱动 */
+  position: relative; /* 拖拽手柄（history-resizer）绝对定位基准 */
+  flex-shrink: 0; /* 宽度不被 flex 压缩，拖拽值可靠 */
   background: #ffffff;
   border-right: 1px solid var(--app-border);
   display: flex;
@@ -84,6 +87,21 @@
 }
 .history-refresh:hover { background: var(--app-surface-alt); color: var(--app-text); }
 .history-refresh svg { width: 18px; height: 18px; }
+
+/* 折叠按钮（标题行最右侧，与刷新按钮同排）：点击后整体收起，
+   展开入口转为折叠展开条（.panel-history-rail）。 */
+.history-collapse {
+  border: none;
+  background: transparent;
+  color: var(--app-text-muted);
+  cursor: pointer;
+  display: flex;
+  padding: 3px;
+  border-radius: 6px;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.history-collapse:hover { background: var(--app-surface-alt); color: var(--app-text); }
+.history-collapse svg { width: 18px; height: 18px; }
 
 /* ── 会话列表 ────────────────────────────────────────────────────────── */
 .panel-history-list {
@@ -246,15 +264,77 @@
 }
 
 /* ── 响应式 ──────────────────────────────────────────────────────────── */
-@media (max-width: 1100px) {
-  .page-detail:not(.drawio-layout) .panel-history { width: 240px; min-width: 240px; }
-}
-@media (max-width: 900px) {
-  .panel-history { width: 220px; min-width: 220px; }
-  .page-detail.drawio-layout .panel-history { width: 180px; min-width: 180px; }
-  .page-detail:not(.drawio-layout) .panel-history { width: 240px; min-width: 240px; }
-}
+/* 会话栏宽度由拖拽内联样式驱动（默认 264，见 SessionHistory.tsx），
+   媒体查询不再覆盖宽度；窄屏整体隐藏，折叠展开条一并隐藏。 */
 @media (max-width: 640px) {
   .panel-history { display: none; }
   .page-detail.drawio-layout .panel-history { display: none; }
+  .panel-history-rail { display: none; }
+}
+
+/* ── 手动折叠：对话区占满（去掉 10% 白板内缩，与 preview-open 一致）─────
+   会话栏折叠后 panel-chat 变宽，10% 留白随宽度同步放大反而抵消「变宽」
+   观感，故折叠态把 header/messages 的左右 margin 归零。 */
+.page-detail.history-collapsed .chat-header,
+.page-detail.history-collapsed .chat-messages {
+  margin-left: 0;
+  margin-right: 0;
+}
+
+/* ── 宽度拖拽手柄 ────────────────────────────────────────────────────── */
+.history-resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: -4px; /* 覆盖在右缘边框上，扩大命中区 */
+  width: 9px;
+  cursor: col-resize;
+  z-index: 5;
+}
+/* 拖拽提示条：悬停 / 拖拽中高亮，平时透明不打扰 */
+.history-resizer::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 3px;
+  width: 2px;
+  background: transparent;
+  transition: background 0.15s ease;
+}
+.history-resizer:hover::after,
+body.history-resizing .history-resizer::after {
+  background: color-mix(in srgb, var(--app-accent) 45%, var(--app-border));
+}
+/* 拖拽期间全页禁选文本 + 禁 iframe 指针（防预览 iframe 抢走拖拽事件） */
+body.history-resizing { user-select: none; cursor: col-resize; }
+body.history-resizing iframe { pointer-events: none; }
+
+/* ── 折叠展开条（rail） ───────────────────────────────────────────────── */
+.panel-history-rail {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  overflow: hidden;
+  background: #ffffff;
+  border-right: 1px solid var(--app-border);
+}
+.history-rail-open {
+  width: 26px;
+  height: 40px;
+  border: 1px solid var(--app-border);
+  border-radius: 8px;
+  background: var(--app-surface-alt);
+  color: var(--app-text-muted);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.history-rail-open:hover {
+  background: var(--app-surface);
+  color: var(--app-accent);
+  border-color: color-mix(in srgb, var(--app-accent) 45%, var(--app-border));
 }
