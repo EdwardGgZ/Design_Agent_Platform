@@ -9,7 +9,7 @@
 import { Loader2 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { mapCreateError } from '../../api/client';
+import { extractErrorDetail, mapCreateError } from '../../api/client';
 import { getSession, uploadSessionFile } from '../../api/sessions';
 import { recordModuleAccess } from '../../api/stats';
 import { ChatView } from '../../components/Chat/ChatView';
@@ -322,6 +322,17 @@ export function ModuleWorkspacePage() {
   // 生效），若无对象同一性守卫，effect 将随 conversation 引用变化反复重入、
   // 无限重复提交（Maximum update depth exceeded 崩溃根因）。
   const pendingFirstRef = useRef<{ sid: string; text: string } | null>(null);
+  /**
+   * StartView 暂存文档的上传 Promise（按 sid）：首条消息提交前必须等它落地。
+   *
+   * 上传请求体大（FastAPI 要先收完 multipart body 才执行 live.busy 检查），
+   * 而首条消息只是一条 WS 消息、后端会立刻开始轮次并置 busy —— 抢跑会让
+   * 上传恒被 409「当前正在处理对话轮次」拒绝（首页上传必失败），且 submit
+   * 注入的 files 路径尚未落盘、Agent 解析不到。
+   */
+  const pendingUploadsRef = useRef<Map<string, Promise<void>>>(new Map());
+  /** 最新的 submit 方法（await 上传后调用，避免闭包捕获过期 conversation）。 */
+  const submitRef = useRef<(text: string) => void>(() => {});
   useEffect(() => {
     if (!pendingFirst || !currentId) return;
     if (pendingFirst.sid !== currentId) {
@@ -357,8 +368,29 @@ export function ModuleWorkspacePage() {
     if (pendingFirstRef.current === pendingFirst) return;
     pendingFirstRef.current = pendingFirst;
     setPendingFirst(null);
-    conversation.submit(pendingFirst.text);
+    const text = pendingFirst.text;
+    const uploads = pendingUploadsRef.current.get(pendingFirst.sid);
+    if (uploads) {
+      // 等暂存文档上传落地再提交（顺序化）：既避免撞上后端「轮次执行中」的
+      // 409，也保证 submit 注入的 files 路径已真实存在。上传内部已自行兜底
+      // 失败（catch 后提示），Promise 恒 resolve，不会卡住首条消息。
+      useConversationStore
+        .getState()
+        .addSystemMessage(pendingFirst.sid, 'info', '正在上传需求文档，完成后自动发送消息…');
+      void uploads.then(() => {
+        // 等待期间用户已切走该会话：不再补发（与 pendingFirst 的 sid 守卫一致）
+        if (useSessionStore.getState().currentId !== pendingFirst.sid) return;
+        submitRef.current(text);
+      });
+      return;
+    }
+    conversation.submit(text);
   }, [pendingFirst, currentId, conversation]);
+
+  // submit 的最新引用（上面的顺序化提交在 await 之后调用）
+  useEffect(() => {
+    submitRef.current = (text: string) => conversation?.submit(text);
+  }, [conversation]);
 
   // StartView 阶段（尚无会话、无 sid）暂存的需求文档：会话创建后统一上传，
   // 随首条消息一起注入 Agent（与历史会话中上传文档的行为一致）。
@@ -445,7 +477,9 @@ export function ModuleWorkspacePage() {
         const newSid = summary.session_id;
         const files = pendingFiles;
         setPendingFiles([]);
-        void Promise.all(
+        // 上传 Promise 登记在 pendingUploadsRef：首条消息的提交会等它落地
+        // （见 pendingFirst effect），避免与轮次抢跑被 409。
+        const uploads = Promise.all(
           files.map(async (file) => {
             try {
               const doc = await uploadSessionFile(newSid, file);
@@ -456,13 +490,17 @@ export function ModuleWorkspacePage() {
                 'info',
                 `需求文档「${doc.filename}」上传成功，Agent 将在对话中解析`,
               );
-            } catch {
-              useConversationStore
-                .getState()
-                .addSystemMessage(newSid, 'error', `需求文档「${file.name}」上传失败`);
+            } catch (err) {
+              // 展示后端 detail（如「当前正在处理对话轮次」/「会话未活跃」），
+              // 不再吞成无信息量的「上传失败」
+              const detail =
+                (await extractErrorDetail(err)) ?? `需求文档「${file.name}」上传失败`;
+              useConversationStore.getState().addSystemMessage(newSid, 'error', detail);
             }
           }),
-        );
+        ).then(() => undefined);
+        pendingUploadsRef.current.set(newSid, uploads);
+        void uploads.finally(() => pendingUploadsRef.current.delete(newSid)).catch(() => {});
       }
       return true;
     } catch (err) {
@@ -627,7 +665,11 @@ export function ModuleWorkspacePage() {
       )}
       {/* 执行策略挨着模型选择；切换仅持久化偏好，随下一次提交静默生效 */}
       <PolicySelector disabled={readonly} />
-      {capabilities?.upload && sid && <UploadButton sid={sid} />}
+      {/* 轮次执行中禁用：后端 upload_doc 对 busy 会话返回 409（上传只写盘、
+          但提交轮次前会重新对齐文档，故仍按忙时拒绝），禁用优于让用户点了才报错 */}
+      {capabilities?.upload && sid && (
+        <UploadButton sid={sid} disabled={conversation?.turnActive || readonly} />
+      )}
     </>
   );
 
