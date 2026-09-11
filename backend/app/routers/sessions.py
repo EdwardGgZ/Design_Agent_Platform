@@ -522,23 +522,40 @@ async def list_turns(
         .limit(limit)
     )).scalars().all()
     # has_artifact 直接读轮次行 artifacts 列（产物内嵌于轮次行，无需二次查询）。
-    items = [
-        TurnResponse(
-            turn_id=t.id,
-            turn_index=t.turn_index,
-            status=t.status,
-            prompt=t.prompt,
-            assistant_text=t.assistant_text,
-            error_message=t.error_message,
-            has_artifact=t.artifacts is not None,
-            filename=(t.artifacts or {}).get("filename"),
-            saved_at=t.saved_at,
-            tool_events=_decode_turn_tool_events(t.tool_events),
-            started_at=t.started_at,
-            finished_at=t.finished_at,
+    #
+    # 历史数据去重：产物定位此前没有时间窗，「只是对话、没改文件」的轮次会把
+    # 上一轮遗留的产物重新登记一遍（多轮预览条/卡片都是同一个文件）。此处按
+    # 「文件名 + 字节大小」签名折叠连续的重复登记，仅影响展示、不改库 ——
+    # 新轮次已由 _turn_since 从源头避免登记。
+    items: list[TurnResponse] = []
+    prev_sig = None
+    for t in turns:
+        art = t.artifacts or {}
+        has_artifact = bool(art)
+        filename = art.get("filename")
+        if has_artifact:
+            sig = (filename, art.get("file_size_bytes"))
+            if prev_sig is not None and sig == prev_sig:
+                has_artifact = False
+                filename = None
+            else:
+                prev_sig = sig
+        items.append(
+            TurnResponse(
+                turn_id=t.id,
+                turn_index=t.turn_index,
+                status=t.status,
+                prompt=t.prompt,
+                assistant_text=t.assistant_text,
+                error_message=t.error_message,
+                has_artifact=has_artifact,
+                filename=filename,
+                saved_at=t.saved_at,
+                tool_events=_decode_turn_tool_events(t.tool_events),
+                started_at=t.started_at,
+                finished_at=t.finished_at,
+            )
         )
-        for t in turns
-    ]
     return TurnListResponse(items=items, total=total)
 
 

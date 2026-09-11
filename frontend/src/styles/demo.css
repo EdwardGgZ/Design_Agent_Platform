@@ -1326,11 +1326,13 @@ body { font-family: var(--font-stack); background: var(--bg-page); color: var(--
 .msg-thinking-text { margin-left: 8px; font-size: 12px; color: var(--app-text-muted); }
 
 /* ── 模型思考内容（回复中的 <think> 段）：灰色小字弱化展示 ──────────
- * 与正文气泡同框但视觉降权：左侧竖线 + 浅底 + 12px 次要色。
+ * 独立于正文气泡之外（气泡上方的单独灰框）：左侧竖线 + 浅底 + 12px 次要色。
  * 内容按纯文本渲染（white-space: pre-wrap 保留换行），不走 Markdown ——
  * 思考过程不是给用户的正式输出，避免标题/列表把气泡撑变形。 */
+/* 多个思考段（多组 <think>）纵向排列，与下方气泡的间距由 group 统一给 */
+.msg-think-group { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
 .msg-think {
-  margin: 4px 0 10px;
+  margin: 0;
   padding: 8px 12px;
   border-left: 2px solid var(--app-border);
   border-radius: 0 8px 8px 0;

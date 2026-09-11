@@ -358,6 +358,10 @@ class TurnHandler:
                 turn_index=turn_index,
                 prompt=db_prompt,
                 status=TurnStatus.RUNNING,
+                # 显式给出开始时间（列有 server_default，但 Python 侧在
+                # flush 前读不到）—— 产物定位以它为本轮时间下界，判断
+                # 文件是不是本轮写的。
+                started_at=datetime.now(timezone.utc),
             )
             live._current_turn = turn
             try:

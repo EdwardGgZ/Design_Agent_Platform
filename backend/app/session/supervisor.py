@@ -51,6 +51,29 @@ from app.session.errors import (
 )
 from app.session.live_session import LiveSession
 from app.session.turn import TurnHandler
+
+# 产物时间窗容差（秒）：只用于抵消文件系统 mtime 的秒级截断（mtime 向下
+# 取整，可能比轮次开始时间小不到 1 秒）。backend 与池容器同机、共用宿主
+# 时钟，不存在时钟偏差 —— 容差不能放大（如 60s），否则上一轮刚写完的产物
+# 会在紧接着的下一轮（间隔 < 容差）被重新认作本轮产物。
+_ARTIFACT_CLOCK_SKEW = 2.0
+
+
+def _turn_since(turn: ConversationTurn) -> float | None:
+    """本轮产物的时间下界（轮次开始时间 - mtime 截断容差）。
+
+    产物定位只认本轮期间被写入/修改的文件：无此下界时，上一轮遗留的产物
+    （一直留在工作区、mtime 不再变化）会被之后每个「只是对话、没改文件」
+    的轮次重新登记成本轮产物 —— 多轮预览条与卡片重复出同一个文件。
+    """
+    started = getattr(turn, "started_at", None)
+    if started is None:
+        return None
+    try:
+        return started.timestamp() - _ARTIFACT_CLOCK_SKEW
+    except Exception:
+        return None
+
 from app.session.recovery_context import (
     _DELTA_LOG_CHARS,
     _INTRANET_NOTICE,
@@ -938,7 +961,7 @@ class SessionSupervisor(TurnHandler):
         try:
             if slot is not None:
                 meta, tmp_path, art_name = await self._pull_artifact_from_pod(
-                    slot, live, stdout_blob
+                    slot, live, stdout_blob, _turn_since(turn)
                 )
                 if tmp_path is None:
                     return False
@@ -955,7 +978,7 @@ class SessionSupervisor(TurnHandler):
                         extra_roots = ()
                     src = locate_output_file(
                         stdout_blob, live.cwd, artifact_exts(live.session_type.value),
-                        extra_roots,
+                        extra_roots, _turn_since(turn),
                     )
                 except Exception:
                     return False
@@ -1046,10 +1069,12 @@ class SessionSupervisor(TurnHandler):
         )
 
     async def _pull_artifact_from_pod(
-        self, slot: Any, live: LiveSession, stdout_blob: str
+        self, slot: Any, live: LiveSession, stdout_blob: str,
+        since: float | None = None,
     ) -> tuple[ArtifactMeta | None, Path | None, str]:
         """从池容器控制 API 拉取本轮产物字节。
 
+        since 为本轮产物时间下界（容器内定位时用，见 _turn_since）。
         返回 (meta, 临时文件路径, 原始文件名)；未找到/失败时返回 (None, None, "")。
         临时文件由调用方负责删除。
         """
@@ -1058,10 +1083,12 @@ class SessionSupervisor(TurnHandler):
         # derive 快照 id（live.session_id），而 live.sid 是原始 UUID ——
         # 传错会触发 /artifacts/upload 的 session mismatch 400，产物
         # 定位恒失败，has_artifact 恒 false（前端无预览）。
-        payload = {
+        payload: dict[str, Any] = {
             "session_id": str(live.session_id or live.sid),
             "stdout": stdout_blob,
         }
+        if since is not None:
+            payload["since"] = since
         try:
             timeout = aiohttp.ClientTimeout(total=60)
             async with aiohttp.ClientSession(timeout=timeout) as sess:

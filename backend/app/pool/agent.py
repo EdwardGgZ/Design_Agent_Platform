@@ -933,8 +933,10 @@ def _build_control_app() -> FastAPI:
     async def upload_artifact(req: Request):
         """定位并回传本轮产物（backend 侧无工作区，定位+探测在容器内完成）。
 
-        请求体：{session_id, stdout}，stdout 为本轮 oh 输出的命令回显文本，
-        用于定位输出文件标记（**输出文件** / Output 等）。
+        请求体：{session_id, stdout, since?}，stdout 为本轮 oh 输出的命令回显
+        文本，用于定位输出文件标记（**输出文件** / Output 等）；since 为本轮
+        产物时间下界（轮次开始时间戳，容器内只认该时刻之后写入的文件，避免
+        把上一轮遗留的产物重复登记为本轮产物）。
         响应为二进制文件流 + X-Arti-* 元数据头；未找到产物时返回 404。
         """
         if not _pod_state["active"]:
@@ -957,6 +959,9 @@ def _build_control_app() -> FastAPI:
             extra_roots = (_session_state_dir(_pod_state["session_id"], module),)
         except Exception:
             extra_roots = ()
+        since = body.get("since")
+        if not isinstance(since, (int, float)):
+            since = None
         try:
             path = await asyncio.to_thread(
                 locate_output_file,
@@ -964,6 +969,7 @@ def _build_control_app() -> FastAPI:
                 workspace_dir,
                 artifact_exts(_pod_state.get("session_type")),
                 extra_roots,
+                since,
             )
         except Exception:
             return JSONResponse({"detail": "未找到输出"}, status_code=404)

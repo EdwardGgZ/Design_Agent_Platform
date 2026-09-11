@@ -12,7 +12,7 @@ import { useConversationStore } from '../../store/conversationStore';
 import type { Message } from '../../types/conversation';
 import type { ApprovalReply } from '../../types/ws';
 import { ArtifactCard } from '../Artifact/ArtifactCard';
-import { AssistantStream } from './AssistantStream';
+import { AssistantBody, ThinkBlock, useThinkSegments } from './AssistantStream';
 import { Avatar } from './Avatar';
 import { QuestionCard } from './QuestionCard';
 import { ApprovalCard } from './ApprovalCard';
@@ -44,6 +44,11 @@ export const MessageBubble = memo(function MessageBubble({
   // 失败轮的用户消息（编辑按钮定位）
   const failedMsgId = useConversationStore(
     (s) => s.conversations[sid]?.lastFailed?.msgId ?? null,
+  );
+  // 思考段 / 正文段切分（hooks 必须无条件调用，故放在所有 early return 之前；
+  // 非助手消息传空串，切分开销为零）
+  const { segments, thinks, bodies } = useThinkSegments(
+    message.kind === 'assistant' ? message.text : '',
   );
 
   if (message.kind === 'question') {
@@ -119,28 +124,44 @@ export const MessageBubble = memo(function MessageBubble({
   // 两者皆空则不渲染（兜底，避免孤立气泡，正常路径已由 store 层过滤）。
   if (message.kind !== 'assistant') return null;
   const hasArtifact = message.hasArtifact && message.turnIndex >= 0;
-  if (!message.text && !message.streaming && !hasArtifact) {
+  // 判空按「切掉 <think> 段后是否还有可见内容」而非 text 非空：单独的
+  // `</think>`（无思考内容也无正文）切完为空，按 text 非空渲染就成了空气泡。
+  const hasContent = segments.length > 0;
+  if (!hasContent && !message.streaming && !hasArtifact) {
     return null;
   }
   return (
     <div className="chat-col">
-      <div className="msg-agent-wrap">
-        <div className="msg-agent-bubble">
-          {message.text && <AssistantStream text={message.text} streaming={message.streaming} />}
-          {/* 产物内嵌于正文气泡内（embedded）：分隔线下方展示文件卡，
-              随气泡同框，视觉上是正文内容的一部分 */}
-          {hasArtifact && (
-            <ArtifactCard
-              sid={sid}
-              turnIndex={message.turnIndex}
-              mediaType={mediaType}
-              filename={message.filename}
-              onOpen={onOpenArtifact}
-              embedded
-            />
-          )}
+      {/* 思考过程：气泡之外的独立灰色折叠框 —— 不进气泡，避免与正文同框、
+          也不产生「只有思考」的空气泡 */}
+      {thinks.length > 0 && (
+        <div className="msg-think-group">
+          {thinks.map((seg, i) => (
+            <ThinkBlock key={i} text={seg.text} />
+          ))}
         </div>
-      </div>
+      )}
+      {(bodies.length > 0 || hasArtifact) && (
+        <div className="msg-agent-wrap">
+          <div className="msg-agent-bubble">
+            {bodies.length > 0 && (
+              <AssistantBody segments={bodies} streaming={message.streaming} />
+            )}
+            {/* 产物内嵌于正文气泡内（embedded）：分隔线下方展示文件卡，
+                随气泡同框，视觉上是正文内容的一部分 */}
+            {hasArtifact && (
+              <ArtifactCard
+                sid={sid}
+                turnIndex={message.turnIndex}
+                mediaType={mediaType}
+                filename={message.filename}
+                onOpen={onOpenArtifact}
+                embedded
+              />
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 });

@@ -74,6 +74,7 @@ def locate_output_file(
     workspace: Path,
     exts: tuple[str, ...] = ("mp4",),
     extra_roots: tuple[Path, ...] = (),
+    since: float | None = None,
 ) -> Path:
     """从 turn stdout 文本中查找输出文件路径（支持多种扩展名）。
 
@@ -81,11 +82,27 @@ def locate_output_file(
     oh 的工作目录（cwd + sha1 后缀，见 runtime/factory.derive_session_id），
     而非传给 oh 的 --cwd；只扫 workspace 会定位失败（无产物预览）。
 
+    since 为本轮产物时间下界（POSIX 时间戳，通常取轮次开始时间并留一点
+    容差）：只认本轮期间写入/修改过的文件。不设下界时，上一轮遗留的产物
+    一直躺在工作区里、mtime 又不再变化，会被之后每一个「只是对话、没改
+    文件」的轮次重新登记成本轮产物 —— 表现就是多轮预览/卡片都是同一个
+    文件（与第一轮一模一样）。
+
     优先级：
       1. 输出标记正则匹配（**输出文件** / **Output** / Output file）
       2. workspace（含 extra_roots）下最近修改的匹配扩展名文件
     无匹配时抛出 OutputNotFoundError。
     """
+
+    def _fresh(path: Path) -> bool:
+        """文件是否在本轮时间窗内被写入/修改"""
+        if since is None:
+            return True
+        try:
+            return path.stat().st_mtime >= since
+        except OSError:
+            return False
+
     roots = [workspace.resolve(), *(r.resolve() for r in extra_roots)]
     patterns = [
         builder(ext) for ext in exts for builder in _PATTERN_BUILDERS
@@ -102,16 +119,16 @@ def locate_output_file(
                     continue
             except OSError:
                 continue
-            if candidate.exists():
+            # 标记指向旧文件（本轮没重写，只是复述路径）不算本轮产物
+            if candidate.exists() and _fresh(candidate):
                 return candidate
-    # 兜底：按扩展名取最新文件（含 oh 实际工作目录）
+    # 兜底：按扩展名取本轮最新写入的文件（含 oh 实际工作目录）
     globs = [f"*.{ext}" for ext in exts]
-    matches = sorted(
-        (p for root in roots for g in globs for p in root.rglob(g)),
-        key=lambda p: p.stat().st_mtime, reverse=True,
-    )
+    matches = [
+        p for root in roots for g in globs for p in root.rglob(g) if _fresh(p)
+    ]
     if matches:
-        return matches[0]
+        return max(matches, key=lambda p: p.stat().st_mtime)
     raise OutputNotFoundError(f"工作空间 {workspace} 中未找到 {exts} 输出")
 
 
