@@ -77,6 +77,12 @@ export const BACKEND_FAILURE_CODES = new Set<string>([
   'RECOVERY_FAILED',
 ]);
 
+/** 后端业务失败码 → 中文标签（error 帧带这些 code 时展示中文而非英文 code）。 */
+export const BACKEND_FAILURE_LABELS: Record<string, string> = {
+  BACKEND_START_FAILED: '后端启动失败',
+  RECOVERY_FAILED: '会话恢复失败',
+};
+
 // ---- 心跳 / 重连 ----
 export const HEARTBEAT_INTERVAL_MS = 30_000;
 /** 连续 N 次 ping 无 pong 判定死连接。 */
