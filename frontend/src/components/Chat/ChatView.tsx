@@ -6,6 +6,7 @@ import type { ReactNode } from 'react';
 import { useLocation } from 'react-router-dom';
 import { getAgentByRoute } from '../../platform/registry';
 import { useConversationStore } from '../../store/conversationStore';
+import { useUiStore } from '../../store/uiStore';
 import { useWsStore } from '../../store/wsStore';
 import type { Session } from '../../types/session';
 import { isReadonlySession } from '../../types/session';
@@ -101,6 +102,10 @@ export function ChatView({
   // 接入中（交接等待 / 历史回显 / 建连 / 恢复中）提交会被 REST 兜底 409
   // 拒绝或被后端排队 —— 直接禁用输入，与列表「接入中」琥珀点同一信号源。
   const canSubmit = wsStatus === 'ready' || evicted;
+  // 模型切换中：后端 _busy=True（跨网关切换还会杀进程 + rehydrate），此刻提交
+  // 必然被 busy 拒绝，而前端已乐观把该消息加入消息流且不会回滚 —— 表现为
+  // 消息丢失 + 误导性「当前有轮次正在执行」提示。直接禁用输入优于让用户丢消息。
+  const modelSwitching = useUiStore((s) => s.modelSwitching);
   const { pendingSid, requestClose, confirmClose, cancelClose } = useCloseSession();
   const editRetry = useConversationStore((s) => s.conversations[sid]?.editRetry ?? null);
 
@@ -193,7 +198,7 @@ export function ChatView({
             历史导航游标与预填（编辑重试）—— 草稿属会话私有，不跨会话保留。 */}
         <InputBar
           key={sid}
-          disabled={readonly || !canSubmit}
+          disabled={readonly || !canSubmit || modelSwitching}
           turnActive={conversation.turnActive}
           history={conversation.inputHistory}
           onSubmit={handleSubmit}
@@ -201,11 +206,13 @@ export function ChatView({
           placeholder={
             readonly
               ? '会话已只读，仅可查看历史消息'
-              : evicted
-                ? '会话已释放，发送消息将自动唤醒…'
-                : !canSubmit
-                  ? '会话连接中，就绪后即可发送…'
-                  : undefined
+              : modelSwitching
+                ? '模型切换中，请稍候…'
+                : evicted
+                  ? '会话已释放，发送消息将自动唤醒…'
+                  : !canSubmit
+                    ? '会话连接中，就绪后即可发送…'
+                    : undefined
           }
           tools={inputTools}
           topSlot={inputTopSlot}

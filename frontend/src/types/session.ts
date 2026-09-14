@@ -41,6 +41,12 @@ export interface Session {
   read_only?: boolean;
   // detail 接口独有（summary 不返回 → 选中时懒加载，F1.4）
   permission_policy?: PermissionPolicy;
+  /**
+   * 该会话当前使用的模型（后端 extra_args 的 `--model`；null=后端默认）。
+   * 运行时 `/model` 切换后随之变化 —— 下拉在「切换会话」时以它回显，
+   * 避免沿用平台级默认偏好造成显示态漂移。
+   */
+  model?: string | null;
   oh_session_id?: string | null;
   ws_url?: string | null;
   // GUIP 用户身份（内网环境真实值，dev 时降级默认值）

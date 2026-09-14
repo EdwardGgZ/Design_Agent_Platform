@@ -19,6 +19,8 @@ export interface SessionSummary {
   title?: string | null;
   resumable?: boolean;
   read_only?: boolean;
+  /** 会话当前使用的模型（null=后端默认）；切换会话时用于回显下拉。 */
+  model?: string | null;
 }
 
 export interface TurnRecord {

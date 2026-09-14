@@ -18,9 +18,20 @@ log = logging.getLogger(__name__)
 try:
     import boto3
     from botocore.client import Config as BotoConfig
+    from botocore.exceptions import ClientError
 except Exception:  # pragma: no cover - boto3 是硬依赖但保持防御性
     boto3 = None
     BotoConfig = None
+    ClientError = None
+
+
+def _is_missing_object(exc: Exception) -> bool:
+    """判定异常是否为「对象不存在」（NoSuchKey / NoSuchBucket / HTTP 404）。"""
+    if ClientError is None or not isinstance(exc, ClientError):
+        return False
+    code = str(exc.response.get("Error", {}).get("Code", ""))
+    status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+    return code in ("NoSuchKey", "NoSuchBucket", "404") or status == 404
 
 
 class S3ArtifactStorage:
@@ -71,7 +82,15 @@ class S3ArtifactStorage:
         return key
 
     def open(self, key: str) -> tuple[BinaryIO, int]:
-        obj = self._client.get_object(Bucket=self._bucket, Key=key)
+        try:
+            obj = self._client.get_object(Bucket=self._bucket, Key=key)
+        except Exception as exc:
+            # 对象不存在统一翻译为 FileNotFoundError：调用方按该异常返回 404。
+            # 否则产物文件已失效（ILM 到期 / 外部删除）时会返回 500，
+            # 与本地后端（显式抛 FileNotFoundError）语义分裂。
+            if _is_missing_object(exc):
+                raise FileNotFoundError(f"产物未找到: {key}") from exc
+            raise
         body = obj["Body"]
         size = int(obj.get("ContentLength", 0))
         return body, size
@@ -85,9 +104,14 @@ class S3ArtifactStorage:
         Content-Range / Content-Length，避免后端自行 seek（S3 StreamingBody
         不支持 seek）或手算长度导致与响应头不一致。
         """
-        obj = self._client.get_object(
-            Bucket=self._bucket, Key=key, Range=f"bytes={start}-{end}"
-        )
+        try:
+            obj = self._client.get_object(
+                Bucket=self._bucket, Key=key, Range=f"bytes={start}-{end}"
+            )
+        except Exception as exc:
+            if _is_missing_object(exc):
+                raise FileNotFoundError(f"产物未找到: {key}") from exc
+            raise
         body = obj["Body"]
         total = int(obj["ContentRange"].split("/")[-1])
         content_range = obj["ContentRange"]  # 形如 bytes 0-99/1000

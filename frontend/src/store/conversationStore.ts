@@ -226,7 +226,7 @@ export const useConversationStore = create<ConversationStoreState>((set) => ({
           const m = messages[i];
           if (m.kind === 'assistant' && m.turnIndex === turnIndex && m.streaming) {
             messages[i] = { ...m, text: m.text + text };
-            return { ...conv, messages, turnActive: true };
+            return { ...conv, messages };
           }
         }
         messages.push({
@@ -238,7 +238,7 @@ export const useConversationStore = create<ConversationStoreState>((set) => ({
           turnIndex,
           createdAt: Date.now(),
         });
-        return { ...conv, messages, turnActive: true };
+        return { ...conv, messages };
       }),
     ),
 
@@ -269,12 +269,11 @@ export const useConversationStore = create<ConversationStoreState>((set) => ({
           if (streamMsg.kind === 'assistant' && !isBlankText(streamMsg.text)) {
             const messages = [...conv.messages];
             messages[streamIdx] = { ...streamMsg, streaming: false };
-            return { ...conv, messages, turnActive: true };
+            return { ...conv, messages };
           }
           return {
             ...conv,
             messages: conv.messages.filter((_, i) => i !== streamIdx),
-            turnActive: true,
           };
         }
         const messages = [...conv.messages];
@@ -282,7 +281,7 @@ export const useConversationStore = create<ConversationStoreState>((set) => ({
           const m = messages[i];
           if (m.kind === 'assistant' && m.turnIndex === turnIndex && m.streaming) {
             messages[i] = { ...m, text, streaming: false };
-            return { ...conv, messages, turnActive: true };
+            return { ...conv, messages };
           }
         }
         // 本条 delta 尚未 flush（<384 字符/50ms 内）就收到 complete：
@@ -296,7 +295,7 @@ export const useConversationStore = create<ConversationStoreState>((set) => ({
           turnIndex,
           createdAt: Date.now(),
         });
-        return { ...conv, messages, turnActive: true };
+        return { ...conv, messages };
       }),
     ),
 
@@ -460,14 +459,14 @@ export const useConversationStore = create<ConversationStoreState>((set) => ({
   abortActiveTurn: (sid) =>
     set((state) =>
       withConversation(state, sid, (conv) => {
-        // 当前轮次：取最后一条助手消息的 turnIndex（无助手消息则 -1）
+        // 当前轮次索引：取消息中最大的 turnIndex。不能只看 assistant 消息 ——
+        // 本轮若「工具先行、尚无助手文本」（appendAssistantText 对空白文本不建
+        // 消息）则本轮没有 assistant 消息，按它推导会落到上一轮的索引，本轮
+        // running 的工具卡片匹配不上、永久停留在「执行中」。
         let turnIndex = -1;
-        for (let i = conv.messages.length - 1; i >= 0; i--) {
-          const m = conv.messages[i];
-          if (m.kind === 'assistant') {
-            turnIndex = m.turnIndex;
-            break;
-          }
+        for (const m of conv.messages) {
+          if (m.kind !== 'assistant' && m.kind !== 'tool') continue;
+          if (m.turnIndex > turnIndex) turnIndex = m.turnIndex;
         }
         let messages = conv.messages.map((m) => {
           if (m.kind === 'assistant' && m.streaming) return { ...m, streaming: false };

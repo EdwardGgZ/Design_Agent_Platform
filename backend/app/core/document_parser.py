@@ -113,6 +113,32 @@ def _extract_flat(tf: tarfile.TarFile, member: tarfile.TarInfo, out_dir: Path) -
         shutil.copyfileobj(src, dst)
 
 
+def safe_extractall(tar: tarfile.TarFile, dest: Path) -> None:
+    """安全解压：拒绝路径穿越 / 绝对路径 / 链接与设备成员（Zip-Slip 防护）。
+
+    官方 ``filter="data"``（Python ≥3.11.4 可用，3.12 起为默认语义）会拒绝
+    绝对路径、``..`` 越界以及链接/设备成员；旧版本无该参数时回退为逐成员
+    校验再解压。存档内容可控（Agent 生成的文件名、可被注入的 MinIO 存档），
+    直接 ``tar.extractall(path=...)`` 可写到解压目标之外，故 tar 解压一律
+    走本函数。
+    """
+    dest = Path(dest)
+    try:
+        tar.extractall(path=str(dest), filter="data")
+        return
+    except TypeError:
+        # 旧 Python：无 filter 参数，走下方逐成员校验
+        pass
+    root = dest.resolve()
+    for m in tar.getmembers():
+        if m.issym() or m.islnk() or m.isdev():
+            raise ValueError(f"存档成员含链接/设备，拒绝解压: {m.name}")
+        target = (dest / m.name.lstrip("/")).resolve()
+        if target != root and root not in target.parents:
+            raise ValueError(f"存档成员越界（Zip-Slip）: {m.name}")
+    tar.extractall(path=str(dest))
+
+
 def replace_sources_from_tar(req_dir: Path, tar_bytes: bytes) -> None:
     """删除目录内全部源文件（非 .md）后解压 tar 覆盖（保留 .md 不动）。"""
     req_dir = Path(req_dir)
@@ -128,16 +154,27 @@ def replace_sources_from_tar(req_dir: Path, tar_bytes: bytes) -> None:
 
 
 def replace_md_from_tar(req_dir: Path, tar_bytes: bytes) -> None:
-    """删除目录内全部 .md 后解压 tar 覆盖（源文件不动）。"""
+    """用容器回传的 .md 归档覆盖目录内已有的 .md（源文件不动）。
+
+    注意：容器侧无 .md 时 ``collect_md_tar`` 仍返回**空的 tar.gz**（gzip
+    header/trailer 使字节串非空），所以「tar_bytes 非空」不等于「有内容」。
+    必须先确认归档含文件成员再删除：先删后解会把 backend 已缓存的解析产物
+    清空，用户上传文档的解析结果被静默丢弃，Agent 下一轮还得重新解析
+    （也抵消 ``_self_heal_from_minio`` 刚拉回的 .md）。无成员时视为
+    「无更新」，直接返回不做任何删除。
+    """
     req_dir = Path(req_dir)
     req_dir.mkdir(parents=True, exist_ok=True)
-    for p in list(req_dir.iterdir()):
-        if p.is_file() and p.suffix.lower() == ".md":
-            p.unlink()
     if not tar_bytes:
         return
     with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:gz") as tf:
-        for member in tf.getmembers():
+        members = [m for m in tf.getmembers() if m.isfile()]
+        if not members:
+            return
+        for p in list(req_dir.iterdir()):
+            if p.is_file() and p.suffix.lower() == ".md":
+                p.unlink()
+        for member in members:
             _extract_flat(tf, member, req_dir)
 
 

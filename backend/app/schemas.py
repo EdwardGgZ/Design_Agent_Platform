@@ -97,6 +97,10 @@ class SessionResponse(BaseModel):
     status: SessionStatus
     session_type: SessionType
     permission_policy: str
+    # 会话当前使用的模型（``extra_args`` 中的 ``--model`` 取值；None=后端默认）。
+    # 运行时 ``/model`` 切换后该值随之变化 —— 前端据此在「切换会话」时回显
+    # 该会话实际在用的模型，而不是沿用平台级默认偏好（避免显示态漂移）。
+    model: str | None = None
     turn_count: int
     session_id: str | None = None
     created_at: datetime
@@ -172,6 +176,9 @@ class SessionSummary(BaseModel):
     # 首轮对话的 prompt，截断至 80 字符；0-turn 会话为 None。
     title: str | None = None
     turn_count: int
+    # 会话当前使用的模型（同 SessionResponse.model）：列表页直接携带，
+    # 使「切换会话」时无需等详情接口即可回显该会话的真实模型。
+    model: str | None = None
     resumable: bool
     read_only: bool
     created_at: datetime

@@ -139,6 +139,7 @@ docker compose -f docker-compose-gateway.yml up -d
 | 模型网关 | `MODELS` | 模型注册表（JSON 数组，唯一配置源）：`name` 即前端模型下拉项（对应 `--model` 取值），支持逗号分隔多个模型名（同网关多模型写一个条目，自动展开并自动进入 oh 的 `allowed_models`）；每模型可独立 `base_url`/`api_key`/`api_format` 指向不同提供商，省略则继承第一个带 `base_url` 的条目（默认网关） |
 | MinIO | `MINIO_ACCESS_KEY` / `MINIO_SECRET_KEY` / `MINIO_BUCKET` | 会话存档与产物存储凭据（默认 `dap` / `dap123456`，密码至少 8 位） |
 | CORS | `CORS_ORIGINS` | 允许的跨域来源（逗号分隔）；compose 部署前端经 nginx 同源反代，通常无需配置 |
+| 管理员 | `ADMIN_LOGIN_NAMES` | 可读全站统计 `GET /v1/stats/all` 的登录名白名单（逗号分隔）；**留空表示无人可读** |
 | 会话超时 | `TURN_TIMEOUT_SECONDS` | 单轮超时（默认 2700s = 45 分钟；设计技能完整轮次常超 15 分钟，不宜调低） |
 | 热更新 | `HOST_SKILLS_DIR` / `HOST_BACKEND_DIR` | 可选（留空即可）：后端启动自动从自身容器挂载反查 compose 解析出的宿主绝对路径，挂载到池容器覆盖镜像内置代码/技能（`/skills`、`/opt/design-agent-backend`），改代码即时生效；仅当 compose 布局特殊时才需显式指定路径 |
 | 预暖池 | `WARM_POOL_SIZE`（默认 3）/ `WARM_POOL_NETWORK` | 预暖容器数量即最大并发活跃会话数 |

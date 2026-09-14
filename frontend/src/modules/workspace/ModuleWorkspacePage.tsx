@@ -25,6 +25,7 @@ import { useSessionHandoffStore } from '../../store/sessionHandoffStore';
 import type { UploadDocResponse } from '../../types/api';
 import { useSessionStore } from '../../store/sessionStore';
 import { useUiStore } from '../../store/uiStore';
+import { useWsStore } from '../../store/wsStore';
 import type { PermissionPolicy, Session, SessionStatus, SessionType } from '../../types/session';
 import { canResumeSession, isReadonlySession } from '../../types/session';
 import type { WsStatus } from '../../types/ws';
@@ -184,7 +185,9 @@ function UploadedDocsBar({ sid }: { sid: string }) {
 
 export function ModuleWorkspacePage() {
   const currentId = useSessionStore((s) => s.currentId);
-  const selectedModel = useUiStore((s) => s.selectedModel);
+  // 建会话注入的是「新建会话默认模型」（持久化偏好），而非下拉当前显示值 ——
+  // 后者在会话内等于该会话的实际模型，不能拿来建新会话。
+  const defaultModel = useUiStore((s) => s.defaultModel);
   const executionPolicy = useUiStore((s) => s.executionPolicy);
   const location = useLocation();
   const navigate = useNavigate();
@@ -445,7 +448,7 @@ export function ModuleWorkspacePage() {
       const summary = await sessionProvider.create({
         sessionType,
         permissionPolicy: executionPolicy,
-        model: selectedModel ?? undefined,
+        model: defaultModel ?? undefined,
       });
       // 立即入 store：详情页渲染不依赖列表刷新，创建成功即跳转（不闪 StartView）
       const store = useSessionStore.getState();
@@ -552,6 +555,13 @@ export function ModuleWorkspacePage() {
 
   // 列表 summary 不含 permission_policy，选中后懒加载 detail 补齐
   const sid = session?.session_id ?? null;
+  // 模型切换入口的就绪门控（与输入框 canSubmit 同一信号源）：
+  // 「切换会话 / 恢复会话」的建连与 rehydrate 窗口内一律不可切 —— 此刻
+  // WebSocket 可能已 OPEN（WebSocketClient.send 只认 readyState，帧会真的发出），
+  // 而后端正在 spawn：提交 /model 会 _teardown 掉启动中的进程，并与恢复流程
+  // 并发重建同一会话（双进程 / 注册表被覆盖 / WS 挂到孤儿 live）。
+  const sessionWsStatus = useWsStore((s) => (sid ? s.status[sid] : undefined));
+  const sessionReady = sessionWsStatus === 'ready' || sessionWsStatus === 'evicted';
 
   // 收敛被中止/释放会话的本地残留执行态：
   // cold 表示容器已归还，不可能真有轮次执行中；但切走时中断的轮次没有终态帧，
@@ -580,6 +590,23 @@ export function ModuleWorkspacePage() {
       cancelled = true;
     };
   }, [sid, needDetail]);
+
+  // 下拉显示值跟随「当前会话实际模型」：切换会话、详情到达、运行时切换成功
+  // 都由 sessionStore.model 回写显示值 —— 这是「切换会话后下拉显示什么」的
+  // 唯一真相，避免沿用上一个会话的模型造成漂移。
+  // session.model === undefined（列表项未携带且详情未到）时跳过，
+  // 避免把「未知」误显示成「默认模型」。
+  const sessionModel = session?.model;
+  useEffect(() => {
+    const ui = useUiStore.getState();
+    if (!sid) {
+      // 回到 StartView（无会话）：显示值回到平台默认值（新建会话将用它注入 --model）
+      ui.setSelectedModel(ui.defaultModel);
+      return;
+    }
+    if (sessionModel === undefined) return;
+    ui.setSelectedModel(sessionModel ?? null);
+  }, [sid, sessionModel]);
 
   // 产物轮次（多轮切换条数据源）
   const artifactTurns = useMemo(
@@ -665,13 +692,21 @@ export function ModuleWorkspacePage() {
   // 模型切换通道②：会话空闲态经 WS 提交 /model 命令（乐观更新，回执见消息流）
   const runtimeSwitch =
     capabilities?.modelSwitch && session && !readonly && history.hydrated
-      ? (model: string) => conversation.submit(modelSwitchCommand(model))
+      ? (model: string) => {
+          // 就绪门控双保险：未就绪时入口已禁用（disabled），此处再拦一次，
+          // 确保「恢复会话 / 切换会话」过程中绝不把 /model 发到正在 spawn 的后端。
+          if (!sessionReady) return false;
+          return conversation.submit(modelSwitchCommand(model));
+        }
       : undefined;
 
   const inputTools = (
     <>
       {capabilities?.modelSwitch && (
-        <ModelSelector disabled={conversation.turnActive || readonly} onRuntimeSwitch={runtimeSwitch} />
+        <ModelSelector
+          disabled={conversation.turnActive || readonly || !sessionReady}
+          onRuntimeSwitch={runtimeSwitch}
+        />
       )}
       {/* 执行策略挨着模型选择；切换仅持久化偏好，随下一次提交静默生效 */}
       <PolicySelector disabled={readonly} />
@@ -810,5 +845,8 @@ function summaryToSession(
     resumable: summary.resumable,
     read_only: summary.read_only,
     permission_policy: opts.permissionPolicy,
+    // 后端 create/get 返回会话当前模型（extra_args 的 --model），
+    // 供详情页下拉立即回显，无需再等一次详情请求。
+    model: summary.model ?? null,
   };
 }

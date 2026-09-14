@@ -50,7 +50,18 @@ interface UiState {
   settingsOpen: boolean;
   /** 移动端抽屉侧栏是否展开。 */
   sidebarOpen: boolean;
-  /** OpenHarness 主 agent 当前选择模型（null=后端默认；`da.model` 持久化）。 */
+  /**
+   * 新建会话的默认模型（null=后端默认；`da.model` 持久化）。
+   * 只在「尚无会话」（StartView）场景写入 —— 会话内切换不污染它，
+   * 避免「A 会话切到 pro」导致后续所有新建会话都被动继承 pro。
+   */
+  defaultModel: string | null;
+  /**
+   * 模型下拉的当前显示值（内存，不持久化）。
+   * 无会话时随 `defaultModel`；选中会话时回显「该会话实际模型」
+   * （后端 `Session.model`，来自 extra_args 的 `--model`）——
+   * 这是「切换会话后下拉显示什么」的唯一真相，不会跨会话漂移。
+   */
   selectedModel: string | null;
   /** 执行策略（平台级持久化，跨会话保留；随创建会话一并下发）。 */
   executionPolicy: ExecutionPolicy;
@@ -62,6 +73,12 @@ interface UiState {
   modelOptionsLoading: boolean;
   /** 运行时模型切换进行中（/model 已提交、进程重建未完成）：禁用切换入口防并发提交。 */
   modelSwitching: boolean;
+  /**
+   * 待定模型切换的回滚点：乐观更新前的 selectedModel（null 表示切换前为「默认模型」）。
+   * 仅 modelSwitching 为 true 期间有意义；后端以 busy 拒绝切换时据此还原显示态，
+   * 避免下拉 / localStorage 与后端实际模型永久不一致。
+   */
+  modelSwitchPrev: string | null;
   /** 当前显示的瞬时 toast 列表。 */
   toasts: Toast[];
   showBanner: (level: BannerLevel, text: string, closable?: boolean) => void;
@@ -71,8 +88,13 @@ interface UiState {
   clearToasts: () => void;
   setSettingsOpen: (open: boolean) => void;
   setSidebarOpen: (open: boolean) => void;
+  /** 设置下拉显示值（会话内乐观更新 / 后端回显）。不写持久化默认值。 */
   setSelectedModel: (model: string | null) => void;
+  /** 设置「新建会话默认模型」并按需同步显示值（持久化 `da.model`）。 */
+  setDefaultModel: (model: string | null) => void;
   setModelSwitching: (switching: boolean) => void;
+  /** 记录一次运行时切换的回滚点（乐观更新前调用）。 */
+  setModelSwitchPrev: (model: string | null) => void;
   setExecutionPolicy: (policy: ExecutionPolicy) => void;
   /** 从后端拉取模型列表（后端读 MODELS 注册表）；失败保留硬编码兜底。 */
   loadModelOptions: () => Promise<void>;
@@ -112,12 +134,15 @@ export const useUiStore = create<UiState>((set, get) => ({
   toasts: [],
   settingsOpen: false,
   sidebarOpen: false,
+  // 启动时无选中会话：显示值即持久化的默认值，两者一致
+  defaultModel: loadModel(),
   selectedModel: loadModel(),
   executionPolicy: loadPolicy(),
   modelOptions: OH_MODEL_OPTIONS,
   modelOptionsLoaded: false,
   modelOptionsLoading: false,
   modelSwitching: false,
+  modelSwitchPrev: null,
   showBanner: (level, text, closable = true) => set({ banner: { level, text, closable } }),
   dismissBanner: () => set({ banner: null }),
   showToast: (input) => {
@@ -153,16 +178,26 @@ export const useUiStore = create<UiState>((set, get) => ({
   clearToasts: () => set({ toasts: [] }),
   setSettingsOpen: (open) => set({ settingsOpen: open }),
   setSidebarOpen: (open) => set({ sidebarOpen: open }),
-  setSelectedModel: (model) => {
+  // 仅改显示值：会话内切换不应持久化为「新建会话默认值」
+  //（否则 A 会话的临时切换会悄悄改掉后续所有新建会话的模型）。
+  setSelectedModel: (model) => set({ selectedModel: model }),
+  setDefaultModel: (model) => {
     try {
       if (model) localStorage.setItem(STORAGE_KEYS.model, model);
       else localStorage.removeItem(STORAGE_KEYS.model);
     } catch {
       // ignore
     }
-    set({ selectedModel: model });
+    set((s) => ({
+      defaultModel: model,
+      // 显示值仍在跟随默认值（无会话态）时同步跟随；会话内显示值来自该会话，不覆盖
+      selectedModel: s.selectedModel === s.defaultModel ? model : s.selectedModel,
+    }));
   },
-  setModelSwitching: (switching) => set({ modelSwitching: switching }),
+  setModelSwitching: (switching) =>
+    // 结束切换时一并清理回滚点：回滚点只在切换进行中有效
+    set(switching ? { modelSwitching: true } : { modelSwitching: false, modelSwitchPrev: null }),
+  setModelSwitchPrev: (model) => set({ modelSwitchPrev: model }),
   setExecutionPolicy: (policy) => {
     try {
       localStorage.setItem(STORAGE_KEYS.executionPolicy, policy);
@@ -182,13 +217,13 @@ export const useUiStore = create<UiState>((set, get) => ({
           label: m.label,
           description: m.description,
         }));
-        // 持久化选中值不在新列表（模型下架/更名）时回退，保证后续 --model 注入有效
-        const cur = get().selectedModel;
+        // 持久化默认值不在新列表（模型下架/更名）时回退，保证后续 --model 注入有效
+        const cur = get().defaultModel;
         if (cur && !options.some((o) => o.value === cur)) {
           const next = options.some((o) => o.value === DEFAULT_MODEL)
             ? DEFAULT_MODEL
             : (options[0]?.value ?? null);
-          get().setSelectedModel(next);
+          get().setDefaultModel(next);
         }
         set({ modelOptions: options, modelOptionsLoaded: true, modelOptionsLoading: false });
         return;

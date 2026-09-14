@@ -344,6 +344,15 @@ class SessionSupervisor(TurnHandler):
             # release 幂等：_spawn 已在自身失败时释放；
             # 此处覆盖 _spawn 之前的 stage-in/DB/registry 错误。
             await self.pool.release(sid)
+            # 归还预暖池物理容器：pool.release 只释放准入槽位，容器本身仍
+            # 在 WarmPool 中停留 ACTIVE —— 既不会被 acquire，也无人 release，
+            # 每失败一次就永久吃掉一个容器（累积后整节点新建会话报
+            # 「无空闲容器可用（池大小=N）」）。_spawn 的失败路径已自行归还，
+            # 此处补上它之前的窗口（stage-in / DB / 注册表错误）。
+            # live 可能在构造前就失败，故用 locals() 兜底取。
+            failed_live = locals().get("live")
+            if failed_live is not None:
+                await self._release_warm_pool_if_needed(failed_live)
             # 将失败的占位符从注册表中移除：创建失败后绝不能让
             # 会话以活跃状态可达。
             self._sessions.pop(sid, None)
@@ -368,9 +377,24 @@ class SessionSupervisor(TurnHandler):
                     )
             raise
         # 将当前活跃状态回写到数据库行。
-        conv.status = SessionStatus.LIVE
-        await db.commit()
-        await db.refresh(conv)
+        try:
+            conv.status = SessionStatus.LIVE
+            await db.commit()
+            await db.refresh(conv)
+        except Exception as exc:
+            # 会话此刻已 spawn 成功并注册（SESSIONS_LIVE 已 inc）。若 DB 行停在
+            # CREATING 则 resume/activate 都会拒绝它（要求 COLD）→ 幽灵会话，
+            # 且持续占用户的日配额。此处用独立会话兜底再写一次状态。
+            log.warning(
+                "session %s: LIVE 状态回写失败，改用独立会话兜底: %s", conv.id, exc
+            )
+            try:
+                await self._persist_status(conv.id, SessionStatus.LIVE)
+            except Exception as exc2:
+                log.error(
+                    "session %s: LIVE 状态兜底回写仍失败（DB 可能停在 CREATING）: %s",
+                    conv.id, exc2,
+                )
         return conv
 
     async def create_session_from_existing(
@@ -391,8 +415,16 @@ class SessionSupervisor(TurnHandler):
         lock = self._registration_locks.setdefault(conv.id, asyncio.Lock())
         async with lock:
             existing = self._sessions.get(conv.id)
-            if existing is not None and existing.is_live():
+            if existing is not None and (existing.is_live() or existing.busy):
                 # 另一客户端已完成 re-arm —— 复用其成果。
+                #
+                # existing.busy：该会话正在「跨网关模型切换」等重建流程中
+                # （turn.py::_model_switch_body 期间 _busy=True，且进程被
+                # teardown 后 process=None、state=COLD，故 is_live() 为 False）。
+                # 此时若继续 re-arm，会新建 LiveSession 覆盖注册表并 spawn
+                # 第二个 oh 进程，与在飞的重建互相踩踏（双进程 / 连接挂到
+                # 被孤儿化的旧 live / 池槽位泄漏）。切换流程自身会 rehydrate
+                # 并广播 session_ready，此处直接复用即可。
                 return
             await self._create_session_from_existing_locked(
                 conv, login_name, db=db
@@ -1317,6 +1349,13 @@ class SessionSupervisor(TurnHandler):
             if not timeout_task.done():
                 timeout_task.cancel()
         live._approval_timeout_tasks.clear()
+        # 同时清理等待中的审批 future：拆除后 adapter 已置 None，这些 future
+        # 永远不会被 resolve —— 残留会让复用同一 live 重注水后，旧 request_id
+        # 的迟到回帧被当作有效请求转发给新进程。
+        for _rid, fut in list(live._pending_approvals.items()):
+            if not fut.done():
+                fut.cancel()
+        live._pending_approvals.clear()
         if live.adapter is not None:
             await live.adapter.stop()
             live.adapter = None

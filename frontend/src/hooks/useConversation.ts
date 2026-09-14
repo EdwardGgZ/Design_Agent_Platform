@@ -11,6 +11,7 @@ import { useUiStore } from '../store/uiStore';
 import { useSessionStore } from '../store/sessionStore';
 import { useWsStore } from '../store/wsStore';
 import type { Message } from '../types/conversation';
+import { isModelSwitchCommand } from '../utils/model';
 import { sanitizeUserInput } from '../utils/sanitize';
 import { useWebSocket } from '../ws/useWebSocket';
 import type { UseWebSocketResult } from '../ws/useWebSocket';
@@ -77,7 +78,7 @@ export function useConversation(sessionId: string | null): UseConversationResult
 
       // REST 兜底：WS 未就绪时阻塞式提交（design：REST 是兜底通道）
       const conv = useConversationStore.getState();
-      if (!text.trim().startsWith('/model ')) {
+      if (!isModelSwitchCommand(text)) {
         conv.addUserMessage(sessionId, text);
       }
       conv.pushInputHistory(sessionId, text);

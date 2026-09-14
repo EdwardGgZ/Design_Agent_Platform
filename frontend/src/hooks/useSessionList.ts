@@ -73,9 +73,14 @@ export async function refreshSessionList(sessionType?: string): Promise<void> {
 export async function loadMoreSessions(sessionType?: string): Promise<void> {
   const { offset, hasMore, loadingMore, setLoadingMore } = useSessionStore.getState();
   if (!hasMore || loadingMore) return;
+  // 快照当前刷新序号：期间若发生 refreshSessionList（replace），本次分页用的
+  // 是过期 offset，必须丢弃 —— 否则 applyListPage 会以旧 offset 重算
+  // offset/hasMore，并把可能已不在第一页的会话追加进 order。
+  const seq = refreshSeq;
   setLoadingMore(true);
   try {
     const resp = await listSessions({ limit: PAGE_SIZE, offset, session_type: sessionType });
+    if (seq !== refreshSeq) return;
     useSessionStore
       .getState()
       .applyListPage(resp.items, { total: resp.total, offset }, 'append');

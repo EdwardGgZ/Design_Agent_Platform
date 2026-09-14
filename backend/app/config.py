@@ -112,6 +112,10 @@ class Settings(BaseSettings):
     recovery_max_retries: int = 3
     # 会话恢复重试间隔（秒）
     recovery_retry_delay_seconds: float = 2.0
+    # 全站统计（GET /v1/stats/all）的管理员登录名白名单（逗号分隔）。
+    # 该端点返回全站用户的 login_name / 姓名 / 作品数，属管理视角数据；
+    # **默认为空 = 无人可读**（默认拒绝），避免任一登录用户枚举全站产量。
+    admin_login_names: str = ""
 
     # ── 会话日志流 ──
     # 每会话内存日志队列上限（近似 maxlen）
@@ -127,10 +131,10 @@ class Settings(BaseSettings):
     # 无 API Key 认证；用户身份由前端通过
     # X-User-Login-Name 头传递（GUIP SDK 或 URL ?User=xxx）。
 
-    # ── 租户配额 ──
-    # 每租户最大并发活跃会话数，默认 1（一个用户同时只有一个活跃会话）
+    # ── 每用户配额（配置名沿用历史 "tenant" 前缀，维度实为 login_name）──
+    # 每个登录名最大并发活跃会话数，默认 1（一个用户同时只有一个活跃会话）
     tenant_max_concurrent: int = 1
-    # 每租户每天最大创建会话数
+    # 每个登录名每天最大创建会话数
     tenant_max_daily: int = 200
 
     # ── 会话存档 MinIO ──

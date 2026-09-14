@@ -46,7 +46,13 @@ async def get_guip_user_info(request: Request) -> GuipUserInfo:
     """
     login_name = getattr(request.state, "user_login_name", "").strip()
     if not login_name:
-        login_name = request.query_params.get("user_login", "").strip()
+        # 回退仅限只读 GET：产物 URL 由 <iframe>/<video>/<a download> 等浏览器
+        # 导航加载、无法携带自定义头，所以这类读取必须允许 query param。
+        # 写接口（POST/DELETE：收藏、上传、统计）一律要求走头部 —— 否则
+        # 任何人只要拼一个 ?user_login=他人登录名 就能冒名写入/越权读取，
+        # 因为该值没有任何签名或校验。
+        if request.method == "GET":
+            login_name = request.query_params.get("user_login", "").strip()
     if not login_name:
         raise HTTPException(
             status_code=401,

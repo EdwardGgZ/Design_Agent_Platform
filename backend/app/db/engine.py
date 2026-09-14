@@ -16,5 +16,14 @@ from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async
 
 from app.config import settings
 
-engine: AsyncEngine = create_async_engine(settings.db_url)
+engine: AsyncEngine = create_async_engine(
+    settings.db_url,
+    # 连接自愈：LB / 防火墙切断空闲长连接后，池中滞留的连接在下次取用时
+    # 会抛 InterfaceError（connection was closed in the middle of operation）。
+    # pool_pre_ping 取用前探活并就地把失效连接重建；pool_recycle 早于常见
+    # 空闲切断阈值（约 30 分钟）主动回收。连接数沿用 asyncpg 默认
+    # （5 + 10 溢出），已覆盖节点并发会话上限（warm_pool_size）。
+    pool_pre_ping=True,
+    pool_recycle=1800,
+)
 SessionLocal = async_sessionmaker(engine, expire_on_commit=False)

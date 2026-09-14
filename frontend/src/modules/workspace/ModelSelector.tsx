@@ -25,8 +25,10 @@ export interface ModelSelectorProps {
 export function ModelSelector({ disabled, onRuntimeSwitch }: ModelSelectorProps) {
   const selectedModel = useUiStore((s) => s.selectedModel);
   const setSelectedModel = useUiStore((s) => s.setSelectedModel);
+  const setDefaultModel = useUiStore((s) => s.setDefaultModel);
   const modelSwitching = useUiStore((s) => s.modelSwitching);
   const setModelSwitching = useUiStore((s) => s.setModelSwitching);
+  const setModelSwitchPrev = useUiStore((s) => s.setModelSwitchPrev);
   const modelOptions = useUiStore((s) => s.modelOptions);
   const modelOptionsLoading = useUiStore((s) => s.modelOptionsLoading);
   const loadModelOptions = useUiStore((s) => s.loadModelOptions);
@@ -68,12 +70,38 @@ export function ModelSelector({ disabled, onRuntimeSwitch }: ModelSelectorProps)
   const handleSelect = (value: string | null) => {
     setOpen(false);
     if (value === selectedModel) return;
-    // 通道②：会话内切换到具体模型需先经 WS 受理（乐观更新，回执见消息流）；
-    // 切回「默认模型」仅影响后续新建会话（运行中会话无对应命令语义）
-    if (value && onRuntimeSwitch && !onRuntimeSwitch(value)) return;
+    // 无会话（StartView / 新建前）：改的是「新建会话默认模型」——纯本地参数，
+    // 无后端往返、建会话时注入 --model。这正是「前端无感、立即生效」的场景。
+    if (!onRuntimeSwitch) {
+      setDefaultModel(value);
+      return;
+    }
+    // 会话内没有「清除模型」语义（后端 /model 不接受空值，要回默认须重建进程）：
+    // 只更新新建会话默认值并说明，避免「选了没反应」或显示态撒谎。
+    if (value === null) {
+      setDefaultModel(null);
+      useUiStore.getState().showToast({
+        id: 'model-switch-scope',
+        level: 'info',
+        message: '已设为新建会话的默认模型；当前会话模型保持不变',
+      });
+      return;
+    }
+    // 通道②：会话内切换需经 WS 受理（乐观更新，回执见消息流）
+    if (!onRuntimeSwitch(value)) {
+      // 未受理（会话恢复中 / 建连中 / 切换中）：WS 未提交，明确告知避免「静默无反应」
+      useUiStore.getState().showToast({
+        id: 'model-switch-unavailable',
+        level: 'warning',
+        message: '会话未就绪，暂无法切换模型，请稍候重试',
+      });
+      return;
+    }
+    // 记录回滚点：后端以 busy 拒绝切换时据此还原显示态（见 useWebSocket 的 busy 分支）
+    setModelSwitchPrev(selectedModel);
     setSelectedModel(value);
     // 重建期间禁用入口，防止连续切换并发提交（后端已按 busy 互斥）
-    if (value && onRuntimeSwitch) setModelSwitching(true);
+    setModelSwitching(true);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {

@@ -266,8 +266,12 @@ class ContainerPool:
         """阶段 1-2：配额检查 + 容量抢注（原子操作）。"""
         self._grant_from_queue()
         if sid in self._slots:
-            log.warning("pool: sid %s 已占用槽位，保留原槽", sid)
-            return True
+            # 同一 sid 已持有槽位：拒绝重复 acquire。放行会让调用方继续
+            # _acquire_warm_pool 再分配一个物理容器，而 _slots[sid] 被覆盖为
+            # 同一 sid —— 前一个容器失去引用、永不归还（容器永久泄漏，
+            # POOL_BACKENDS_LIVE 也与真实容器数不符，累积后池耗尽）。
+            log.error("pool: sid %s 已持有容器，拒绝重复 acquire", sid)
+            raise PoolAdmissionError("会话已持有容器，拒绝重复分配")
         if self.login_name_slot_count(login_name) >= settings.tenant_max_concurrent:
             POOL_REJECTED.labels(reason="tenant_quota").inc()
             raise LoginQuotaExceeded("并发会话配额超限")

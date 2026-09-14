@@ -176,24 +176,15 @@ export class WebSocketClient {
 
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.clearProbe();
-      const probeWs = this.ws;
-      let answered = false;
-      // 探测期包装 onmessage：pong 到达即标记存活，再交给原处理器
-      const prevOnMessage = probeWs.onmessage;
-      probeWs.onmessage = (event) => {
-        try {
-          const frame = JSON.parse(event.data as string) as ServerFrame;
-          if (frame.type === 'pong') answered = true;
-        } catch {
-          /* ignore */
-        }
-        prevOnMessage?.call(probeWs, event);
-      };
+      // 不包装 onmessage：connect() 的 onmessage 在收到 pong 时已调用
+      // clearProbe()，探测定时器随之取消即可判定连接存活。包装会在每次
+      // 「切后台 / 恢复」探测时往调用链上叠一层闭包（成功路径不还原），
+      // 长驻页面造成调用开销持续增长。
       this.probeTimer = setTimeout(() => {
         this.probeTimer = null;
-        if (!answered) this.forceReconnect();
+        this.forceReconnect();
       }, PROBE_TIMEOUT_MS);
-      probeWs.send(JSON.stringify({ type: 'ping' } satisfies ClientFrame));
+      this.ws.send(JSON.stringify({ type: 'ping' } satisfies ClientFrame));
       return;
     }
 
@@ -325,6 +316,9 @@ export class WebSocketClient {
   /** 固定间隔重连（限流 / 容量满 / 会话不可用场景，非指数）。 */
   private scheduleOnce(delay: number): void {
     if (this.disposed) return;
+    // 覆盖前先取消已排队的旧定时器：否则两个 timer 会各自触发 connect()，
+    // 后者 teardown 掉前者刚建立的连接（连接抖动 + 重复 onStatus）。
+    if (this.reconnectTimer !== null) clearTimeout(this.reconnectTimer);
     this.reconnectTimer = setTimeout(() => this.connect(), delay);
   }
 
@@ -342,6 +336,8 @@ export class WebSocketClient {
     );
     this.reconnectAttempt += 1;
     this.opts.onStatus('reconnecting', { attempt: this.reconnectAttempt });
+    // 同 scheduleOnce：覆盖前取消旧定时器，避免并发 connect() 互相踩踏。
+    if (this.reconnectTimer !== null) clearTimeout(this.reconnectTimer);
     this.reconnectTimer = setTimeout(() => this.connect(), delay);
   }
 

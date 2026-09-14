@@ -18,7 +18,7 @@
 
 本服务采用 **GUIP 平台用户身份维度**（参考 ppt_agent）：
 
-- **REST 鉴权方式**：请求头 `X-User-Login-Name: <login_name>`（必填）标识用户。由中间件（`app/main.py`）提取到 `request.state`，经 `get_guip_user_info()` 依赖暴露。**头缺失或为空 → `401`**，响应体 `{"detail": "身份缺失：请通过 X-User-Login-Name 头传递登录名"}`；另有 `?user_login=` 查询参数回退（产物 URL 由 `<iframe>`/`<video>`/`<a download>` 浏览器导航加载时无法携带自定义头）。
+- **REST 鉴权方式**：请求头 `X-User-Login-Name: <login_name>`（必填）标识用户。由中间件（`app/main.py`）提取到 `request.state`，经 `get_guip_user_info()` 依赖暴露。**头缺失或为空 → `401`**，响应体 `{"detail": "身份缺失：请通过 X-User-Login-Name 头传递登录名"}`；`?user_login=` 查询参数回退**仅对 GET 生效**（产物 URL 由 `<iframe>`/`<video>`/`<a download>` 浏览器导航加载时无法携带自定义头），POST / DELETE 一律要求走头部。
 - **中文身份字段走 body，不走头**：HTTP 头值字符集仅 ISO-8859-1，中文姓名 / 机构名放进头会被浏览器直接拒绝（`Failed to execute 'set' on 'Headers'`，请求根本发不出去）。因此 `user_name` / `linked_org_name` 只在 **POST `/v1/sessions`** 的请求体中传递并落库（`SessionCreateRequest`），其余端点一律不需要；`X-User-Name` / `X-Linked-Org-Name` 头仅作旧客户端兼容兜底。
 - **WebSocket 鉴权方式**：浏览器 WS 握手无法自定义请求头，身份走查询参数 `?user_login=<login_name>`（必填，`min_length=1`）。归属不匹配时发送 `error` 帧后以关闭码 `3003` 关闭连接。
 - **数据隔离**：所有会话按 `login_name` 维度隔离（列表过滤、详情/轮次/产物/收藏的归属校验）；访问他人会话一律 `404`（不泄露存在性），收藏类接口为 `403`。
@@ -161,6 +161,7 @@ Router 前缀：`/v1/sessions`，tag：`sessions`。**所有端点需要 `X-User
 | `status` | SessionStatus | 会话状态（创建成功为 `live`） |
 | `session_type` | SessionType | 技能类型 |
 | `permission_policy` | string | 权限策略 |
+| `model` | string \| null | 会话当前使用的模型（`extra_args` 中的 `--model`；`null` 表示未指定，容器回退默认模型）。运行时 `/model` 切换后随之变化 |
 | `turn_count` | integer | 已完成轮次数 |
 | `session_id` | string \| null | OpenHarness 原生快照 ID（内部 resume/MinIO 存档用，**不能**作为路由参数） |
 | `created_at` | datetime | 创建时间 |
@@ -216,6 +217,7 @@ Router 前缀：`/v1/sessions`，tag：`sessions`。**所有端点需要 `X-User
 | `session_type` | SessionType | 技能类型 |
 | `title` | string \| null | 首轮 prompt 截断 80 字符（页内一次批量查询）；0 轮会话为 `null` |
 | `turn_count` | integer | 已完成轮次数 |
+| `model` | string \| null | 会话当前使用的模型（同 `SessionResponse.model`），供切换会话时回显下拉 |
 | `resumable` | boolean | 是否可通过 activate / 连 WS resume 继续对话（非只读即 true） |
 | `read_only` | boolean | 是否只读（`closed` 或已软删除，仅可查历史） |
 | `created_at` / `last_active_at` | datetime | 创建 / 最后活跃时间 |
@@ -397,15 +399,16 @@ Router 前缀：`/v1/sessions`，tag：`sessions`。**所有端点需要 `X-User
 
 #### POST `/v1/sessions/{sid}/deactivate`
 
-- **说明**：停用 LIVE 会话——保存工作空间到 MinIO（补写 `turns.json` 使归档与 SessionStore 格式一致）并释放容器归还预暖池，状态收敛为 **COLD**（可恢复，区别于 DELETE 的终结态）。
-- **响应体**：`{"session_id": "<sid>", "status": "deactivated"}`
+- **说明**：停用 LIVE 会话——先终止 oh 子进程，再把工作空间保存到 MinIO（补写 `turns.json` 使归档与 SessionStore 格式一致），最后释放容器归还预暖池，状态收敛为 **COLD**（可恢复，区别于 DELETE 的终结态）。
+- **响应体**：成功 `{"session_id": "<sid>", "status": "deactivated"}`；归档失败 `{"session_id": "<sid>", "status": "deactivate_failed", "failed_stages": ["artifacts"|"metadata"|"requirement-docs"|"session-state"], "detail": "存档保存失败"}`
 
 | 状态码 | 含义 |
 | --- | --- |
-| `200` | 停用成功 |
+| `200` | 停用成功（四段归档全部成功） |
 | `401` | 身份头缺失/为空 |
 | `404` | 会话不存在或不属于当前用户 |
 | `409` | 会话未活跃（`{"detail": "会话未活跃"}`） |
+| `500` | 归档任一段失败（容器内保留现场，不复位为 IDLE；调用方应销毁并重建该容器而非复用） |
 
 ---
 
@@ -479,7 +482,7 @@ Router 前缀：`/v1/sessions`，tag：`sessions`。**所有端点需要 `X-User
 
 | `type` | 字段 | 说明 |
 | --- | --- | --- |
-| `session_ready` | — | 会话就绪（连接建立后、首轮前下发；连接时若容器未就绪则阻塞等待 ready 事件） |
+| `session_ready` | `turn_active?: bool` | 会话就绪（连接建立后、首轮前下发；连接时若容器未就绪则阻塞等待 ready 事件）。`turn_active: true` 表示重连时会话已有轮次在执行，前端应保持「执行中」状态（停止按钮可用） |
 | `heartbeat` | `ts` | 半开连接探测：30s 无入站消息发送；客户端无响应连续 3 次判定断开并释放连接 |
 | `busy` | — | 并发提交被拒（单写者约束） |
 | `delta` | `text`、`turn_index`、`final?: true` | 助手增量文本；`final: true` 为权威全文覆写（前端 replace，禁止拼接） |
@@ -500,10 +503,11 @@ Router 前缀：`/v1/sessions`，tag：`sessions`。**所有端点需要 `X-User
 
 | 关闭码 | reason | 含义 |
 | --- | --- | --- |
-| `3001` | （多种） | 会话未找到 / 未处于可恢复状态 / 恢复失败（重试耗尽）/ 并发配额超限（先发 `error` 帧 `code=QUOTA_EXCEEDED`）/ COLD 未激活（先发 `error` 帧 `code=SESSION_COLD`）/ 会话已释放 / 会话已关闭 |
+| `3001` | （多种） | 会话未找到 / 未处于可恢复状态 / 恢复失败（重试耗尽）/ 并发配额超限（先发 `error` 帧 `code=QUOTA_EXCEEDED`）/ COLD 未激活（先发 `error` 帧 `code=SESSION_COLD`）/ 会话已释放 |
 | `3003` | — | 无权访问该会话（归属不匹配，先发 `error` 帧） |
 | `4001` | `no_activity_evicted` | 无操作驱逐（先发 `session_evicted` 帧） |
-| `1001` | `重连截止已过` / `客户端请求重连` / `会话已关闭` | 重连截止倒计时到期 / 客户端主动 retry / 会话生命周期终止 |
+| `4403` | `会话已关闭` | 会话已从 supervisor 释放（终态，前端停止自动重连） |
+| `1001` | `重连截止已过` / `客户端请求重连` | 重连截止倒计时到期 / 客户端主动 retry |
 | `1011` | — | 内部桥接异常 |
 
 #### 典型交互时序
@@ -620,7 +624,8 @@ Router 前缀：`/v1`，tag：`saved-artifacts`。**均需 `X-User-Login-Name` �
 ### 4.6 全站统计（管理员视角）
 
 - **请求路径**：`GET /v1/stats/all`
-- **成功状态码**：`200 OK`；`X-User-Login-Name` 缺失 → `401`（匿名不可读全站聚合）。
+- **权限**：管理员专属。仅 `ADMIN_LOGIN_NAMES` 环境变量（`settings.admin_login_names`，逗号分隔登录名）中的用户可读；白名单为空表示无人可读。
+- **状态码**：`200 OK`；`X-User-Login-Name` 缺失 → `401`；不在白名单 → `403`（`{"detail": "需要管理员权限"}`）。
 
 #### 响应体结构（`SiteStatsResponse`）
 
@@ -735,7 +740,7 @@ Tag：`health`。**均豁免身份校验**（中间件直接放行）。
 | 8 | GET | `/v1/sessions/{sid}/turns` | 轮次历史（游标分页回显） | 是 | 200 |
 | 9 | GET | `/v1/sessions/{sid}/turns/{idx}/artifact` | 下载/预览轮次产物（Range/源码） | 是* | 200/206 |
 | 10 | POST | `/v1/sessions/{sid}/activate` | 激活 COLD 会话（预暖池） | 是 | 200 |
-| 11 | POST | `/v1/sessions/{sid}/deactivate` | 停用 LIVE 会话（转 COLD） | 是 | 200 |
+| 11 | POST | `/v1/sessions/{sid}/deactivate` | 停用 LIVE 会话（转 COLD） | 是 | 200/500 |
 | 12 | GET | `/v1/sessions/{sid}/minio-history` | MinIO 归档信息 | 是 | 200 |
 | 13 | GET | `/v1/sessions/minio-sessions` | 从 MinIO 直接列归档会话 | 是 | 200 |
 | 14 | WS | `/v1/sessions/{sid}/ws` | 实时流式对话（submit/approve/retry/ping） | 是** | — |
@@ -744,12 +749,12 @@ Tag：`health`。**均豁免身份校验**（中间件直接放行）。
 | 17 | GET | `/v1/users/me/saved-artifacts` | 个人空间收藏列表 | 是 | 200 |
 | 18 | GET | `/v1/users/me/stats` | 个人任务统计 | 是 | 200 |
 | 19 | GET | `/v1/users/me/artifact-counts` | 个人空间各能力域产物计数 + 收藏数 | 是 | 200 |
-| 20 | GET | `/v1/stats/all` | 全站统计（按用户/技能下钻） | 是 | 200 |
+| 20 | GET | `/v1/stats/all` | 全站统计（按用户/技能下钻） | 是（管理员，见 §4.6） | 200/403 |
 | 21 | GET | `/healthz` | 存活探针 | 否（豁免） | 200 |
 | 22 | GET | `/readyz` | 就绪探针 | 否（豁免） | 200/503 |
 | 23 | GET | `/metrics` | Prometheus 指标 | 否（豁免） | 200 |
 
-> \* 浏览器导航加载（`<iframe>`/`<video>`/`<a download>`）无法携带自定义头时可用 `?user_login=` 查询参数回退。
+> \* 浏览器导航加载（`<iframe>`/`<video>`/`<a download>`）无法携带自定义头时可用 `?user_login=` 查询参数回退（**仅限 GET**；POST / DELETE 必须走 `X-User-Login-Name` 头）。
 > \*\* WS 身份走 `?user_login=` 查询参数（握手无法自定义头），缺失 → 422。
 
 ---
@@ -760,4 +765,4 @@ Tag：`health`。**均豁免身份校验**（中间件直接放行）。
 - 身份体系：`X-User-Login-Name` 用户身份；限流仅有每日/并发/容量三类配额；workspace 文件列表/下载接口不存在（工作空间归档走 activate/deactivate + minio-history 链路）；`SessionStatus` 四态 creating/live/cold/closed，删除由 `deleted` 标记承载。
 - 会话生命周期参数（见 §1.7）可影响前端交互设计；「无操作驱逐」语义：页面开着但无真实交互（仅 WS 心跳不算）超 `NO_ACTIVITY_EVICT_SECONDS` 后收到 `session_evicted` + close `4001`，前端应冻结自动重连，下次提交时按需 resume 唤醒。
 - 产物下载 `Content-Disposition`：默认 `attachment`（直链下载），`mode=stream` 为 `inline`（iframe/video/img 内嵌预览），`mode=source` 为文本源码（二进制 415）；前端预览必须带对应 mode。
-- 关闭码契约以前端 `src/utils/constants.ts` 与本文档 §3.1 为准（3001/3003/4001/1001/1011，无 44xx 系列）。
+- 关闭码契约以前端 `src/utils/constants.ts::WS_CLOSE_CODES` 与本文档 §3.1 为准：`1000`/`1006`（正常/异常关闭）、`1001`（服务端重连截止到期或主动关闭）、`1011`（桥接异常）、`3001`（会话 COLD / 准入被拒）、`3003`（会话归属不匹配）、`4001`（无操作驱逐）、`4400`（无效会话 ID）、`4401`（认证失败）、`4403`（会话已关闭）、`4404`（会话不存在）、`4429`（限流）、`4430`（并发配额满）、`4500`（服务端错误）、`4503`（节点容量满）。前端对未列举的关闭码按指数退避自动重连。

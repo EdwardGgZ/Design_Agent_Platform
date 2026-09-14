@@ -81,6 +81,8 @@ class PoolSlot:
     control_port: int
     state: PoolSlotState = PoolSlotState.IDLE
     session_id: Optional[str] = None
+    # 当前会话的用户标识：值即 backend 的 login_name（字段名沿用池控制面协议
+    # 的 tenant_id，与 /activate 请求体同名；tenant 维度本身已移除）
     tenant_id: Optional[str] = None
     session_type: Optional[str] = None
     container_id: Optional[str] = None
@@ -467,6 +469,8 @@ class WarmPool:
         self,
         *,
         session_id: str,
+        # 用户标识（值即 backend 的 login_name，由 admission 以
+        # tenant_id=login_name 透传；字段名与容器 /activate 协议保持一致）
         tenant_id: str,
         session_type: str,
         extra_args: Optional[list[str]] = None,
@@ -551,14 +555,27 @@ class WarmPool:
                 slot.state = PoolSlotState.IDLE
                 raise
             except Exception as exc:
-                # L6：激活失败槽位归还 IDLE，超时前继续尝试其他空闲槽位，
-                # 而不是立即抛错让会话创建失败。
+                # L6：激活失败后超时前继续尝试其他空闲槽位，而不是立即抛错让
+                # 会话创建失败。但**不能直接把槽位退回 IDLE 复用** —— /activate
+                # 可能「半成功」（容器内 oh 已起，仅 HTTP 超时 / 5xx），复用会让
+                # 下一个会话跑在上一会话残留的 oh 进程与数据上（跨会话串扰）。
+                # 与 release 的失败路径保持一致：重建容器；重建也失败则标
+                # DEGRADED 等待恢复（不会进入可分配集合）。
                 # 注意：此分支必须位于 CancelledError 之后——若用
                 # except BaseException 兜底会把 Exception 一并吞掉，
                 # 本重试逻辑成为死代码（异常直接上抛，会话创建失败）。
-                slot.state = PoolSlotState.IDLE
                 last_error = exc
-                logger.error("获取槽位 %d 失败，继续尝试其他槽位", slot.index, exc_info=True)
+                logger.error(
+                    "槽位 %d 激活失败，重建容器后继续尝试其他槽位",
+                    slot.index, exc_info=True,
+                )
+                try:
+                    await self._remove_container(slot)
+                    await self._create_container(slot)
+                    slot.state = PoolSlotState.IDLE
+                except Exception as rebuild_exc:
+                    logger.error("槽位 %d 重建失败：%s", slot.index, rebuild_exc)
+                    slot.state = PoolSlotState.DEGRADED
                 if asyncio.get_event_loop().time() >= deadline:
                     raise last_error
 

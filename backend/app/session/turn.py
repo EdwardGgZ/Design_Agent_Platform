@@ -68,6 +68,23 @@ def _oh_error_zh(message: str | None) -> str | None:
     return _OH_ERROR_ZH.get(message.strip(), message)
 
 
+_MODEL_CMD = "/model"
+
+
+def _is_model_command(text: str) -> bool:
+    """严格判定 ``/model`` 切换命令：仅 ``/model`` 本身或 ``/model <name>``。
+
+    必须与前端 ``isModelSwitchCommand``（frontend/src/utils/model.ts）同规则。
+    宽松的 ``startswith("/model")`` 会把 ``/models`` / ``/model1`` 这类普通输入
+    误判为命令：前端按普通消息处理（addUserMessage 置 turnActive）并乐观回显，
+    后端却拦截为命令且不产出任何轮次终态帧（turn_complete/turn_error）——
+    ``turnActive`` 因此永久卡在 true，输入区一直显示「轮次执行中」，
+    用户只能刷新页面恢复。
+    """
+    stripped = text.lstrip()
+    return stripped == _MODEL_CMD or stripped.startswith(_MODEL_CMD + " ")
+
+
 class TurnHandler:
         async def pump_ready(self, sid: uuid.UUID | str) -> AsyncGenerator[dict[str, Any], None]:
             """WS 连接握手就绪泵：把 oh 的 ready 事件转发为 session_ready 帧。
@@ -79,7 +96,11 @@ class TurnHandler:
             """
             live = self.get(sid)
             if live.busy:
-                yield {"type": "busy"}
+                # 轮次执行中重连：会话确已就绪。发 session_ready 并在帧上标记
+                # turn_active —— 前端据此结束「接入中」占位并**保持** turnActive
+                # （停止按钮可点），而不是走 busy 分支被当作「提交被拒」复位
+                # （否则重连会把正在跑的轮次误标为已结束、并弹误导性告警）。
+                yield {"type": "session_ready", "turn_active": True}
                 return
             if live.adapter is None:
                 return
@@ -151,7 +172,7 @@ class TurnHandler:
             即时生效），不重建进程 —— 秒切且会话上下文无损。网关任一参数
             不同（或进程不可用）才走重建（teardown + rehydrate --resume）。
             """
-            name = text[len("/model"):].strip()
+            name = text.lstrip()[len(_MODEL_CMD):].strip()
             if not name or any(ch.isspace() for ch in name):
                 yield {"type": "system", "message": "/model 用法：/model <模型名>"}
                 return
@@ -207,16 +228,24 @@ class TurnHandler:
             # 跨网关（或热切不可用）：热重建 oh 进程 —— 沿用 idle 驱逐的
             # 停用路径，随后 rehydrate 重注水（--resume 恢复会话；live 对象
             # 复用，WS 连接与广播不受影响）。
+            #
+            # 与 create_session_from_existing 共用 per-sid 注册锁：会话「恢复 /
+            # 再水化（re-arm）」与「模型切换重建」都会 teardown + spawn 同一会话。
+            # 二者并发时后到者的 teardown 会杀掉前者正在启动的进程、覆盖注册表
+            # 并使 WS 挂到孤儿 live（双进程 / SESSIONS_LIVE 计数错乱）。加锁后
+            # 串行化：先到者完成重建，后到者拿到锁时经 is_live()/busy 判定复用。
+            lock = self._registration_locks.setdefault(live.sid, asyncio.Lock())
             try:
-                await self._teardown_process(live, graceful=False)
-                try:
-                    live.state = transition(live.state, SessionState.COLD)
-                except IllegalTransition:
-                    live.state = SessionState.COLD
-                SESSIONS_LIVE.dec()
-                await self.pool.release(live.sid)
-                await self._release_warm_pool_if_needed(live)
-                await self.rehydrate(live, db=db)
+                async with lock:
+                    await self._teardown_process(live, graceful=False)
+                    try:
+                        live.state = transition(live.state, SessionState.COLD)
+                    except IllegalTransition:
+                        live.state = SessionState.COLD
+                    SESSIONS_LIVE.dec()
+                    await self.pool.release(live.sid)
+                    await self._release_warm_pool_if_needed(live)
+                    await self.rehydrate(live, db=db)
                 await self._persist_status(live.sid, SessionStatus.LIVE)
                 # 切换成功对用户无感：不投 system 回执（原实现往消息流插入
                 # "模型已切换…"，而下拉已由前端乐观更新）。仅回投静默确认帧
@@ -289,7 +318,9 @@ class TurnHandler:
             # ── /model <name> 模型切换命令（前端通道②）──
             # 不启动 agent 轮次：拦截后校验 / 持久化 / 热重建 oh 进程并回执，
             # 绝不把命令作为用户消息发给 agent。
-            if text.startswith("/model"):
+            # 严格边界匹配（见 _is_model_command）：/models 等普通输入必须
+            # 落回正常轮次，否则前端乐观置位的 turnActive 永不解除。
+            if _is_model_command(text):
                 async for frame in self._handle_model_switch(live, text, db=db):
                     yield frame
                 return
@@ -347,24 +378,38 @@ class TurnHandler:
             # 数据库 turn_count 为准推进 —— 否则重复索引违反 uq_turns_conv_idx
             # （“turn could not be persisted”）。
             turn_index = live._turn_index
-            conv = await db.get(Conversation, live.sid)
-            if conv is not None and conv.turn_count > turn_index:
-                await db.execute(
-                    update(ConversationTurn)
-                    .where(
-                        ConversationTurn.conversation_id == live.sid,
-                        ConversationTurn.turn_index < conv.turn_count,
-                        ConversationTurn.status == TurnStatus.RUNNING,
+            # 对齐块含 db 往返（await）：_busy 已在上面置位（互斥需要，不能后移），
+            # 因此此处任何 DB 异常都必须就地释放 _busy —— 否则它永久卡在 True，
+            # 会话之后所有提交/切换都只回 busy 帧且不产出终态帧（「请等待完成」
+            # 死锁），只能靠进程重启或空闲驱逐恢复。
+            try:
+                conv = await db.get(Conversation, live.sid)
+                if conv is not None and conv.turn_count > turn_index:
+                    await db.execute(
+                        update(ConversationTurn)
+                        .where(
+                            ConversationTurn.conversation_id == live.sid,
+                            ConversationTurn.turn_index < conv.turn_count,
+                            ConversationTurn.status == TurnStatus.RUNNING,
+                        )
+                        .values(
+                            status=TurnStatus.FAILED,
+                            error_message="重连导致轮次中断",
+                            finished_at=datetime.now(timezone.utc),
+                        )
                     )
-                    .values(
-                        status=TurnStatus.FAILED,
-                        error_message="重连导致轮次中断",
-                        finished_at=datetime.now(timezone.utc),
-                    )
-                )
-                await db.commit()
-                turn_index = conv.turn_count
-                live._turn_index = turn_index
+                    await db.commit()
+                    turn_index = conv.turn_count
+                    live._turn_index = turn_index
+            except Exception as exc:
+                log.warning("轮次索引对齐失败 (sid=%s): %s", live.sid, exc)
+                try:
+                    await db.rollback()
+                except Exception:
+                    pass
+                live._busy = False
+                yield {"type": "turn_error", "message": "轮次初始化失败，请重试"}
+                return
     
             # 将对话轮次行持久化为 RUNNING。加保护，使持久化失败
             # （如重复索引、SS 回归）绝不能将 ``_busy`` 卡死在 True
@@ -421,7 +466,7 @@ class TurnHandler:
                             await self._finalize_turn(
                                 live, turn, db, TurnStatus.FAILED, startup_err
                             )
-                            yield {"type": "turn_error", "message": startup_err}
+                            yield {"type": "turn_error", "message": startup_err, "turn_index": turn_index}
                             return
                         yield {"type": "session_ready"}
                     # 静默切换执行策略：先于用户文本下发内部命令并丢弃其回显，
@@ -740,7 +785,7 @@ class TurnHandler:
                     f"[turn] 轮次失败 轮次={turn_index}: {exc}",
                 )
                 await self._finalize_turn(live, turn, db, TurnStatus.FAILED, str(exc))
-                yield {"type": "turn_error", "message": str(exc)}
+                yield {"type": "turn_error", "message": str(exc), "turn_index": turn_index}
             finally:
                 live._busy = False
                 # 轮次输出也算真实活跃：重置「无操作驱逐」计时（页面开着超时不操作
@@ -981,7 +1026,17 @@ class TurnHandler:
             if live.adapter is None:
                 raise SessionNotFound(sid)
             modal_kind = None
-            if fut is not None and not fut.done():
+            # fut 为 None：该 request_id 不存在，或已被审批超时任务接管（超时
+            # 任务会先 pop 再向子进程发送 reject）。此时若继续转发，同一
+            # request_id 会收到两条互相矛盾的响应（先 reject 后 approve），
+            # 子进程行为不确定且前端卡片显示与实际不符 —— 直接忽略迟到回帧。
+            if fut is None:
+                log.info(
+                    "忽略迟到的审批回帧(sid=%s 请求=%s)：已超时或不存在",
+                    sid, request_id,
+                )
+                return
+            if not fut.done():
                 fut.set_result({"allowed": allowed, "reply": reply, "answer": answer})
             # 转发给子进程。
             if answer is not None:

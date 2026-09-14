@@ -7,6 +7,8 @@ import tarfile
 from io import BytesIO
 from pathlib import Path
 
+from app.core.document_parser import safe_extractall
+
 log = logging.getLogger(__name__)
 
 
@@ -27,14 +29,20 @@ class FrontendArchiver:
         result: list[tuple[Path, str]] = []
         if not workspace_dir.exists():
             return result
+        glob_patterns = {p.rstrip("*") for p in skip_patterns if p.endswith("*")}
         for item in sorted(workspace_dir.rglob("*")):
-            if item.name in skip_patterns:
+            parts = item.relative_to(workspace_dir).parts
+            # 任意一级命中 skip（目录名或文件名）即整体排除，含其子树。
+            # 逐级比对是必须的：rglob("*") 会返回 node_modules/<pkg>/index.js
+            # 这类后代，只比 basename 会让 node_modules/.git 的**内容**被打包。
+            if any(
+                part in skip_patterns or any(part.startswith(g) for g in glob_patterns)
+                for part in parts
+            ):
                 continue
-            # 跳过以 skip 前缀开头的文件（如 .git*）
-            if any(item.name.startswith(p.replace("*", "")) for p in skip_patterns if p.endswith("*")):
-                continue
-            arcname = str(item.relative_to(workspace_dir))
-            result.append((item, arcname))
+            if item.is_file():
+                arcname = str(item.relative_to(workspace_dir))
+                result.append((item, arcname))
         return result
 
     @classmethod
@@ -49,7 +57,7 @@ class FrontendArchiver:
 
     @classmethod
     def extract_archive(cls, data: bytes, workspace_dir: Path) -> None:
-        """解压 tar.gz 数据到工作空间目录。"""
+        """解压 tar.gz 数据到工作空间目录（安全解压，拒绝 Zip-Slip）。"""
         workspace_dir.mkdir(parents=True, exist_ok=True)
         with tarfile.open(fileobj=BytesIO(data), mode="r:gz") as tar:
-            tar.extractall(path=str(workspace_dir))  # nosec B202
+            safe_extractall(tar, workspace_dir)

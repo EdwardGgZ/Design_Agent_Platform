@@ -34,3 +34,16 @@ export function withModelArg(args: string[], model: string | null): string[] {
 export function modelSwitchCommand(model: string): string {
   return `/model ${model}`;
 }
+
+/**
+ * 严格判定 `/model` 切换命令：仅 `/model` 本身或 `/model <name>`。
+ *
+ * 必须与后端 `_is_model_command`（backend/app/session/turn.py）同规则：
+ * 宽松的 `startsWith('/model')` 会把 `/models` 这类普通输入误判为命令，
+ * 而前端一旦按普通消息处理就会 `addUserMessage` 置 `turnActive=true`，
+ * 后端却拦截为命令且不产出任何轮次终态帧 —— `turnActive` 永久卡死。
+ */
+export function isModelSwitchCommand(text: string): boolean {
+  const t = text.trim();
+  return t === '/model' || t.startsWith('/model ');
+}

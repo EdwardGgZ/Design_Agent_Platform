@@ -38,6 +38,8 @@ export type ClientFrame = SubmitFrame | InterruptFrame | ApprovalFrame | PingFra
 export interface SessionReadyFrame {
   type: 'session_ready';
   session_id?: string;
+  /** 会话已就绪但仍有轮次在执行（重连场景）：前端据此保持 turnActive。 */
+  turn_active?: boolean;
 }
 
 export interface DeltaFrame {

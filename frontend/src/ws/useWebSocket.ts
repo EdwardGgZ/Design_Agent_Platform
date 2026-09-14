@@ -13,6 +13,7 @@ import { useUiStore } from '../store/uiStore';
 import { useWsStore } from '../store/wsStore';
 import { canConnectSession } from '../types/session';
 import type { Session } from '../types/session';
+import { isModelSwitchCommand } from '../utils/model';
 import type { ApprovalReply, ServerFrame, WsStatus } from '../types/ws';
 import {
   STREAM_FLUSH_CHAR_THRESHOLD,
@@ -249,6 +250,9 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
             pendingTextRef.current = null;
             clientRef.current?.submit(pending.text, pending.permissionMode, pending.files);
           }
+          // 重连时会话可能仍有轮次在跑（后端 pump_ready 的 busy 分支据此发本帧）：
+          // 恢复 turnActive 让停止按钮可用，否则前端以为空闲、无法中断该轮次。
+          if (frame.turn_active) conv.setTurnActive(sid, true);
           break;
         }
         case 'session_evicted':
@@ -340,16 +344,25 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
           // 模型切换确认（静默）：仅校正下拉显示态，不进消息流、不打断用户。
           useUiStore.getState().setModelSwitching(false);
           useUiStore.getState().setSelectedModel(frame.model);
+          // 回写会话实际模型：sessionStore.model 是「切换会话时下拉显示什么」
+          // 的真相来源，不回写会导致切走再切回时又显示旧模型。
+          useSessionStore.getState().patchSession(sid, { model: frame.model });
           break;
-        case 'busy':
+        case 'busy': {
           // 提交被后端拒绝（上一轮 turn_task 尚未收尾）：回滚 submit 时的乐观
           // turnActive，否则输入区会永久停留在「轮次执行中」，只能刷新页面恢复。
-          useUiStore.getState().setModelSwitching(false);
+          const ui = useUiStore.getState();
+          // 模型切换被后端 busy 拒绝（如另一处已在切换 / 会话仍在重建）：
+          // 必须回滚下拉的乐观更新（含 localStorage），否则显示态与后端实际
+          // 使用的模型永久不一致，且刷新后仍错（localStorage 已持久化新值）。
+          if (ui.modelSwitching) ui.setSelectedModel(ui.modelSwitchPrev);
+          ui.setModelSwitching(false);
           conv.setTurnActive(sid, false);
           // 本轮未被受理：撤回「已消费」标记，避免下一轮完成时误删这些附件
           conv.clearPendingTurnFiles(sid);
           conv.addSystemMessage(sid, 'warning', '当前有轮次正在执行，请等待完成');
           break;
+        }
         case 'error': {
           // F3.3 契约优先：按 code 查准入文案映射，message 原文仅入 console 调试；
           // 命中时打一次性标志，随后的 close 码处理发现已消费则跳过
@@ -577,22 +590,30 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
     (text: string, permissionMode?: string, files?: string[]): boolean => {
       if (!sessionId) return false;
       const conv = useConversationStore.getState();
+      // /model 切换命令（下拉通道与手动输入通道共用此入口）：锁定切换入口并
+      // 记录回滚点 —— 后端切换期间 _busy=True（跨网关切换还会杀进程 + rehydrate），
+      // 此刻的提交会被 busy 拒绝，而消息已在本地乐观回显且不会回滚，
+      // 因此切换期间禁用输入优于让用户丢消息。
+      const beginModelSwitch = () => {
+        const ui = useUiStore.getState();
+        ui.setModelSwitchPrev(ui.selectedModel);
+        ui.setModelSwitching(true);
+      };
       // 无操作驱逐冻结态：提交即唤醒——暂存消息，wake() 重连（会话已 COLD，
       // resume=true 直达 rehydrate），session_ready 帧到达后补发。
       if (useWsStore.getState().status[sessionId] === 'evicted') {
         pendingTextRef.current = { text, permissionMode, files };
         clientRef.current?.wake();
-        if (!text.trim().startsWith('/model ')) {
-          conv.addUserMessage(sessionId, text);
-        }
+        // 命令类不落用户消息（否则后端拦截命令后本地留下一条无回应的消息）
+        if (isModelSwitchCommand(text)) beginModelSwitch();
+        else conv.addUserMessage(sessionId, text);
         conv.pushInputHistory(sessionId, text);
         return true;
       }
       const ok = clientRef.current?.submit(text, permissionMode, files) ?? false;
       if (ok) {
-        if (!text.trim().startsWith('/model ')) {
-          conv.addUserMessage(sessionId, text);
-        }
+        if (isModelSwitchCommand(text)) beginModelSwitch();
+        else conv.addUserMessage(sessionId, text);
         conv.pushInputHistory(sessionId, text);
       }
       return ok;

@@ -32,6 +32,8 @@ export interface SessionSummary {
   /** 首轮 prompt 截断 80 字符；0 轮会话为 null。 */
   title: string | null;
   turn_count: number;
+  /** 会话当前使用的模型（null=后端默认）；切换会话时用于回显下拉。 */
+  model?: string | null;
   /** 是否可连 WS 复活继续对话（前端决策只用此字段，不解读 status）。 */
   resumable: boolean;
   /** 是否只读（仅可查历史，不可再交互）。 */

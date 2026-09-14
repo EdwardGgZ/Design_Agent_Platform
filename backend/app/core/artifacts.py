@@ -33,7 +33,11 @@ class ArtifactMeta:
 # 硬编码 mp4 会让 html/svg 产物永远定位不到，has_artifact 恒 false（无预览）。
 SESSION_ARTIFACT_EXTS: dict[str, tuple[str, ...]] = {
     "design-taste-frontend": ("html",),
-    "drawio": ("svg", "png"),
+    # 键必须是 SessionType 的 .value（"drawio-skill"），不是技能别名 ——
+    # 调用方传的是 live.session_type.value / _pod_state["session_type"]，
+    # 写成 "drawio" 会未命中并回退 ("mp4",)，使 svg/png 产物永远定位不到
+    # （has_artifact 恒 false → 无预览/无下载/无法收藏/完成数恒 0）。
+    "drawio-skill": ("svg", "png"),
 }
 
 # ffprobe 可探测元数据的视频类扩展名；其余类型（html/svg/png 等）不做视频探测
@@ -53,8 +57,12 @@ def saved_copy_key(conversation_id, turn_index: int, filename: str | None) -> st
     收藏文件独立于会话产物目录（{module}/{sid}/{turn_index}/...），使其在
     会话产物被裁剪/清理、MinIO 存档被 ILM 过期后仍可访问。路径由轮次派生
     （一轮一产物），无需在收藏记录中单独存储。
+
+    filename 只取 basename：它源自产物文件名，直接拼接会引入路径分隔符或
+    `..` 使存储键越界、落到预期目录之外。
     """
-    return f"artifact/{conversation_id}/{turn_index}/{filename or turn_index}"
+    safe_name = Path(filename).name if filename else None
+    return f"artifact/{conversation_id}/{turn_index}/{safe_name or turn_index}"
 
 
 def _ext_pattern(ext: str) -> re.Pattern[str]:

@@ -27,7 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.core.document_parser import build_requirement_context
-from app.db import get_db
+from app.db import SessionLocal, get_db
 from app.db.models import Conversation, SessionStatus
 from app.observability import metrics as obs_metrics
 from app.observability.metrics import (
@@ -116,10 +116,30 @@ async def _run_turn_stream(
     sid: Any,
     text: str,
     permission_mode: str | None,
+    user_prompt: str | None = None,
+) -> None:
+    """独立 task 入口：自建 DB 会话，再委派给 ``_consume_turn``。
+
+    必须自建 session，不能复用 WS 请求作用域那个 ``db``：``get_db`` 的
+    ``async with SessionLocal()`` 随 WS 请求 teardown 关闭，而本 task 是
+    fire-and-forget（``asyncio.create_task``，全程不被 cancel）—— 客户端断线
+    后它仍要继续跑完收尾。继续使用已关闭的 session 会让 ``_finalize_turn``
+    落库抛异常并被 best-effort 吞掉 → 该轮 RUNNING 行永久残留（历史永远
+    显示「执行中」，轮次过程明细也丢失）。
+    """
+    async with SessionLocal() as db:
+        await _consume_turn(sup, sid, text, permission_mode, db, user_prompt=user_prompt)
+
+
+async def _consume_turn(
+    sup: Any,
+    sid: Any,
+    text: str,
+    permission_mode: str | None,
     db: AsyncSession,
     user_prompt: str | None = None,
 ) -> None:
-    """独立 task：消费 stream_turn 流式帧并广播给会话所有存活连接。
+    """消费 stream_turn 流式帧并广播给会话所有存活连接。
 
     与 WS 入站消息循环并发执行 —— 轮次执行期间（含 agent 发起审批、
     _await_approval 挂起等待用户回复的 modal_request 期）主循环仍能读取
@@ -423,7 +443,12 @@ async def session_ws(
                 if frame.get("type") in ("turn_complete", "turn_error"):
                     break
         finally:
-            if deadline_task:
+            # 会话已就绪（pump_ready 走到 live.ready）后「重连截止」失去意义，
+            # 取消之；若容器仍在 spawn（pump_ready 在 adapter 未挂/未 ready 时
+            # 直接返回、不产出任何帧）则**保留**计时钟 —— 否则 finally 会立刻
+            # 取消它，session_dead_seconds 重连窗口形同虚设，重度降级会话卡死
+            # 的重连永远等不到服务端断开。
+            if deadline_task and not deadline_task.done() and live.ready:
                 deadline_task.cancel()
     except Exception:
         log.exception("WS 桥接异常 (%s)", sid)
@@ -441,7 +466,11 @@ async def session_ws(
         while True:
             alive = sup.has(sid)
             if not alive:
-                await ws.close(code=1001, reason="会话已关闭")
+                # 4403 SESSION_CLOSED（终态）：前端 handleClose 据此停止自动重连。
+                # 必须用已注册的语义码 —— 1001 在前端无对应分支，会落入
+                # default → scheduleReconnect，而对端每次 onopen 都清零
+                # reconnectAttempt，对已关闭会话形成无限重连。
+                await ws.close(code=4403, reason="会话已关闭")
                 return
             try:
                 raw = await asyncio.wait_for(ws.receive_text(), timeout=30)
@@ -512,7 +541,7 @@ async def session_ws(
                 #    （approval request timed out; treated as rejected）。──
                 task = asyncio.create_task(
                     _run_turn_stream(
-                        sup, sid, text, permission_mode, db, user_prompt=user_prompt
+                        sup, sid, text, permission_mode, user_prompt=user_prompt
                     )
                 )
                 _turn_tasks.add(task)

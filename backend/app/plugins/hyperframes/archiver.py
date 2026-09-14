@@ -7,6 +7,8 @@ import tarfile
 from io import BytesIO
 from pathlib import Path
 
+from app.core.document_parser import safe_extractall
+
 log = logging.getLogger(__name__)
 
 
@@ -53,7 +55,7 @@ class HyperframesArchiver:
 
     @classmethod
     def extract_archive(cls, data: bytes, workspace_dir: Path) -> None:
-        """解压 tar.gz 数据到工作空间目录。"""
+        """解压 tar.gz 数据到工作空间目录（安全解压，拒绝 Zip-Slip）。"""
         workspace_dir.mkdir(parents=True, exist_ok=True)
         with tarfile.open(fileobj=BytesIO(data), mode="r:gz") as tar:
-            tar.extractall(path=str(workspace_dir))  # nosec B202
+            safe_extractall(tar, workspace_dir)

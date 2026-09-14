@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import logging
+import mimetypes
 import os
 import re
 import time
@@ -116,12 +117,39 @@ _ARTIFACT_CONTENT_TYPES = {
 
 
 def _artifact_content_type(filename: str | None) -> str:
-    """按产物扩展名推断 Content-Type（未知扩展名回退 video/mp4）。"""
+    """按产物扩展名推断 Content-Type。
+
+    显式映射表优先（与前端 AgentRegistry.artifactMediaTypes 对齐）；未命中的
+    扩展名交给标准库 mimetypes 猜测，仍未知才回退 application/octet-stream。
+    不能统一回退 video/mp4：非视频产物（无扩展名 / .drawio / .txt）以 stream
+    模式内嵌时，img/iframe 收到 video/mp4 无法渲染。
+    """
     if filename:
         ct = _ARTIFACT_CONTENT_TYPES.get(Path(filename).suffix.lower())
         if ct:
             return ct
-    return "video/mp4"
+        guessed, _ = mimetypes.guess_type(filename)
+        if guessed:
+            return guessed
+    return "application/octet-stream"
+
+
+def _session_model(conv: Conversation) -> str | None:
+    """从会话 ``extra_args``（JSON 字符串数组）中提取 ``--model`` 取值。
+
+    None 表示未指定 —— 容器回退后端默认模型。脏数据（非 JSON / 非数组 /
+    ``--model`` 缺值）一律回退 None，不让会话详情与列表接口因历史数据 500。
+    """
+    try:
+        args = json.loads(conv.extra_args or "[]")
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(args, list):
+        return None
+    for i, arg in enumerate(args):
+        if arg == "--model" and i + 1 < len(args):
+            return str(args[i + 1])
+    return None
 
 
 def _to_response(conv: Conversation, request: Request) -> SessionResponse:
@@ -137,6 +165,7 @@ def _to_response(conv: Conversation, request: Request) -> SessionResponse:
         status=conv.status,
         session_type=conv.session_type,
         permission_policy=conv.permission_policy,
+        model=_session_model(conv),
         turn_count=conv.turn_count,
         # REST 客户端可路由的会话 ID = 主键（uuid4）；`conv.session_id` 是
         # OpenHarness 原生快照 ID（derive_session_id 的 uuid-hex 拼接格式），
@@ -241,6 +270,7 @@ async def list_sessions(
                 session_type=conv.session_type,
                 title=titles.get(conv.id),
                 turn_count=conv.turn_count,
+                model=_session_model(conv),
                 resumable=resumable,
                 read_only=read_only,
                 created_at=conv.created_at,
@@ -426,7 +456,12 @@ async def delete_session(
                 storage_for_kind(art.get("storage_kind") or "local").delete(key)
             except Exception:  # noqa: BLE001 - 产物清理失败不应阻断软删
                 log.warning("删除会话 %s 产物失败: %s", sid, key)
-        t.artifacts = None
+        # 已收藏的轮次保留元数据：个人空间列表（list_saved_artifacts）从
+        # turn.artifacts 取标题/文件名/大小，而收藏副本走独立的
+        # saved_storage_key（专用桶），不依赖本轮的 storage_key。
+        # 清空会让已收藏条目显示为无标题、无文件名。
+        if t.saved_at is None:
+            t.artifacts = None
     # 3) 会话归档一并清理（H2：容器内存档 key 以 derive session_id 为准，
     # 与 SessionStore 的 {login_name}/{sid} 布局一致）。
     try:
@@ -540,6 +575,10 @@ async def list_turns(
                 filename = None
             else:
                 prev_sig = sig
+        else:
+            # 中间出现「无产物轮」即打断连续性：不重置的话会与隔了几轮的相同
+            # 签名跨轮比较，把合法重新生成的同名同大小产物误折叠（少一个预览轮次）。
+            prev_sig = None
         items.append(
             TurnResponse(
                 turn_id=t.id,

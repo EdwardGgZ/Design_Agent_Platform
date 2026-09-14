@@ -23,6 +23,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import shutil
 import signal
 import sys
@@ -79,6 +80,13 @@ _buffered_stdout_max = 500
 _OH_STDOUT_LIMIT = 64 * 1024 * 1024  # 64MB
 # 需求文档同步包大小上限（源文件可能多份 20MB 文档，放宽到 256MB）
 _MAX_REQ_SYNC_BYTES = 256 * 1024 * 1024
+# 会话 id 与用户标识白名单。注意 `tenant_id` 只是池控制面协议的**字段名**，
+# 其值就是 backend 的 `login_name`（admission.py 以 tenant_id=login_name 透传，
+# tenant 维度已随 tenant 层移除）。两者都会参与拼接容器内路径（工作区目录、
+# `_reset_requirement_docs` 的 shutil.rmtree 目标、oh 的 --cwd）与 MinIO 对象
+# 键。必须拒绝 `..`、路径分隔符与绝对路径，否则可越界删除/写入容器内任意目录
+# （控制端口在 pool 网络内可达）。
+_SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 # 主动停用标志：_stop_oh 置位后，stdout EOF 不广播退出码、不关闭 WS
 #（正常停用场景退出码无诊断价值，避免噪音）
 _stopping = False
@@ -125,10 +133,15 @@ def _workspace_module(session_type: str) -> str:
 
 
 def _session_key(
-    tenant_id: str, session_id: str, filename: str, module: str = "workspace",
+    login_name: str, session_id: str, filename: str, module: str = "workspace",
 ) -> str:
-    """构建 MinIO 对象 Key（按技能模块分层）。"""
-    base = f"{tenant_id}/{module}/{session_id}/{filename}"
+    """构建 MinIO 对象 Key（按技能模块分层）。
+
+    首段是**用户维度**：值即 backend 的 login_name（池控制面协议里该字段叫
+    tenant_id，见 admission.py 的 ``tenant_id=login_name`` 透传）。调用方一律
+    位置传参，故此处按真实语义命名。
+    """
+    base = f"{login_name}/{module}/{session_id}/{filename}"
     return f"{MINIO_PREFIX}/{base}" if MINIO_PREFIX else base
 
 
@@ -193,7 +206,8 @@ def _resolve_system_prompt(args: list[str]) -> list[str]:
 
 
 async def _start_oh(
-    session_id: str, tenant_id: str, session_type: str,
+    # login_name：用户维度（池协议字段名为 tenant_id，值相同）
+    session_id: str, login_name: str, session_type: str,
     llm_config: Optional[dict] = None,
     env_vars: Optional[dict] = None,
     extra_args: Optional[list[str]] = None,
@@ -212,7 +226,8 @@ async def _start_oh(
     _stopping = False
     cwd = str(WORKSPACE_ROOT / _workspace_module(session_type) / session_id)
     env = os.environ.copy()
-    env["OH_TENANT_ID"] = tenant_id
+    # OH_TENANT_ID 是 oh 侧的环境变量名（协议契约，保留），值即 login_name
+    env["OH_TENANT_ID"] = login_name
     env["OH_SESSION_TYPE"] = session_type
     env["OH_CWD"] = cwd
 
@@ -489,13 +504,22 @@ async def _broadcast_stdout(data: bytes) -> None:
 
 # ── 存档管理（委托 skills 模块）─────────────────────────────────────────
 
-async def _save_to_minio(session_id: str, tenant_id: str, session_type: str) -> None:
-    """按 session_type 委托对应技能归档器保存工作产物到 MinIO。"""
+async def _save_to_minio(
+    session_id: str, login_name: str, session_type: str
+) -> list[str]:
+    """按 session_type 委托对应技能归档器保存工作产物到 MinIO。
+
+    返回**失败的归档阶段名**列表（空列表 = 全部成功）。四段（产物 /
+    metadata / 需求文档 / 会话快照）各自独立捕获异常，任一失败都记入返回值：
+    调用方据此决定是否返回 5xx 让 manager 走「重建容器」分支，避免归档失败
+    被当作停用成功而静默复用容器。
+    """
     from app.plugins.registry import get_skill_archiver
 
+    failed: list[str] = []
     client = _get_minio()
     module = _workspace_module(session_type)
-    base = f"{tenant_id}/{module}/{session_id}"
+    base = f"{login_name}/{module}/{session_id}"
     prefix = f"{MINIO_PREFIX}/{base}" if MINIO_PREFIX else base
     workspace_dir = WORKSPACE_ROOT / module / session_id
 
@@ -518,7 +542,8 @@ async def _save_to_minio(session_id: str, tenant_id: str, session_type: str) -> 
     # 始终保存元数据（独立 try/except：写入失败不阻断后续需求文档与会话
     # 快照存档——快照是恢复对话记忆的唯一来源，必须兜住）
     meta = {
-        "tenant_id": tenant_id,
+        # metadata.json 的字段名是存档格式契约（保留），值即 login_name
+        "tenant_id": login_name,
         "sid": session_id,
         "session_type": session_type,
         "deactivated_at": datetime.now(timezone.utc).isoformat(),
@@ -532,6 +557,7 @@ async def _save_to_minio(session_id: str, tenant_id: str, session_type: str) -> 
         )
         logger.info("已保存会话元数据：%s", session_id)
     except Exception as exc:
+        failed.append("metadata")
         logger.error("会话元数据存档失败（%s）: %s", session_id, exc)
 
     # 需求文档（源文件 + Agent 解析 .md）随存档一并保存：容器私有副本
@@ -552,6 +578,7 @@ async def _save_to_minio(session_id: str, tenant_id: str, session_type: str) -> 
         else:
             logger.info("会话 %s 无需求文档可存档", session_id)
     except Exception as exc:
+        failed.append("requirement-docs")
         logger.error("需求文档存档失败（%s）: %s", session_id, exc)
 
     # 会话快照（oh 对话上下文）随存档一并保存（方案 A）：容器重建 / 换
@@ -575,11 +602,14 @@ async def _save_to_minio(session_id: str, tenant_id: str, session_type: str) -> 
             shutil.rmtree(sdir, ignore_errors=True)
             logger.info("已清理容器内会话快照: %s", session_id)
     except Exception as exc:
+        failed.append("session-state")
         logger.error("会话快照存档失败（%s）: %s", session_id, exc)
+
+    return failed
 
 
 async def _restore_from_minio(
-    session_id: str, tenant_id: str, session_type: str, workspace_dir: Path,
+    session_id: str, login_name: str, session_type: str, workspace_dir: Path,
 ) -> bool:
     """按 session_type 委托对应技能归档器从 MinIO 恢复工作产物。"""
     from app.plugins.registry import get_skill_archiver
@@ -591,7 +621,7 @@ async def _restore_from_minio(
 
     try:
         resp = client.get_object(
-            MINIO_BUCKET, _session_key(tenant_id, session_id, archive_name, module),
+            MINIO_BUCKET, _session_key(login_name, session_id, archive_name, module),
         )
         data: bytes = resp.read()
         resp.close()
@@ -607,7 +637,7 @@ async def _restore_from_minio(
     if session_type not in ("design-taste-frontend", "drawio-skill", "hyperframes"):
         try:
             resp = client.get_object(
-                MINIO_BUCKET, _session_key(tenant_id, session_id, "workspace.tar.gz", module),
+                MINIO_BUCKET, _session_key(login_name, session_id, "workspace.tar.gz", module),
             )
             data = resp.read()
             resp.close()
@@ -647,7 +677,7 @@ def _read_snapshot_session_id(sdir: Path) -> str | None:
 
 
 async def _restore_session_snapshot(
-    session_id: str, tenant_id: str, module: str = "workspace",
+    session_id: str, login_name: str, module: str = "workspace",
 ) -> tuple[bool, str | None]:
     """从 MinIO 恢复 oh 会话快照（--resume 依赖，方案 A）。
 
@@ -662,7 +692,7 @@ async def _restore_session_snapshot(
         client = _get_minio()
         resp = client.get_object(
             MINIO_BUCKET,
-            _session_key(tenant_id, session_id, "session-state.tar.gz", module),
+            _session_key(login_name, session_id, "session-state.tar.gz", module),
         )
         data = resp.read()
         resp.close()
@@ -673,7 +703,11 @@ async def _restore_session_snapshot(
         sdir = _session_state_dir(session_id, module)
         sdir.mkdir(parents=True, exist_ok=True)
         with tarfile.open(fileobj=BytesIO(data), mode="r:gz") as tar:
-            tar.extractall(path=str(sdir.parent))  # nosec B202
+            # 安全解压：快照内容来自容器自身，但存档内容可控时直连 extractall
+            # 可越界写文件（Zip-Slip）。
+            from app.core.document_parser import safe_extractall
+
+            safe_extractall(tar, sdir.parent)
         logger.info("已从 MinIO 恢复会话快照 → %s", sdir)
         return True, _read_snapshot_session_id(sdir)
     except S3Error:
@@ -682,7 +716,7 @@ async def _restore_session_snapshot(
 
 
 async def _restore_requirement_docs_from_minio(
-    session_id: str, tenant_id: str, session_type: str,
+    session_id: str, login_name: str, session_type: str,
 ) -> bool:
     """从 MinIO 恢复需求文档到容器私有副本（与项目一起 stage-in）。
 
@@ -697,7 +731,7 @@ async def _restore_requirement_docs_from_minio(
         client = _get_minio()
         resp = client.get_object(
             MINIO_BUCKET,
-            _session_key(tenant_id, session_id, "requirement-docs.tar.gz", module),
+            _session_key(login_name, session_id, "requirement-docs.tar.gz", module),
         )
         data: bytes = resp.read()
         resp.close()
@@ -770,6 +804,15 @@ def _build_control_app() -> FastAPI:
             session_id = body.get("session_id")
             if not session_id:
                 return JSONResponse({"error": "session_id required"}, status_code=400)
+            # 路径安全校验（见 _SAFE_ID_RE）：两个标识都会拼进容器内路径与
+            # MinIO key，未校验时 `../../..` 可让 _reset_requirement_docs 的
+            # rmtree 与 oh 的 --cwd 越界到任意目录。
+            if not _SAFE_ID_RE.match(str(session_id)):
+                logger.error("拒绝非法 session_id：%r", session_id)
+                return JSONResponse({"error": "invalid session_id"}, status_code=400)
+            if tenant_id and not _SAFE_ID_RE.match(str(tenant_id)):
+                logger.error("拒绝非法 tenant_id：%r", tenant_id)
+                return JSONResponse({"error": "invalid tenant_id"}, status_code=400)
             session_type = body.get("session_type", "unknown")
             llm_config = body.get("llm_config")
             env_vars = body.get("env_vars") or {}
@@ -842,14 +885,34 @@ def _build_control_app() -> FastAPI:
             tenant_id = _pod_state["tenant_id"]
             session_type = _pod_state["session_type"]
 
-            try:
-                await _save_to_minio(session_id, tenant_id, session_type)
-            except Exception as exc:
-                logger.error("存档保存失败：%s", exc)
-
+            # 1) 先停 oh（SIGTERM + wait）。必须在归档之前：oh 仍在写工作区与
+            #    快照时 tar 会打包到半写状态，随后 rmtree 又删掉尚未落盘的快照，
+            #    下次 --resume 恢复出截断记忆或直接失败（用户感知「记忆全丢」）。
             await _stop_oh()
+
+            # 2) 归档。任一段失败即返回 5xx 并保留现场：
+            #    manager 侧只在 HTTP 200 时判定 reset_ok=True；返回 5xx 会让它
+            #    走「重建容器」分支，而不是复用可能残留上一会话数据的容器。
+            #    若失败仍返回 200，归档失败会被当成停用成功，容器被静默复用、
+            #    会话内容永久丢失且上层零告警。
+            failed_stages = await _save_to_minio(session_id, tenant_id, session_type)
+            if failed_stages:
+                logger.error(
+                    "停用会话 %s 存档失败（阶段=%s），保留现场并上报 5xx",
+                    session_id, ",".join(failed_stages),
+                )
+                return JSONResponse(
+                    {
+                        "status": "deactivate_failed",
+                        "session_id": session_id,
+                        "failed_stages": failed_stages,
+                        "detail": "存档保存失败",
+                    },
+                    status_code=500,
+                )
+
+            # 3) 归档成功后才清理工作区与容器私有副本
             await _reset_oh_cwd(session_id, session_type)
-            # 会话停用：清空容器私有需求文档副本，避免容器复用时残留
             await _reset_requirement_docs(session_id, session_type)
 
             # 关闭所有 WS 连接
@@ -871,13 +934,20 @@ def _build_control_app() -> FastAPI:
             session_id = _pod_state.get("session_id", "unknown")
             tenant_id = _pod_state.get("tenant_id", "unknown")
 
-            if _pod_state["active"]:
-                try:
-                    await _save_to_minio(session_id, tenant_id, _pod_state["session_type"])
-                except Exception as exc:
-                    logger.error("强制重置：存档保存失败：%s", exc)
-
+            # 先停 oh 再归档（与 /deactivate 同因：oh 仍在写工作区/快照时 tar
+            # 会打包到半写状态）。/reset 是紧急恢复路径，归档失败不阻断重置
+            # —— 重置后容器即为干净态，manager 可安全复用；但必须留痕。
             await _stop_oh()
+            if _pod_state["active"]:
+                failed_stages = await _save_to_minio(
+                    session_id, tenant_id, _pod_state["session_type"]
+                )
+                if failed_stages:
+                    logger.error(
+                        "强制重置：存档失败（阶段=%s），继续执行重置",
+                        ",".join(failed_stages),
+                    )
+
             await _reset_oh_cwd(session_id, _pod_state.get("session_type", ""))
             await _reset_requirement_docs(session_id, _pod_state.get("session_type", ""))
 
@@ -899,18 +969,37 @@ def _build_control_app() -> FastAPI:
         backend 权威目录 → 容器：每次对话轮次提交前全量推送源文件；容器内
         Agent 解析产生的 .md 不在此覆盖（保留）。仅活跃会话可同步。
         """
-        if not _pod_state["active"]:
-            return JSONResponse({"detail": "容器未激活"}, status_code=409)
+        async with _active_lock:
+            if not _pod_state["active"]:
+                return JSONResponse({"detail": "容器未激活"}, status_code=409)
+            session_id = _pod_state["session_id"]
+            session_type = _pod_state["session_type"]
+        if not session_id:
+            return JSONResponse({"detail": "会话未激活"}, status_code=400)
+
         data = await req.body()
         if len(data) > _MAX_REQ_SYNC_BYTES:
             return JSONResponse({"detail": "负载过大"}, status_code=413)
-        session_id = _pod_state["session_id"]
-        session_type = _pod_state["session_type"]
+
         module = _workspace_module(session_type)
         from app.core.document_parser import REQ_DIR_NAME, replace_sources_from_tar
 
         req_dir = WORKSPACE_ROOT / module / REQ_DIR_NAME / session_id
-        await asyncio.to_thread(replace_sources_from_tar, req_dir, data)
+        # 写入前持锁复核会话未变：body 最长可达 _MAX_REQ_SYNC_BYTES，
+        # 「读 body → 再读 _pod_state」的间隙里若发生 deactivate / 换会话，
+        # 会把上一会话的 tar 写进新会话目录（跨会话串扰），或 session_id
+        # 变空使 req_dir 退化为 module 的 requirement-docs 根（数据错位）。
+        # 复核不一致即丢弃本次同步。
+        async with _active_lock:
+            if not _pod_state["active"] or _pod_state["session_id"] != session_id:
+                logger.warning(
+                    "会话已变更（当前=%s，本次=%s），丢弃需求文档同步",
+                    _pod_state.get("session_id"), session_id,
+                )
+                return JSONResponse(
+                    {"detail": "会话已变更，忽略本次同步"}, status_code=409,
+                )
+            await asyncio.to_thread(replace_sources_from_tar, req_dir, data)
         logger.info("需求文档源文件已同步到容器：%s（tar=%d bytes）", req_dir, len(data))
         return {"status": "ok", "session_id": session_id}
 

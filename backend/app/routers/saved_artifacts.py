@@ -13,6 +13,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -41,6 +43,22 @@ from app.schemas import (
 from app.storage.s3 import S3ArtifactStorage, storage_for_saved
 
 router = APIRouter(prefix="/v1", tags=["saved-artifacts"])
+
+log = logging.getLogger(__name__)
+
+# 每用户收藏串行锁（见 save_artifact 说明）。字典随用户数增长，内网规模可忽略。
+_save_locks: dict[str, asyncio.Lock] = {}
+
+
+def _require_admin(user: GuipUserInfo) -> None:
+    """全站统计的管理员门槛：白名单为空则一律拒绝（默认安全）。
+
+    ``/stats/all`` 返回全站 login_name / 姓名 / 作品数，属管理视角数据，
+    因此只对 ``settings.admin_login_names`` 中的登录名开放。
+    """
+    allowed = {n.strip() for n in settings.admin_login_names.split(",") if n.strip()}
+    if user.login_name not in allowed:
+        raise HTTPException(status_code=403, detail="需要管理员权限")
 
 # kind（作品大类）→ 会话技能类型（反查，用于列表按 kind 过滤）。
 _KIND_TO_SESSION_TYPES: dict[str, set[str]] = {}
@@ -94,7 +112,22 @@ async def save_artifact(
     会话桶的一月一清），对象键写入 ``saved_storage_key``，预览/下载走
     收藏桶路径。每用户收藏数量有上限（``saved_artifacts_limit``，默认 50），
     超出后需先取消收藏才能收藏新产物。
+
+    「数量上限检查 → 跨桶转存 → 落库」不是原子操作，DB 侧也没有对应的数量
+    约束，多标签页并发收藏会同时通过检查而越界。单进程内用每用户锁串行化
+    （覆盖现实场景）；多副本部署仍需 DB 层约束兜底。
     """
+    async with _save_locks.setdefault(user.login_name, asyncio.Lock()):
+        return await _save_artifact_locked(sid, turn_index, user, db)
+
+
+async def _save_artifact_locked(
+    sid: uuid.UUID,
+    turn_index: int,
+    user: GuipUserInfo,
+    db: AsyncSession,
+) -> SavedArtifactResponse:
+    """``save_artifact`` 的实际实现（调用方已持有该用户的收藏锁）。"""
     turn, conv = await _load_turn_and_own(sid, turn_index, user, db)
     if turn.saved_at is not None:
         return _to_response(turn, conv)
@@ -139,8 +172,18 @@ async def save_artifact(
 
     turn.saved_at = func.now()
     turn.saved_storage_key = dst_key
-    await db.commit()
-    await db.refresh(turn)
+    try:
+        await db.commit()
+        await db.refresh(turn)
+    except Exception as exc:
+        # commit 失败：收藏标记未落库，但对象已复制成功 —— 删除副本，否则留下
+        # 无人引用的孤儿文件（saved_storage_key 未落库，unsave 也无法清理）。
+        await db.rollback()
+        try:
+            saved_storage.delete(dst_key)
+        except Exception:
+            log.warning("清理收藏副本失败 (key=%s)", dst_key, exc_info=True)
+        raise HTTPException(status_code=500, detail=f"收藏保存失败: {exc}") from exc
     return _to_response(turn, conv)
 
 
@@ -330,7 +373,12 @@ async def site_stats(
 
     M3：与其余端点一致加身份门槛（X-User-Login-Name 缺失 → 401），
     匿名不可读全站聚合。
+
+    管理员门槛：本端点返回**全站** login_name / 姓名 / 作品数，属管理视角
+    数据，必须限制在 ``settings.admin_login_names`` 白名单内。白名单为空表示
+    无人可读（默认拒绝），避免任一登录用户枚举全站人员与产量。
     """
+    _require_admin(user)
     # 全站总量
     total_completed = (
         await db.execute(
