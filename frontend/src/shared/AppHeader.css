@@ -126,7 +126,7 @@
   line-height: 1.2;
 }
 .header-logo-name {
-  font-family: 'Noto Serif CJK SC', 'Noto Serif SC', 'Songti SC', 'SimSun', serif;
+  font-family: var(--font-stack);
   font-size: 22px;
   font-weight: 700;
   color: #0D2B5C;

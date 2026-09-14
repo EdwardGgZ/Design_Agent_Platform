@@ -4,12 +4,10 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="icon" type="image/svg+xml" href="%BASE_URL%favicon.svg" />
-    <!-- 衬线展示字体（AppHeader / HomePage 品牌标题）：不使用 Google Fonts 外链
-         —— 内网无外网，外链只会拖慢首屏（等待超时）。改为本地/系统字体栈：
-            Linux 客户端用已安装的 Noto Serif CJK SC（fonts-noto-cjk，与
-            Google Fonts 的 Noto Serif SC 同族），Mac 用 Songti SC，Windows
-            回退 SimSun 宋体，视觉效果基本一致。 -->
-    <title>视觉设计平台</title>
+    <!-- 品牌标题（AppHeader / HomePage）与全站统一使用 var(--font-stack)
+         （PingFang SC / Microsoft YaHei 等无衬线栈），不使用 Google Fonts 外链
+         —— 内网无外网，外链只会拖慢首屏（等待超时）。 -->
+    <title>AI设计工作台</title>
     <!-- GUIP 统一身份平台 SDK（内网环境由平台自动注入真实实现）；%BASE_URL% 由 vite 替换为 /design_agent/ -->
     <script src="%BASE_URL%GuipAPI.xc2.js"></script>
   </head>

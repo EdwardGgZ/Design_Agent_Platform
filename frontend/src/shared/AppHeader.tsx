@@ -71,14 +71,14 @@ export function AppHeader() {
         >
           <div className={`header-logo-icon${isHome ? ' is-home' : ''}`}>
             {isHome ? (
-              <img src={`${import.meta.env.BASE_URL}jtyh.png`} className="header-logo-img" alt="视觉设计" />
+              <img src={`${import.meta.env.BASE_URL}jtyh.png`} className="header-logo-img" alt="AI设计" />
             ) : (
               <HomeIcon />
             )}
           </div>
           <div className="header-logo-text">
-            <span className="header-logo-name">视觉设计</span>
-            <span className="header-logo-ename">Visual Design</span>
+            <span className="header-logo-name">AI设计</span>
+            <span className="header-logo-ename">AI Design</span>
           </div>
         </div>
         <div className={`header-title-current${moduleName ? ' visible' : ''}`}>

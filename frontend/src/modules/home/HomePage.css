@@ -69,7 +69,7 @@
 }
 
 .home-title {
-  font-family: 'Noto Serif CJK SC', 'Noto Serif SC', 'Songti SC', 'SimSun', serif;
+  font-family: var(--font-stack);
   font-size: clamp(32px, 3.6vw, 48px);
   font-weight: 900;
   color: #0D2B5C;

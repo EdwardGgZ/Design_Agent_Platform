@@ -87,7 +87,7 @@ function TurnHeaderRow() {
       >
         <Avatar variant="agent" src={agentAvatar} />
         <span className="msg-agent-name" style={{ lineHeight: 1 }}>
-          视觉设计
+          AI设计
         </span>
       </div>
     </div>

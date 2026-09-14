@@ -78,7 +78,7 @@ export function HomePage() {
           <span>交通银行 · AI设计创作平台</span>
         </div>
         <h1 className="home-title">
-          视觉设计<span className="accent">工作台</span>
+          AI设计<span className="accent">工作台</span>
         </h1>
         <p className="home-subtitle">
           选择创作能力，开启 AI 智能设计<br />
