@@ -696,6 +696,13 @@ export function ModuleWorkspacePage() {
           // 就绪门控双保险：未就绪时入口已禁用（disabled），此处再拦一次，
           // 确保「恢复会话 / 切换会话」过程中绝不把 /model 发到正在 spawn 的后端。
           if (!sessionReady) return false;
+          // WS 未就绪时必须直接返回 false，**不能**落到 conversation.submit 的
+          // REST 兜底：REST 通道把 /model 当普通轮次消费（切换确有副作用，但不产出
+          // 轮次终态 → 接口 502），且 WS 侧收不到 model_switched 回执 → 切换中状态
+          // 卡到 90s 兜底、下拉显示态与后端实际模型不一致。
+          // 返回 false 走 ModelSelector 既有的「会话未就绪」提示。
+          const wsState = conversation.ws.status;
+          if (wsState !== 'ready' && wsState !== 'evicted') return false;
           return conversation.submit(modelSwitchCommand(model));
         }
       : undefined;
