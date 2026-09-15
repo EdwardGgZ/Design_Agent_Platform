@@ -167,7 +167,7 @@ export function UploadButton({
         className="btn-toolbar btn-upload"
         onClick={() => inputRef.current?.click()}
         disabled={uploading || disabled}
-        title="上传需求说明文档（pdf/docx/pptx/html），Agent 将在对话中调用 read-document 技能解析"
+        title="上传需求说明文档（pdf/docx/pptx/html），Agent 将在对话中调用文档解析技能解析"
       >
         {uploading ? <Loader2 size={14} className="animate-spin" /> : <FileText size={14} />}
         {uploading ? '上传中…' : '上传文档'}

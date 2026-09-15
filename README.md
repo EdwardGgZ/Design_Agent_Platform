@@ -10,7 +10,7 @@
 
 | 能力域 | 前端路由 | 技能（session_type） | 产物类型 | 成熟度 |
 | --- | --- | --- | --- | --- |
-| 原型页面设计 | `/ui` | `design-taste-frontend` | HTML / React 工程（tar.gz） | GA |
+| 网页原型界面生成助手 | `/ui` | `design-taste-frontend` | HTML / React 工程（tar.gz） | GA |
 | Drawio 设计 | `/drawio` | `drawio-skill` | `.drawio` / PNG / SVG | GA |
 | 文本生成视频 | `/video` | `hyperframes` | 视频工程 + MP4 | GA |
 

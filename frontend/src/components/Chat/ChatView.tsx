@@ -44,7 +44,8 @@ export interface ChatViewProps {
  *   思考行充当「回复开始」标识 —— 首行头像 + 「设计智能体」，跳动点单独成行在其下；
  * - 智能体已开始回复（组头已入流）后，仅显示跳动点，不重复头像。
  *
- * 提示形态不带文字，仅三个闪烁的跳动点。
+ * 提示形态带一个固定的「生成回复中」文案 + 三个闪烁的跳动点，
+ * 文案在生成回复过程中常态化展示（渲染条件由 MessageList trailing 插槽控制）。
  */
 function ThinkingRow({ withIdentity }: { withIdentity: boolean }) {
   // hooks 必须无条件调用：本组件的 withIdentity 会在一次渲染 True、
@@ -56,6 +57,7 @@ function ThinkingRow({ withIdentity }: { withIdentity: boolean }) {
     return (
       <div role="status">
         <div className="msg-thinking">
+          <span className="msg-thinking-text">生成回复中</span>
           <span className="msg-thinking-dot" />
           <span className="msg-thinking-dot" />
           <span className="msg-thinking-dot" />
@@ -75,6 +77,7 @@ function ThinkingRow({ withIdentity }: { withIdentity: boolean }) {
         </span>
       </div>
       <div className="msg-thinking" style={{ paddingLeft: 38, marginTop: 6 }}>
+        <span className="msg-thinking-text">生成回复中</span>
         <span className="msg-thinking-dot" />
         <span className="msg-thinking-dot" />
         <span className="msg-thinking-dot" />
@@ -166,13 +169,11 @@ export function ChatView({
           trailing={
             !readonly && !hydrating && (() => {
               const msgs = conversation.messages;
-              const lastMsg = msgs[msgs.length - 1];
-              // 文本是否正在流式输出以 store 的 streaming 字段为准（append 置
-              // true、收到 delta.final/assistant_complete 置 false），而非 text
-              // 非空 —— 文本段完结（final 已到）但本轮仍在活动（模型可能继续
-              // 调工具或输出下一段）时，应显示思考中而不是停在光标处。
-              const assistantStreaming = lastMsg?.kind === 'assistant' && lastMsg.streaming;
-              if (assistantStreaming) return null;
+              // 生成回复过程中常态化显示「生成回复中…」，不再按 streaming 隐藏：
+              // 纯文本回复（无工具调用）期间最后一条 assistant 消息会持续处于
+              // streaming 状态，若在此处 return null，纯文本消息下就不会出现
+              // 指示（历史回归：只有工具执行阶段能看到省略号）。
+              // 轮次结束（turnActive=false）即收尾隐藏。
               if (!conversation.turnActive && session.status !== 'creating') return null;
               // 从末尾向前找最后一条 user；其后再无任何智能体内容 → withIdentity
               let i = msgs.length - 1;

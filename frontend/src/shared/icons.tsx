@@ -106,7 +106,7 @@ export function MonitorIcon(props: IconProps) {
   );
 }
 
-/** 原型页面设计模块图标。 */
+/** 网页原型界面生成助手模块图标。 */
 export function UiModuleIcon(props: IconProps) {
   return (
     <svg {...base} strokeWidth={1.8} {...props}>

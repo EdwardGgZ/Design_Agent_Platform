@@ -8,7 +8,7 @@ session-service 会话通道**：
 
 | 能力域 | 路由 | session_type | 产物媒体 |
 | --- | --- | --- | --- |
-| 原型页面设计 | `/ui` | `design-taste-frontend` | HTML |
+| 网页原型界面生成助手 | `/ui` | `design-taste-frontend` | HTML |
 | Drawio 设计 | `/drawio` | `drawio-skill` | SVG |
 | 文本生成视频 | `/video` | `hyperframes` | MP4 |
 

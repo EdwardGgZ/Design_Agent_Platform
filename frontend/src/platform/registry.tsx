@@ -22,7 +22,7 @@ const videoAdapter = createSessionServiceAdapter({ artifactMediaType: 'video/mp4
 const AGENTS: AgentDescriptor[] = [
   {
     id: 'ui-prototype',
-    title: '原型页面设计',
+    title: '网页原型界面生成助手',
     subtitle: '交互式网页界面生成',
     description: '通过对话描述您的需求，AI智能生成网页UI界面，支持实时预览和多端适配。',
     maturity: 'ga',
@@ -34,7 +34,7 @@ const AGENTS: AgentDescriptor[] = [
     capabilities: { modelSwitch: true, approvals: true, upload: true },
     providers: uiAdapter,
     page: ModuleWorkspacePage,
-    spaceTabLabel: '原型页面设计',
+    spaceTabLabel: '网页原型界面生成助手',
     examples: [
       '帮我设计一个 SaaS 数据看板首页，包含图表与侧边导航',
       '生成一个移动端个人中心页面，风格简洁现代',
