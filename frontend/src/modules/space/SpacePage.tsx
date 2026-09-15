@@ -417,7 +417,7 @@ export function SpacePage() {
   const agents = listAgents();
   const showToast = useUiStore((s) => s.showToast);
 
-  // 默认激活第一个能力域 tab（原型页面设计），并记住用户上次访问的 tab
+  // 默认激活第一个能力域 tab（网页原型界面生成助手），并记住用户上次访问的 tab
   const [activeId, setActiveId] = useState<string>(() => {
     const saved = localStorage.getItem(SPACE_TAB_KEY);
     const known = [...agents.map((a) => a.id), SAVED_TAB_ID];

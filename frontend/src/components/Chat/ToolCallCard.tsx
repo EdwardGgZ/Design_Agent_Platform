@@ -23,6 +23,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import type { ToolCall } from '../../types/conversation';
+import { skillDisplayName } from '../../utils/skillNames';
 
 /** 工具名 → 展示标签。未列入表的不暴露：仅给无法识别的工具一个中性标签。 */
 const TOOL_LABELS: Record<string, string> = {
@@ -39,7 +40,8 @@ function toolLabel(name: string): string {
   return TOOL_LABELS[name] ?? '处理中';
 }
 
-/** 从技能调用输入中提取可读技能名（openharness skill 工具常见字段）。 */
+/** 从技能调用输入中提取原始技能名（openharness skill 工具常见字段）。
+ *  展示前必须经 skillDisplayName 映射：原始技能名不直接暴露。 */
 function skillName(input: Record<string, unknown> | null): string | null {
   if (!input) return null;
   const raw = input.skill ?? input.name ?? input.skill_name;
@@ -223,7 +225,7 @@ export const ToolCallCard = memo(function ToolCallCard({ toolCall }: { toolCall:
   const [expanded, setExpanded] = useState(false);
   const cat = CATEGORIES[toolCategory(toolCall.toolName)];
   const CatIcon = cat.Icon;
-  const skill = toolCall.toolName === 'skill' ? skillName(toolCall.input) : null;
+  const skill = toolCall.toolName === 'skill' ? skillDisplayName(skillName(toolCall.input)) : null;
   const inputText = formatInput(toolCall.input);
   const hasDetails = inputText != null || (toolCall.output != null && toolCall.output.length > 0);
 

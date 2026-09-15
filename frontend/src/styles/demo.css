@@ -70,7 +70,7 @@ body { font-family: var(--font-stack); background: var(--bg-page); color: var(--
 .icon-video { background: linear-gradient(135deg, var(--app-warning) 0%, color-mix(in srgb, var(--app-warning) 70%, #fff 30%) 100%); }
 .icon-space { background: linear-gradient(135deg, var(--app-text-muted) 0%, color-mix(in srgb, var(--app-text-muted) 70%, var(--app-surface) 30%) 100%); }
 
-/* ========== 原型页面设计详情页 ========== */
+/* ========== 网页原型界面生成助手详情页 ========== */
 .page-detail { display: none; height: 100%; min-height: 0; }
 .page-detail.visible { display: flex; }
 
@@ -127,9 +127,9 @@ body { font-family: var(--font-stack); background: var(--bg-page); color: var(--
   display: flex; flex-direction: column;
 }
 
-/* 原型页面设计 & 文本生成视频：历史面板加宽规则已迁出至 modules/workspace/sessionHistory.css */
+/* 网页原型界面生成助手 & 文本生成视频：历史面板加宽规则已迁出至 modules/workspace/sessionHistory.css */
 
-/* 原型页面设计 & 文本生成视频：对话区内容占比 80%，左右各留 10% 间隙，比例恒定 */
+/* 网页原型界面生成助手 & 文本生成视频：对话区内容占比 80%，左右各留 10% 间隙，比例恒定 */
 .page-detail:not(.drawio-layout) .panel-chat {
   background: var(--bg-page);
   border-left: 1px solid var(--border-light);
@@ -511,7 +511,7 @@ body { font-family: var(--font-stack); background: var(--bg-page); color: var(--
   width: 50%;
   min-width: 360px;
 }
-/* html 产物（原型页面设计）：原为 58% 加宽，但右栏 58% → 对话区仅剩 42%，
+/* html 产物（网页原型界面生成助手）：原为 58% 加宽，但右栏 58% → 对话区仅剩 42%，
    视觉上分割线明显偏左。现与主规则对齐为各 50%，分割线居中（左右等宽）。
    代价：网页按 1440 基准等比缩放时面板略窄、缩放比稍低；若日后需要重新
    加宽预览，在此单独调整 width 即可（对话区会自动取剩余比例）。
@@ -1317,13 +1317,15 @@ body { font-family: var(--font-stack); background: var(--bg-page); color: var(--
   background: var(--app-text-muted);
   animation: thinking-bounce 1.2s ease-in-out infinite;
 }
-.msg-thinking-dot:nth-child(2) { animation-delay: 0.15s; }
-.msg-thinking-dot:nth-child(3) { animation-delay: 0.3s; }
+/* 延迟选择器按当前组件结构（文字 span 占第 1 个子元素，点依次为 2/3/4）
+ * 对齐：第二个点 0.15s、第三个点 0.3s 起跳 */
+.msg-thinking-dot:nth-child(3) { animation-delay: 0.15s; }
+.msg-thinking-dot:nth-child(4) { animation-delay: 0.3s; }
 @keyframes thinking-bounce {
   0%, 60%, 100% { transform: translateY(0); opacity: 0.5; }
   30% { transform: translateY(-4px); opacity: 1; }
 }
-.msg-thinking-text { margin-left: 8px; font-size: 12px; color: var(--app-text-muted); }
+.msg-thinking-text { margin-right: 8px; font-size: 12px; color: var(--app-text-muted); }
 
 /* ── 模型思考内容（回复中的 <think> 段）：灰色小字弱化展示 ──────────
  * 独立于正文气泡之外（气泡上方的单独灰框）：左侧竖线 + 浅底 + 12px 次要色。
