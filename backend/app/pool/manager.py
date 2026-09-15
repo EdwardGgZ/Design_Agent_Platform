@@ -27,6 +27,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import socket
@@ -310,26 +311,23 @@ class WarmPool:
             f"WORKSPACE_ROOT={settings.workspace_root}",
             f"WORKSPACE_SYNC_IGNORE={settings.workspace_sync_ignore}",
         ]
-        # 模型网关配置同步（来自 .env）：容器内裸 `oh` 直接可用，
-        # 无需手动 --api-key/--base-url。CLI 参数（supervisor 注入的
-        # --model/--api-key）优先级更高，平台链路不受影响。
-        # 多网关模式（MODELS）下以注册表首个条目为容器级后备网关；
-        # 各模型的精确路由仍由 supervisor 按 --model 逐模型注入。
-        # 注意：绝不注入 OPENHARNESS_MODEL——oh 的 _apply_env_overrides 会让该
-        # env 无条件覆盖顶层 model，容器内 `/model` 切换会被压回 env 值。
-        default_entry = settings.default_model_entry
-        if default_entry is not None:
-            if default_entry.api_key and "PLACEHOLDER" not in default_entry.api_key:
-                env_list.append(f"OPENAI_API_KEY={default_entry.api_key}")
-            if default_entry.base_url and "TODO" not in default_entry.base_url:
-                env_list.append(f"OPENHARNESS_BASE_URL={default_entry.base_url}")
-            if default_entry.api_format:
-                env_list.append(f"OPENHARNESS_API_FORMAT={default_entry.api_format}")
+        # 模型网关**不注入容器级 env**：MODELS 注册表经 MODEL_GATEWAYS 下发（见下），
+        # 由池容器按目标模型写入 settings.json / credentials.json（唯一事实源）。
+        # 原因：OPENHARNESS_BASE_URL 在 oh 的 _apply_env_overrides 里是**无条件**覆盖，
+        # 留着会把按模型切换的 base_url 压回默认网关（即"请求打到旧网关/Network
+        # error"的来源之一）。同理绝不注入 OPENHARNESS_MODEL——它会无条件覆盖顶层
+        # model，把容器内 `/model` 的切换结果压回 env 值。
         # 完整模型列表：pool_agent 启动时写入 settings.json 的 allowed_models，
-        # 使容器内裸 `oh` 可多模型切换（见 app/pool/agent.py::_ensure_settings_json）
+        # 使容器内裸 `oh` 可多模型切换（见 app/pool/agent.py::_write_oh_settings）
         all_models = ",".join(e.name for e in settings.effective_models)
         if all_models:
             env_list.append(f"MODEL_OPTIONS={all_models}")
+        # 全量网关注册表：容器 settings.json 是网关唯一事实源，容器按目标模型
+        # 重写 settings.json / 凭据，使跨网关切换不重建进程（见
+        # app/pool/agent.py::_write_oh_settings、session/turn.py 切模主路径）。
+        payload = settings.model_gateways_payload()
+        if payload:
+            env_list.append(f"MODEL_GATEWAYS={json.dumps(payload)}")
         # Qwen 语音服务透传：QwenTTS 克隆 TTS / QwenASR 远端转写变量原样透传
         # （含空值——技能侧"非空即启用"判定与未设置语义等价）。真正消费者是
         # 容器内 oh 进程 spawn 的技能脚本（tts.mjs / qwenasr.mjs）。
@@ -337,7 +335,7 @@ class WarmPool:
             if key.startswith(("QWENTTS_", "QWENASR_")):
                 env_list.append(f"{key}={value}")
         # openharness 行为调优透传：pool_agent 启动时写入 settings.json（见
-        # app/pool/agent.py::_ensure_settings_json）。窗口/阈值是 profile（网关）
+        # app/pool/agent.py::_write_oh_settings）。窗口/阈值是 profile（网关）
         # 级单一值，不做 per-model；留空则用 pool_agent 内置默认。
         for key in (
             "OPENHARNESS_TIMEOUT",
@@ -683,6 +681,37 @@ class WarmPool:
             if s.state == PoolSlotState.ACTIVE and s.session_id == session_id:
                 return s.index
         return None
+
+    async def set_model(self, slot_index: int, model: str) -> None:
+        """通知容器按目标模型重写 settings.json（多网关热切换）。
+
+        容器侧**不重启 oh**：只按 MODEL_GATEWAYS 注册表把 settings.json 的
+        当前 profile（base_url/api_format/default_model/last_model）与凭据写成
+        目标模型那一套；随后的 /model 命令会触发 oh 进程内重建 API 客户端
+        （OpenHarness ui/runtime.py::refresh_runtime_client），因此跨网关切换
+        无需 teardown + rehydrate。
+
+        按**槽位索引**定位（与 release 同构）：槽位登记的是派生会话 id
+        （``{db_sid}-{sha1[:12]}``，见 runtime.factory.derive_session_id），
+        而调用方持有的是 DB 会话 id，用 id 查找永远对不上。
+
+        失败（索引越界 / 容器不可达 / 模型未知）抛 RuntimeError，由调用方
+        （session/turn.py::_model_switch_body）回退到重建路径兜底。
+        """
+        if not 0 <= slot_index < len(self._slots):
+            raise RuntimeError(f"槽位索引越界：{slot_index}")
+        slot = self._slots[slot_index]
+        if slot.state != PoolSlotState.ACTIVE:
+            raise RuntimeError(f"槽位 {slot_index} 非 ACTIVE（{slot.state}），无法切换网关")
+        async with self._session.post(  # type: ignore[union-attr]
+            f"{slot.control_url}/model-gateway",
+            json={"model": model},
+            timeout=aiohttp.ClientTimeout(total=30),
+        ) as resp:
+            if resp.status != 200:
+                text = await resp.text()
+                raise RuntimeError(f"容器网关切换失败：{resp.status} {text}")
+        logger.info("已通知容器 %s 切换网关：模型=%s", slot.container_name, model)
 
 
 # ── 单例 ────────────────────────────────────────────────────────────────

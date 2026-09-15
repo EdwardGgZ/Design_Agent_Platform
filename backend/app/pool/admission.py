@@ -219,6 +219,17 @@ class ContainerPool:
         await wp.release(warm_pool_index)
         self._free_slot(sid)
 
+    async def set_model(self, slot_index: int, model: str) -> None:
+        """按槽位通知容器重写 settings.json（网关热切换，settings 模式用）。
+
+        与 release（按 slot_index）同构：仅预暖池运行模式下有容器可通知；
+        索引越界/槽位非 ACTIVE/容器不可达时抛 RuntimeError，由调用方
+        （session/turn.py::_model_switch_body）回退到 teardown + rehydrate
+        重建路径兜底。
+        """
+        wp = await _get_warm_pool()
+        await wp.set_model(slot_index, model)
+
     async def _acquire_warm_pool(
         self, login_name: str, sid: str, backend_kwargs: dict[str, Any]
     ) -> BackendRuntime:

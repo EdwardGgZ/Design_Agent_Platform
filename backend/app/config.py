@@ -266,5 +266,47 @@ class Settings(BaseSettings):
         entries = self.effective_models
         return entries[0] if entries else None
 
+    def resolve_model_name(self, recorded: str | None) -> str | None:
+        """把会话记录里的模型名规范化为「当前注册表内可取用」的名字。
+
+        产品口径：MODELS 注册表是模型唯一事实源 —— **不沿用历史会话记录的模型**。
+        注册表调整后（模型下线 / 改名 / 更换网关），历史会话若继续引用旧名，会出现
+        「模型下拉候选里没有它、该会话却仍显示为它」，而容器内又会静默回落到默认
+        网关（显示与实际不一致）。因此：
+
+          - 记录值仍在注册表内 → 原样保留（不冲掉用户在会话内的主动选择）；
+          - 记录值已下线 / 为空（含历史脏数据）→ 回落默认模型（注册表首条）；
+          - 未配注册表（单网关降级部署）→ 原样返回记录值，行为不变。
+        """
+        entries = self.effective_models
+        if not entries:
+            return recorded
+        if recorded and any(e.name == recorded for e in entries):
+            return recorded
+        return entries[0].name
+
+    def model_gateways_payload(self) -> list[dict[str, str]]:
+        """全量模型网关注册表（下发到池容器，容器据此写 settings.json / 凭据）。
+
+        MODELS 是网关的唯一配置源：注册表非空时 backend 把全量条目下发到池容器，
+        容器按目标模型写 settings.json（profile 的 base_url/api_format）与
+        credentials.json；运行时切换只需通知容器重写文件再下发 /model，由 oh
+        在进程内重建 API 客户端（见 app/pool/agent.py::_write_oh_settings）——
+        跨网关与同网关切换因此走同一条路径，不需要 teardown + rehydrate。
+
+        含 name/base_url/api_key/api_format。未配置网关的条目（base_url 为空或
+        含 TODO）照样下发，由容器侧跳过其网关字段——保证容器与 backend 对
+        「有哪些模型」（allowed_models / 模型下拉）的认知始终一致。
+        """
+        return [
+            {
+                "name": e.name,
+                "base_url": e.base_url or "",
+                "api_key": e.api_key or "",
+                "api_format": e.api_format or "openai",
+            }
+            for e in self.effective_models
+        ]
+
 
 settings = Settings()

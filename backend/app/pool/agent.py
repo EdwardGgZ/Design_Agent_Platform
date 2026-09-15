@@ -240,7 +240,7 @@ async def _start_oh(
         # 那是本地进程模式（多用户共享后端容器）的隔离手段，指向后端容器的
         # /tenants 路径；池容器里该目录为空，oh 会据此写快照 / 找快照，
         # 导致 --resume 报 "Session not found"。池容器用默认 ~/.openharness：
-        # settings.json 由 _ensure_settings_json 生成，快照由方案 A 归档/恢复。
+        # settings.json 由 _write_oh_settings 生成，快照由方案 A 归档/恢复。
         env.update({
             k: str(v) for k, v in env_vars.items()
             if k not in ("OPENHARNESS_CONFIG_DIR", "OPENHARNESS_DATA_DIR")
@@ -269,12 +269,21 @@ async def _start_oh(
         # 存于 latest.json / session-*.json）：与快照精确对应，原生命中；
         # 无法回读时退化为平台 derive id（可能 miss 旧随机快照）。
         args += ["--resume", resume_session_id or session_id]
-    if extra_args:
+    # settings 模式（backend 下发 MODEL_GATEWAYS）：网关与模型由容器 settings.json
+    # 承载 —— 先按本次会话的 --model 重写配置（会话激活即「按需重写文件」），再把
+    # 网关/模型参数从透传参数中剥离。剥离是必须的：CLI 覆盖会经 oh 的
+    # merge_cli_overrides 写回当前 profile，把文件里的目标网关压回启动值
+    # （表现为「切了没生效 / 请求打到旧网关」）。
+    raw_args = list(extra_args or [])
+    if _parse_model_gateways():
+        _write_oh_settings(_flag_value(raw_args, "--model"))
+        raw_args = _strip_gateway_args(raw_args)
+    if raw_args:
         # 与本地进程后端一致：--model/--base-url/--api-key/--api-format 等
         # 网关参数由后端合并注入（app/session/supervisor.py::_apply_model_gateway）
         # backend 模式不支持 --append-system-prompt（oh CLI 解析后丢弃），
         # 这里转换为 --system-prompt 全量替换（默认基础提示词 + 技能提示词）。
-        args += list(_resolve_system_prompt(list(extra_args)))
+        args += list(_resolve_system_prompt(raw_args))
     logger.info("启动 oh 子进程: %s (cwd=%s)", args, cwd)
 
     _oh_proc = await asyncio.create_subprocess_exec(
@@ -865,6 +874,36 @@ def _build_control_app() -> FastAPI:
             logger.info("Pod 已激活：sid=%s type=%s", session_id, session_type)
             return {"status": "activated", "session_id": session_id}
 
+    @app.post("/model-gateway")
+    async def model_gateway(req: Request):
+        """按目标模型重写 settings.json（多网关热切换，**oh 进程不重启**）。
+
+        仅供 backend 在会话空闲态调用（backend 侧以 live._busy 串行化，见
+        session/turn.py::_model_switch_body）：重写后 backend 会下发
+        /model <name>，触发 oh 进程内重建 API 客户端
+        （ui/runtime.py::refresh_runtime_client），从而切到目标网关。
+        返回 409 表示 backend 未启用 settings 模式（未下发注册表），调用方
+        应回退到 teardown + rehydrate 重建路径。
+        """
+        try:
+            body = await req.json()
+        except Exception:
+            return JSONResponse({"error": "invalid json"}, status_code=400)
+        model = str(body.get("model") or "").strip()
+        if not model:
+            return JSONResponse({"error": "model required"}, status_code=400)
+        entries = _parse_model_gateways()
+        if not entries:
+            return JSONResponse(
+                {"error": "MODEL_GATEWAYS 未下发（backend 未启用 settings 模式）"},
+                status_code=409,
+            )
+        if not any(e.get("name") == model for e in entries):
+            return JSONResponse({"error": f"unknown model: {model}"}, status_code=400)
+        _write_oh_settings(model)
+        logger.info("已按目标模型重写 settings.json：%s", model)
+        return {"status": "ok", "model": model}
+
     @app.post("/deactivate")
     async def deactivate(req: Request):
         """停用会话：保存存档到 MinIO → 终止 oh → 清理工作空间。
@@ -1202,26 +1241,141 @@ def _apply_network_deny(cfg: dict) -> None:
     cfg.setdefault("sandbox", {}).setdefault("network", {})["allowed_domains"] = []
 
 
-def _ensure_settings_json() -> None:
-    """用环境变量生成/修正 oh 的 settings.json（容器无持久卷，重建后自动恢复）。
+def _parse_model_gateways() -> list[dict[str, str]]:
+    """解析 backend 下发的全量网关注册表（``MODEL_GATEWAYS``，JSON 数组）。
 
-    环境变量由 manager._create_container 注入：OPENAI_API_KEY /
-    OPENHARNESS_BASE_URL / OPENHARNESS_API_FORMAT / MODEL_OPTIONS。
-    仅当 env 中网关配置齐全时写入——openai-compatible profile 指向网关
-    （含 default_model + allowed_models 多模型列表），使容器内裸 `oh`
-    直接可用（无需手动 --api-key/--base-url，也不会因默认 anthropic
-    配置请求错误端点而 403），且 `/model` 切换自由生效。
+    由 backend 在创建池容器时注入（MODELS 注册表展开）；每项为
+    ``{name, base_url, api_key, api_format}``。解析失败一律返回 ``[]``（退回
+    env 单网关的降级行为），避免容器因注册表格式问题起不来。
+    """
+    raw = os.getenv("MODEL_GATEWAYS", "").strip()
+    if not raw:
+        return []
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError:
+        logger.warning("MODEL_GATEWAYS 不是合法 JSON，忽略（回退 env 单网关）")
+        return []
+    if not isinstance(payload, list):
+        logger.warning("MODEL_GATEWAYS 不是数组，忽略（回退 env 单网关）")
+        return []
+    return [e for e in payload if isinstance(e, dict) and e.get("name")]
+
+
+def _pick_gateway_entry(model_name: str | None) -> dict[str, str] | None:
+    """按模型名取网关条目；未指定或未命中时取首个条目（并告警）。"""
+    entries = _parse_model_gateways()
+    if not entries:
+        return None
+    if model_name:
+        for entry in entries:
+            if entry.get("name") == model_name:
+                return entry
+        logger.warning("MODEL_GATEWAYS 中无模型 %s，回退首个条目", model_name)
+    return entries[0]
+
+
+def _write_credentials(api_key: str) -> None:
+    """把目标模型的 key 写入 oh 凭据文件（``~/.openharness/credentials.json``）。
+
+    结构同 ``openharness.auth.storage``：``{"<provider>": {"api_key": "..."}}``。
+    settings 模式下凭据以该文件为权威（不再依赖容器 env 的单一 key），因此切换
+    网关时密钥可随之更换。写入失败只告警：缺凭据时 oh 回退 env/默认，表现为
+    鉴权错误而非静默用错网关。
+    """
+    if not api_key or "PLACEHOLDER" in api_key:
+        return
+    path = Path("/root/.openharness/credentials.json")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            data = {}
+    except Exception:
+        data = {}
+    data.setdefault("openai", {})["api_key"] = api_key
+    try:
+        path.write_text(
+            json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+        os.chmod(path, 0o600)
+    except Exception as exc:
+        logger.warning("写入 oh 凭据失败：%s", exc)
+
+
+# settings 模式下由容器 settings.json 承载、需从透传参数中剥离的网关/模型参数。
+_GATEWAY_FLAGS = ("--model", "--base-url", "--api-url", "--api-key", "--api-format")
+
+
+def _flag_value(args: list[str], flag: str) -> str | None:
+    """取 ``args`` 中某 flag 的值（成对出现）；缺失返回 None。"""
+    for i, arg in enumerate(args):
+        if arg == flag and i + 1 < len(args):
+            return args[i + 1]
+    return None
+
+
+def _strip_gateway_args(args: list[str]) -> list[str]:
+    """剥离网关/模型参数对（settings 模式下改由容器 settings.json 承载）。
+
+    只剥离「flag + 值」成对出现的情形；游离的 flag（无值）原样保留，避免把
+    紧随其后的其它参数错位吞掉。
+    """
+    out: list[str] = []
+    i = 0
+    while i < len(args):
+        if args[i] in _GATEWAY_FLAGS and i + 1 < len(args):
+            i += 2
+            continue
+        out.append(args[i])
+        i += 1
+    return out
+
+
+def _write_oh_settings(model_name: str | None = None) -> None:
+    """生成/修正 oh 的 settings.json（容器无持久卷，重建后自动恢复）。
+
+    配了 ``MODELS`` 注册表时（即 ``MODEL_GATEWAYS`` 存在）：settings.json 是网关
+    **唯一事实源**。``MODEL_GATEWAYS`` 携带全量注册表（每模型独立
+    base_url/api_key/api_format），本函数按目标模型写「当前 profile」的
+    base_url/api_format/default_model 与全量 allowed_models，凭据写
+    credentials.json。会话激活（``_start_oh``）与运行中切换（控制端点
+    ``/model-gateway``）都调用它 —— 即「按需重写文件」，**oh 进程不重启**，
+    随后由 ``/model`` 命令触发 oh 进程内重建 API 客户端。
+
+    未下发注册表时（无 MODELS 的降级部署）：沿用 env 单网关
+    （OPENAI_API_KEY / OPENHARNESS_BASE_URL / OPENHARNESS_API_FORMAT /
+    MODEL_OPTIONS），网关不齐时不写入，保持 oh 自身默认。
+
+    model_name 为目标模型；None 时取注册表首项 / env 首项。
     """
     cfg_path = Path("/root/.openharness/settings.json")
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
     try:
         cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        if not isinstance(cfg, dict):
+            cfg = {}
     except Exception:
         cfg = {}
 
-    api_key = os.getenv("OPENAI_API_KEY", "")
-    base_url = os.getenv("OPENHARNESS_BASE_URL", "").rstrip("/")
-    api_format = os.getenv("OPENHARNESS_API_FORMAT", "openai")
+    entries = _parse_model_gateways()
+    if entries:
+        entry = _pick_gateway_entry(model_name) or {}
+        api_key = entry.get("api_key") or ""
+        base_url = (entry.get("base_url") or "").rstrip("/")
+        api_format = entry.get("api_format") or "openai"
+        model = entry.get("name") or (model_name or "")
+        models = [str(e.get("name")) for e in entries if e.get("name")]
+    else:
+        api_key = os.getenv("OPENAI_API_KEY", "")
+        base_url = os.getenv("OPENHARNESS_BASE_URL", "").rstrip("/")
+        api_format = os.getenv("OPENHARNESS_API_FORMAT", "openai")
+        models = [m.strip() for m in os.getenv("MODEL_OPTIONS", "").split(",") if m.strip()]
+        if not models:
+            default_model = os.getenv("OPENHARNESS_MODEL", "").strip()
+            if default_model:
+                models = [default_model]
+        model = models[0] if models else ""
 
     # API 超时：oh 默认 30s（Settings.timeout），对内网慢模型不够（skill 加载后
     # prompt 变大 + thinking 模型首 token 延迟）→ 客户端读超时 → "API error"；
@@ -1242,17 +1396,15 @@ def _ensure_settings_json() -> None:
     # 即便网关未就绪、容器只是裸跑，也不应带出网能力。
     _apply_network_deny(cfg)
 
-    if not base_url or not api_key or "PLACEHOLDER" in api_key or "TODO" in base_url:
-        return  # 网关未配置：保持 oh 自身默认，不写入
-
-    models = [m.strip() for m in os.getenv("MODEL_OPTIONS", "").split(",") if m.strip()]
-    if not models:
-        default_model = os.getenv("OPENHARNESS_MODEL", "").strip()
-        if default_model:
-            models = [default_model]
-    if not models:
+    # 兼容模式下网关不齐时完全不写文件（保持 oh 自身默认，与旧行为一致）；
+    # settings 模式则无论如何都要写入 —— timeout/上下文窗口/禁网规则必须落盘，
+    # 「有哪些模型」由注册表决定，不再依赖 env 网关是否齐全。
+    if not entries and (
+        not base_url or not api_key or "PLACEHOLDER" in api_key or "TODO" in base_url
+    ):
         return
-    model = models[0]
+    if not model:
+        return
 
     prof = cfg.setdefault("profiles", {}).setdefault("openai-compatible", {})
     prof.update({
@@ -1261,18 +1413,26 @@ def _ensure_settings_json() -> None:
         "api_format": api_format,
         "auth_source": "openai_api_key",
         "default_model": model,
-        "base_url": base_url,
         "allowed_models": models,
     })
     cfg.update({
         "api_key": api_key,
         "model": model,
-        "base_url": base_url,
         "api_format": api_format,
         "provider": "openai",
         "active_profile": "openai-compatible",
         "last_model": model,
     })
+    if base_url:
+        prof["base_url"] = base_url
+        cfg["base_url"] = base_url
+    else:
+        # 目标模型未配置网关（空或含 TODO）：绝不能把空串写进配置 —— oh 会据此
+        # 落到 SDK 默认端点（外网），在内网必然 Network error。删除该键交由
+        # env/默认兜底，并留下告警，便于定位「模型没配网关」而不是误判网络。
+        prof.pop("base_url", None)
+        cfg.pop("base_url", None)
+        logger.warning("模型 %s 未配置 base_url（空或 TODO）：未写入网关", model)
     # 权限模式必须写入 settings.json：容器内 openharness 0.1.9 的
     # merge_cli_overrides 会丢弃 CLI 的 --permission-mode（无
     # permission_mode 特殊映射），默认为 default —— 写文件等
@@ -1283,14 +1443,23 @@ def _ensure_settings_json() -> None:
     cfg.setdefault("permission", {})["mode"] = "full_auto"
     try:
         cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
-        logger.info("已生成/修正 oh settings.json（网关=%s 模型=%s）", base_url, models)
+        logger.info(
+            "已写入 oh settings.json（模式=%s 网关=%s 模型=%s）",
+            "settings" if entries else "env",
+            base_url or "(未配置)",
+            model,
+        )
     except Exception as exc:
         logger.warning("写入 settings.json 失败：%s", exc)
+        return
+    # settings 模式：凭据随网关一起切换（文件为权威，不依赖容器 env 的单值 key）
+    if entries:
+        _write_credentials(api_key)
 
 
 async def main():
     """启动 Pool Agent：并行运行控制端口和 WS 端口。"""
-    _ensure_settings_json()
+    _write_oh_settings()
     control_app = _build_control_app()
     ws_app = _build_ws_app()
 
