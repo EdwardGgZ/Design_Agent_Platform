@@ -74,6 +74,35 @@ def _turn_since(turn: ConversationTurn) -> float | None:
     except Exception:
         return None
 
+
+def _model_arg(args: list[str]) -> str | None:
+    """取 ``--model`` 的取值；缺失或悬空（无取值）返回 None。"""
+    for i, arg in enumerate(args):
+        if arg == "--model" and i + 1 < len(args):
+            return str(args[i + 1])
+    return None
+
+
+def _set_model_arg(args: list[str], model: str) -> list[str]:
+    """把 ``--model`` 改写为 ``model``（原本缺失则追加），其余参数顺序不变。"""
+    out: list[str] = []
+    replaced = False
+    i = 0
+    while i < len(args):
+        if args[i] == "--model":
+            if i + 1 < len(args):
+                out += ["--model", model]
+                replaced = True
+                i += 2
+                continue
+            i += 1  # 悬空 --model（无取值）：丢弃脏参数，末尾统一追加
+            continue
+        out.append(args[i])
+        i += 1
+    if not replaced:
+        out += ["--model", model]
+    return out
+
 from app.session.recovery_context import (
     _DELTA_LOG_CHARS,
     _INTRANET_NOTICE,
@@ -540,14 +569,20 @@ class SessionSupervisor(TurnHandler):
 
         幂等：仅当 args 中尚不存在 --base-url / --api-key 时才追加，避免覆盖
         显式参数。条目 URL 为占位（TODO）或空时不注入。
+
+        入口处先按注册表规范化模型名（``Settings.resolve_model_name``）：历史会话
+        记录的模型若已下线，一律改写为当前默认模型 —— 注册表是模型唯一事实源，
+        不沿用历史记录的模型，否则界面会显示一个候选列表里不存在的模型，而容器内
+        又静默回落到默认网关（显示与实际不一致）。未指定模型时同样显式落到默认
+        模型；未配注册表时 resolve 原样返回，env 单网关部署行为不变。
         """
-        if "--model" not in args:
+        resolved = settings.resolve_model_name(_model_arg(args))
+        if resolved:
+            args = _set_model_arg(args, resolved)
+        model_name = _model_arg(args)
+        if not model_name:
             return args
-        try:
-            model_name = args[args.index("--model") + 1]
-        except IndexError:
-            return args
-        entry = settings.get_model(model_name) if model_name else None
+        entry = settings.get_model(model_name)
         if entry is None:
             return args
         base_url, api_key, api_format = entry.base_url, entry.api_key, entry.api_format
@@ -770,21 +805,12 @@ class SessionSupervisor(TurnHandler):
         cred = credentials.resolve_provider_credential()
         if cred is not None:
             env[cred[0]] = cred[1]
-        # LLM 模型网关（OpenAI 兼容：DeepSeek/GLM，docker-compose 的 MODEL_* 或 MODELS）。
-        # 映射为 oh 识别的标准环境变量，作为 --api-key/--base-url CLI 参数之外
-        # 的后备通道——确保无 --model 请求时 oh 也能获得凭据并进入 ready。
-        # 多网关模式（MODELS）下取注册表首个条目（默认模型）作为容器级后备网关；
-        # 平台会话的逐模型精确路由仍由 _apply_model_gateway 按 --model 注入。
-        # 注意：绝不注入 OPENHARNESS_MODEL——oh 的 _apply_env_overrides 会让该
-        # env 无条件覆盖顶层 model，容器内 `/model` 切换会被压回 env 值。
-        default = settings.default_model_entry
-        if default is not None:
-            if default.api_key and "PLACEHOLDER" not in default.api_key:
-                env["OPENAI_API_KEY"] = default.api_key
-            if default.base_url and "TODO" not in default.base_url:
-                env["OPENAI_BASE_URL"] = default.base_url
-            if default.api_format:
-                env["OPENHARNESS_API_FORMAT"] = default.api_format
+        # 模型网关**不在此处注入 env**：网关与凭据由容器 settings.json /
+        # credentials.json 按目标模型承载（spawn 前由容器按本次会话的 --model
+        # 重写，见 app/pool/agent.py::_write_oh_settings）。原因：OPENAI_BASE_URL /
+        # OPENHARNESS_BASE_URL 经 oh 的 _apply_env_overrides 会覆盖配置文件里的
+        # base_url，把按模型切换的网关压回默认网关。同理绝不注入
+        # OPENHARNESS_MODEL——它无条件覆盖顶层 model，会压回 /model 的切换结果。
         return env
 
     async def _evict_longest_idle(self) -> bool:

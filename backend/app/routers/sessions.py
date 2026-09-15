@@ -69,6 +69,7 @@ from app.schemas import (
 )
 from app.pool.admission import PoolAdmissionError, LoginQuotaExceeded
 from app.session.supervisor import CapacityFullError, SessionNotFound, get_supervisor
+from app.session.turn import _is_model_command
 from app.runtime.factory import BackendProcessError
 from app.storage.s3 import storage_for_kind
 
@@ -135,21 +136,27 @@ def _artifact_content_type(filename: str | None) -> str:
 
 
 def _session_model(conv: Conversation) -> str | None:
-    """从会话 ``extra_args``（JSON 字符串数组）中提取 ``--model`` 取值。
+    """会话当前生效的模型名（供列表 / 详情展示与前端下拉显示态校正）。
 
-    None 表示未指定 —— 容器回退后端默认模型。脏数据（非 JSON / 非数组 /
-    ``--model`` 缺值）一律回退 None，不让会话详情与列表接口因历史数据 500。
+    取会话 ``extra_args``（JSON 字符串数组）里的 ``--model``，再按当前注册表
+    规范化：MODELS 是模型唯一事实源，历史会话记录的模型若已下线（不在当前注册表
+    内）则对外显示为默认模型 —— 否则会出现「下拉候选里没有它、会话却仍显示为它」，
+    而容器内实际用的是默认网关（显示与实际不一致）。未配注册表时原样返回。
+
+    ``--model`` 缺值 / 脏数据（非 JSON、非数组）同样回落到默认模型，不让会话详情
+    与列表接口因历史数据 500。
     """
+    recorded: str | None = None
     try:
         args = json.loads(conv.extra_args or "[]")
     except (TypeError, ValueError):
-        return None
-    if not isinstance(args, list):
-        return None
-    for i, arg in enumerate(args):
-        if arg == "--model" and i + 1 < len(args):
-            return str(args[i + 1])
-    return None
+        args = None
+    if isinstance(args, list):
+        for i, arg in enumerate(args):
+            if arg == "--model" and i + 1 < len(args):
+                recorded = str(args[i + 1])
+                break
+    return settings.resolve_model_name(recorded)
 
 
 def _to_response(conv: Conversation, request: Request) -> SessionResponse:
@@ -615,6 +622,13 @@ async def submit_turn_rest(
         raise HTTPException(status_code=409, detail="会话未活跃；请通过 WebSocket 重连")
     if live.busy:
         raise HTTPException(status_code=409, detail="当前正在处理对话轮次")
+    # 模型切换必须走 WebSocket：REST 通道把 /model 当普通轮次消费 —— 切换本身有
+    # 副作用（重写网关配置 / 重建 API 客户端），却不产出 turn_complete / turn_error，
+    # 只能落到 502「对话轮次未完成」；同时 WS 侧收不到 model_switched 回执，前端
+    # 下拉显示态会与后端实际模型不一致（切换已生效，界面却回滚/卡住）。
+    # 用 409 显式拒绝，前端据此提示「等待 WS 连接就绪后重试」并走 WS 通道。
+    if _is_model_command(body.text):
+        raise HTTPException(status_code=409, detail="模型切换请通过 WebSocket 提交")
     # 注入上传的需求说明文档：源文件路径 + read-document 解析提示
     #（同名 .md 已存在时直接附解析内容，避免模型重复解析）。
     text = body.text

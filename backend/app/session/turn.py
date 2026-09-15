@@ -60,15 +60,66 @@ _OH_ERROR_ZH: dict[str, str] = {
     "API error": "模型接口调用失败，请稍后重试",
 }
 
+# 网关侧鉴权 / 模型开通类错误的特征串 → 可操作的中文提示。
+# 判据来自真实网关响应：模型名不存在时返回 404 model_not_found（模型名写错），
+# 而 403 AccessDenied.Unpurchased 表示**模型名有效但该密钥所属账号未开通**
+# （同一密钥请求其它已上架模型也会 403）。两者处置方式不同，故分开提示。
+_OH_ERROR_PATTERNS: tuple[tuple[str, str], ...] = (
+    (
+        "AccessDenied.Unpurchased",
+        "当前模型被网关拒绝（403 AccessDenied.Unpurchased）：该 API Key 所属账号未开通"
+        "此模型。请在网关控制台为该账号/工作空间开通该模型，或更换已开通的密钥；"
+        "也可先切换到其它可用模型继续使用",
+    ),
+    (
+        "Access to model denied",
+        "当前模型被网关拒绝：该账号没有此模型的使用权限，请在网关侧开通或更换密钥",
+    ),
+    (
+        "model_not_found",
+        "当前模型在网关上不存在：请核对模型注册表（MODELS）中的模型名与网关文档是否一致",
+    ),
+    (
+        "Error code: 401",
+        "模型网关鉴权失败（401）：API Key 无效或已过期，请检查当前模型的密钥配置",
+    ),
+    (
+        "Error code: 403",
+        "模型网关拒绝访问（403）：当前密钥无该模型权限，请在网关侧开通该模型",
+    ),
+    (
+        "Network error:",
+        "模型网关连接失败（网络错误）：请确认当前模型的网关地址在该环境下可达"
+        "（内网网关需放通容器到网关的网络策略），或切换到其它可用模型",
+    ),
+)
+
 
 def _oh_error_zh(message: str | None) -> str | None:
     """把 oh error 事件的英文 message 映射为中文；未知或空原文原样返回。"""
     if not message:
         return message
-    return _OH_ERROR_ZH.get(message.strip(), message)
+    text = message.strip()
+    exact = _OH_ERROR_ZH.get(text)
+    if exact:
+        return exact
+    # 特征匹配兜底：这类错误原文是「API error: Error code: 4xx - {...一整段 JSON}」，
+    # 精确匹配命中不了，原样透传用户既看不懂也无从下手（如网关未开通模型的 403）。
+    # 顺序敏感：更具体的 AccessDenied 必须排在通用 403 之前。
+    for marker, zh in _OH_ERROR_PATTERNS:
+        if marker in text:
+            return zh
+    return message
 
 
 _MODEL_CMD = "/model"
+
+# 斜杠命令回显排空上限（秒）。oh 的 backend_host 对**每次** handle_line（含
+# /model、/permissions set 这类命令）都会补发 命令回显 + status/tasks 快照 +
+# line_complete（OpenHarness/src/openharness/ui/backend_host.py::_process_line 末尾）。
+# 命令处理若在这些帧入队前就返回，残留帧会被紧随其后的用户文本轮次消费 ——
+# 详见 _drain_command_echo。正常回显毫秒级到达，此处仅作兜底上限。
+_COMMAND_ECHO_TIMEOUT_SECONDS = 15.0
 
 
 def _is_model_command(text: str) -> bool:
@@ -138,6 +189,39 @@ class TurnHandler:
                 # ready 前的其他事件（delta/tool 等）不应出现；忽略并继续等待
             return None
     
+        async def _drain_command_echo(self, live: LiveSession, deadline: float) -> bool:
+            """排空斜杠命令自身的回显帧，直到该命令所在 turn 的 ``line_complete``。
+
+            oh 的 backend_host 对**每次** handle_line（含 /model、/permissions set
+            这类 slash 命令）都会补发命令回显 + status/tasks 快照 + line_complete
+            （OpenHarness/src/openharness/ui/backend_host.py::_process_line 末尾）。
+            命令处理若在这些帧入队前就返回，残留帧会被**紧随其后的用户文本轮次**
+            消费：事件泵读到的第一条 line_complete 会立刻把那一轮判成已完成
+            （turn_complete、零输出），真实的 assistant 事件（delta / tool /
+            modal_request）全部滞留给再下一轮 —— 表现为「切完模型或权限后发消息
+            秒完成、回答对不上问题、审批永不弹窗」。
+
+            deadline 为排空上限（绝对 loop 时间）。返回 True 表示已看到
+            line_complete（命令已收尾）；False 为超时或进程结束 —— 调用方自行
+            决定是否致命（当前两处调用均只记日志，不阻塞用户轮次）。
+            """
+            loop = asyncio.get_running_loop()
+            while True:
+                adapter = live.adapter
+                if adapter is None:
+                    return False
+                timeout = max(0.1, deadline - loop.time())
+                try:
+                    event = await asyncio.wait_for(
+                        adapter.events.get(), timeout=timeout
+                    )
+                except asyncio.TimeoutError:
+                    return False
+                if event is None:
+                    return False
+                if event.type == "line_complete":
+                    return True
+
         async def _handle_model_switch(
             self, live: LiveSession, text: str, *, db: AsyncSession
         ) -> AsyncGenerator[dict[str, Any], None]:
@@ -205,17 +289,54 @@ class TurnHandler:
                     await db.commit()
             except Exception as exc:
                 log.warning("模型切换持久化失败 (sid=%s): %s", live.sid, exc)
-            # 同网关热切：新旧模型网关参数一致（base_url/api_key/api_format
-            # 全同，即同一提供商同一账户下换模型名）时，无需重建进程 ——
-            # 发容器内 /model 命令改 last_model，engine.set_model 即时生效。
-            # 进程不可用（adapter 缺失 / 未 ready）或提交失败时回退重建兜底。
+            # ── 切模主路径：容器 settings.json 是网关唯一事实源 ──
+            # 先让容器按目标模型重写 settings.json / 凭据（含 base_url/api_key/
+            # api_format），再下发 /model 触发 oh 进程内重建 API 客户端
+            # （refresh_runtime_client）—— **跨网关也无需重建进程/容器**，与同
+            # 网关切换合成同一条秒级路径。顺序不可颠倒：oh 的 /model 会
+            # save_settings()，必须在文件已是目标网关之后下发，否则会用旧网关回写。
+            try:
+                if live.adapter is None or not live.ready:
+                    raise RuntimeError("会话后端未就绪")
+                if live.warm_pool_index is None:
+                    # 没有可通知的容器（池容器是网关的唯一事实源）→ 走重建兜底。
+                    raise RuntimeError("会话未占用预暖池容器")
+                # 按槽位索引定位（槽位登记的是派生会话 id，与 DB sid 不同）
+                await self.pool.set_model(live.warm_pool_index, name)
+                await live.adapter.submit_line(f"/model {name}")
+                loop = asyncio.get_running_loop()
+                drained = await self._drain_command_echo(
+                    live, loop.time() + _COMMAND_ECHO_TIMEOUT_SECONDS
+                )
+                log.info(
+                    "模型热切成功（容器重写网关，未重建）(sid=%s): %s → %s%s",
+                    live.sid, old_name, name,
+                    "" if drained else "（命令回显排空超时，可能存在残留帧）",
+                )
+                yield {"type": "model_switched", "model": name}
+                return
+            except Exception as exc:
+                log.warning(
+                    "容器网关切换不可用，转同网关热切/重建兜底 (sid=%s): %s",
+                    live.sid, exc,
+                )
+            # 第二次尝试（仅同一网关时成立）：网关参数完全一致，直接改 last_model
+            # 即可，无需容器重写；网关不同则条件不成立，落到下方重建兜底。
             if old_name and self._gateway_args(old_name) == self._gateway_args(name):
                 try:
                     if live.adapter is not None and live.ready:
                         await live.adapter.submit_line(f"/model {name}")
+                        # 必须排空命令自身的回显（见 _drain_command_echo）：否则
+                        # 残留的 line_complete 会被下一条用户消息的轮次消费，把
+                        # 那一轮判成「秒完成、零输出」，真实回答串到再下一轮。
+                        loop = asyncio.get_running_loop()
+                        drained = await self._drain_command_echo(
+                            live, loop.time() + _COMMAND_ECHO_TIMEOUT_SECONDS
+                        )
                         log.info(
-                            "模型热切成功（同网关，未重建）(sid=%s): %s → %s",
+                            "模型热切成功（同网关，未重建）(sid=%s): %s → %s%s",
                             live.sid, old_name, name,
+                            "" if drained else "（命令回显排空超时，可能存在残留帧）",
                         )
                         # 热切不重建进程：仅回投静默确认帧校正下拉显示态；
                         # 无 session_ready（会话本就 live），前端据此秒反馈。
@@ -821,28 +942,12 @@ class TurnHandler:
             except Exception as exc:
                 log.warning("权限切换提交失败 (sid=%s): %s", live.sid, exc)
                 return
-            loop = asyncio.get_running_loop()
-            while True:
-                timeout = max(0.1, deadline - loop.time())
-                try:
-                    event = await asyncio.wait_for(
-                        live.adapter.events.get(), timeout=timeout
-                    )
-                except asyncio.TimeoutError:
-                    log.warning(
-                        "权限切换超时 (sid=%s, 模式=%s)", live.sid, mode,
-                    )
-                    return
-                if event is None:
-                    return
-                # 必须等待切换命令所在 turn 彻底结束（line_complete）再返回：
-                # backend_host 对每次 handle_line（含 slash 命令）都会发
-                # line_complete，若这里提前 return，残留的 line_complete 会被
-                # 紧随其后的用户文本 turn 消费，turn 被错误地立即判定完成，
-                # 用户文本的 agent 事件（delta/tool/modal_request）全部滞留，
-                # 表现就是「切换生效但 turn 秒完成无输出、审批永不弹窗」。
-                if event.type == "line_complete":
-                    return
+            # 必须等待切换命令所在 turn 彻底结束（line_complete）再返回 ——
+            # 否则残留帧会被紧随其后的用户文本 turn 消费（见 _drain_command_echo）。
+            if not await self._drain_command_echo(live, deadline):
+                log.warning(
+                    "权限切换超时 (sid=%s, 模式=%s)", live.sid, mode,
+                )
     
         def _map_event(self, live: LiveSession, event, turn_index: int) -> dict[str, Any] | None:
             """将 BackendEvent 映射为 WS 帧字典（规范 D2 事件映射）。"""
