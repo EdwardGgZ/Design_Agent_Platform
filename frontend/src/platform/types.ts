@@ -205,6 +205,17 @@ export interface ArtifactProvider {
 
 export type AgentMaturity = 'ga' | 'demo' | 'stub';
 
+/**
+ * 能力域使用状态（模块开关）。
+ *
+ * - ``enabled``：正常开放；
+ * - ``disabled``：暂未开放 —— 入口（主页卡片 / 个人空间 tab）仅弹提示、不进入工作台。
+ *
+ * 声明处即开关：改 ``AgentDescriptor.status`` 一处即可；也可不改代码，用构建期
+ * 环境变量 ``VITE_DISABLED_MODULES=<id>[,<id>...]`` 覆盖（见 platform/registry.tsx）。
+ */
+export type AgentStatus = 'enabled' | 'disabled';
+
 export interface AgentTheme {
   /** 模块卡片图标区渐变（demo module-card-icon 的 icon-* class）。 */
   iconClass: string;
@@ -237,6 +248,8 @@ export interface AgentDescriptor {
   /** 卡片描述。 */
   description: string;
   maturity: AgentMaturity;
+  /** 模块使用状态（开关参数）：disabled = 暂未开放，入口仅提示不进入工作台。 */
+  status: AgentStatus;
   /** 路由路径（/video、/ui、/drawio）。 */
   route: string;
   /** 映射到后端 SessionType 枚举值，由路由自动确定，不可用户选择。 */

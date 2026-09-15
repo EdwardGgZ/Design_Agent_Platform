@@ -2,7 +2,7 @@
 // 禁止硬编码能力域清单（spec: design-agent-platform）。
 
 import { useNavigate } from 'react-router-dom';
-import { listAgents } from '../../platform/registry';
+import { UNAVAILABLE_NOTICE, isAgentUnavailable, listAgents } from '../../platform/registry';
 import { useUiStore } from '../../store/uiStore';
 import { ArrowRightIcon } from '../../shared/icons';
 import { moduleIconFor } from '../../shared/moduleIcon';
@@ -62,8 +62,9 @@ export function HomePage() {
   const showToast = useUiStore((s) => s.showToast);
 
   const handleEnter = (agentId: string, route: string) => {
-    if (agentId === 'drawio-diagram') {
-      showToast({ level: 'info', message: '该功能暂未开放，敬请期待！' });
+    // 暂未开放的能力域（status: 'disabled'，如 drawio / 视频）：仅提示，不进入工作台
+    if (isAgentUnavailable(agentId)) {
+      showToast({ level: 'info', message: UNAVAILABLE_NOTICE });
       return;
     }
     navigate(route);

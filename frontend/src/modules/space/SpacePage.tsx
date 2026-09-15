@@ -12,7 +12,7 @@ import {
 import { HtmlPreview } from '../../components/Artifact/HtmlPreview';
 import { ModalShell } from '../../components/Common/ModalShell';
 import { artifactSourceUrl } from '../../api/sessions';
-import { listAgents } from '../../platform/registry';
+import { UNAVAILABLE_NOTICE, isAgentUnavailable, listAgents } from '../../platform/registry';
 import { fetchSpaceCounts } from '../../platform/sessionServiceAdapter';
 import type { AgentDescriptor, ArtifactRef } from '../../platform/types';
 import { useUiStore } from '../../store/uiStore';
@@ -417,17 +417,20 @@ export function SpacePage() {
   const agents = listAgents();
   const showToast = useUiStore((s) => s.showToast);
 
-  // 默认激活第一个能力域 tab（原型页面设计），并记住用户上次访问的 tab
+  // 默认激活第一个**已开放**的能力域 tab（原型页面设计），并记住用户上次访问的 tab
+  // 暂未开放的能力域既不可点，也不作为记忆恢复的目标（否则刷新后会停在未开放 tab）
   const [activeId, setActiveId] = useState<string>(() => {
     const saved = localStorage.getItem(SPACE_TAB_KEY);
     const known = [...agents.map((a) => a.id), SAVED_TAB_ID];
-    return saved && known.includes(saved) ? saved : agents[0].id;
+    const fallback = agents.find((a) => !isAgentUnavailable(a.id))?.id ?? agents[0].id;
+    if (!saved || !known.includes(saved)) return fallback;
+    return isAgentUnavailable(saved) ? fallback : saved;
   });
 
-  /** 切换 tab：drawio-diagram 能力域暂未开放，仅弹提示不切换。 */
+  /** 切换 tab：暂未开放的能力域（status: 'disabled'，如 drawio / 视频）仅弹提示不切换。 */
   const handleSelectTab = (agentId: string) => {
-    if (agentId === 'drawio-diagram') {
-      showToast({ level: 'info', message: '该功能暂未开放，敬请期待！' });
+    if (isAgentUnavailable(agentId)) {
+      showToast({ level: 'info', message: UNAVAILABLE_NOTICE });
       return;
     }
     localStorage.setItem(SPACE_TAB_KEY, agentId);
