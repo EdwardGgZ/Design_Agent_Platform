@@ -402,6 +402,37 @@ async def test_daily_ascending_and_zero_filled(client, db_session):
         assert len(item["by_module"]) == 3
 
 
+async def test_daily_totals_carries_no_by_module(client, db_session):
+    """回归：逐日条目的三模块明细只出现一次，MUST NOT 在 ``totals`` 内重复下发。
+
+    约定结构（见 README「按日读取」）：区间明细为 ``totals.by_module``，
+    逐日明细为 ``daily[].by_module``；``daily[].totals`` 只含 5 项计数。
+    """
+    await _record_access(db_session, "hyperframes", count=2)
+
+    data = await _daily(client, days=1)
+
+    assert set(data["totals"]) == {
+        "access_count",
+        "session_count",
+        "turn_count",
+        "active_user_count",
+        "actual_user_count",
+        "by_module",
+    }
+    day = data["daily"][-1]
+    assert "by_module" in day
+    assert set(day["totals"]) == {
+        "access_count",
+        "session_count",
+        "turn_count",
+        "active_user_count",
+        "actual_user_count",
+    }
+    # 区间明细与逐日明细内容一致（同一份数据，只是一处下发）
+    assert data["totals"]["by_module"] == day["by_module"]
+
+
 async def test_daily_default_days_and_clamp(client, db_session):
     """days 默认 7；超过 1000 按 1000 处理（而非报错）。"""
     data = await _daily(client)

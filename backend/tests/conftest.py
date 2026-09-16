@@ -31,9 +31,16 @@ def _base_url() -> str:
 
 
 def _test_url() -> str:
-    """指向测试库的连接（库名可经 TEST_DATABASE_NAME 覆盖）。"""
+    """指向测试库的连接（库名可经 TEST_DATABASE_NAME 覆盖）。
+
+    MUST 用 ``render_as_string(hide_password=False)``：``str(URL)`` 自
+    SQLAlchemy 2.0 起把密码渲染为 ``***``，直接 str() 会让驱动拿字面量
+    ``***`` 去认证，全量用例都会 InvalidPasswordError。
+    """
     name = os.getenv("TEST_DATABASE_NAME", "dap_test")
-    return str(make_url(_base_url()).set(database=name))
+    return make_url(_base_url()).set(database=name).render_as_string(
+        hide_password=False
+    )
 
 
 def _test_db_name() -> str:
