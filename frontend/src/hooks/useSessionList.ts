@@ -1,6 +1,6 @@
-// 会话列表编排（F1.2/F1.3）：服务端权威列表拉取/分页/事件驱动刷新。
+// 会话列表编排：服务端权威列表拉取/分页/事件驱动刷新。
 // 四个刷新触发：①guipReady 就绪 ②创建成功 ③关闭成功
-// ④session_ready（让位可视化）⑤window focus（≥10s 节流）；手动刷新兜底，不做后台轮询（Q3）。
+// ④session_ready（让位可视化）⑤window focus（≥10s 节流）；手动刷新兜底，不做后台轮询。
 // 动作为模块级函数（Sidebar 桌面/移动端双实例共用），useSessionList 只挂载触发器。
 // API Key 认证已移除——用户身份由 GUIP SDK 或 URL ?User=xxx 提供。
 

@@ -28,7 +28,7 @@ class RecoveryFailedError(Exception):
     """所有可配置的重试次数均已耗尽后恢复失败。"""
 
 
-# 变更 2：每个暴露的错误码作为原因属性挂载，其余部分按模型输出。
+# 每个暴露的错误码作为原因属性挂载，其余部分按模型输出。
 RECOVERY_FAILED_CODE = "RECOVERY_FAILED"
 
 

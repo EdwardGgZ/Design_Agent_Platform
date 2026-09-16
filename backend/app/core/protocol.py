@@ -97,7 +97,7 @@ def frame_type_for(event_type: str) -> str:
     """返回后端事件类型对应的 WS 帧类型。
 
     未知事件类型映射到通用 ``event`` 帧（携带原始事件全部 JSON），
-    确保协议扩展被透传而非丢弃（spec D2）。
+    确保协议扩展被透传而非丢弃。
     """
     return EVENT_TO_FRAME.get(event_type, "event")
 

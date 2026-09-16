@@ -119,10 +119,8 @@ def _is_model_command(text: str) -> bool:
 def _discard_pending_events(live: LiveSession) -> int:
     """丢弃适配器事件队列里已到达的残留帧，返回丢弃条数。
 
-    崩溃 / 轮次超时收尾后，队列里可能残留本轮被截断的 delta 与 EOF 哨兵 ``None``：
-    下一条提交会立刻读到它们 —— ``None`` 被当作「后端进程意外退出」把新轮次直接判
-    失败，delta 则污染新轮次的回答（输出串轮）。因此在收敛为 COLD 时统一清空，
-    让下一次提交（重注水后）从干净的队列开始。
+    残留的 EOF 哨兵 ``None`` 会让下一次提交被当成「后端进程意外退出」直接判失败，
+    残留的 delta 会污染下一次提交的回答（输出串轮）。
     """
     events = getattr(live.adapter, "events", None)
     if events is None:
@@ -217,10 +215,8 @@ class TurnHandler:
                         adapter.events.get(), timeout=timeout
                     )
                 except asyncio.TimeoutError:
-                    # 超时同样把**已到达**的残留帧丢掉：留着会被紧随其后的用户轮次
-                    # 消费，首帧 line_complete 会把那一轮判成「秒完成、零输出」
-                    # （用户侧表现为「切换模型后再发消息没有回复」）。尚未到达的帧
-                    # 无法在此丢弃，故轮次提交前还会再清一次（见 stream_turn）。
+                    # 超时也丢弃已到达的残留帧（尚未到达的由轮次提交前再清一次）：
+                    # 残留的 line_complete 会把下一条用户消息判成「秒完成、零输出」。
                     _discard_pending_events(live)
                     return False
                 if event is None:
@@ -258,10 +254,18 @@ class TurnHandler:
         ) -> AsyncGenerator[dict[str, Any], None]:
             """/model 切换主体（互斥保护下执行，见 _handle_model_switch）。
 
-            新旧模型网关（base_url/api_key/api_format）完全一致时走"热切"
-            路径：发容器内 /model 命令改进程 last_model（engine.set_model
-            即时生效），不重建进程 —— 秒切且会话上下文无损。网关任一参数
-            不同（或进程不可用）才走重建（teardown + rehydrate --resume）。
+            按「网关签名是否变化」分流（签名 = (base_url, api_key, api_format)）：
+
+              1. 签名相同（同一网关下的兄弟模型）：容器 settings.json 里的网关与
+                 凭据本来就是这一套，**不写文件**，只下发容器内 /model 让 oh 在
+                 进程内换模型并重建 API 客户端（refresh_runtime_client）；
+              2. 签名不同（跨网关）：先让容器按目标模型重写 settings.json / 凭据，
+                 再下发 /model —— 同样不重建进程；
+              3. 前两条都不可用：teardown + rehydrate（--resume）重建进程，会话
+                 上下文由快照恢复（慢，兜底）。
+
+            三条路径都不重启容器；切换前已把 --model 与新网关参数写入
+            live.extra_args 与 DB，re-arm / rehydrate 均以 DB 为准。
             """
             name = text.lstrip()[len(_MODEL_CMD):].strip()
             if not name or any(ch.isspace() for ch in name):
@@ -296,12 +300,46 @@ class TurnHandler:
                     await db.commit()
             except Exception as exc:
                 log.warning("模型切换持久化失败 (sid=%s): %s", live.sid, exc)
-            # ── 切模主路径：容器 settings.json 是网关唯一事实源 ──
-            # 先让容器按目标模型重写 settings.json / 凭据（含 base_url/api_key/
-            # api_format），再下发 /model 触发 oh 进程内重建 API 客户端
-            # （refresh_runtime_client）—— **跨网关也无需重建进程/容器**，与同
-            # 网关切换合成同一条秒级路径。顺序不可颠倒：oh 的 /model 会
-            # save_settings()，必须在文件已是目标网关之后下发，否则会用旧网关回写。
+            # ── 分流：网关签名（base_url/api_key/api_format）不变时不动容器配置 ──
+            # 同网关的兄弟模型共用同一套网关与凭据（会话激活时已写入全量
+            # allowed_models），故无需重写 settings.json，直接下发 /model 让 oh 在
+            # 进程内换模型并重建 API 客户端。文件里的模型名即使短暂滞后也不影响运行：
+            # 任何一次 spawn（re-arm / rehydrate）都会按 DB 的 --model 重写配置文件。
+            same_gateway = (
+                bool(old_name)
+                and self._gateway_args(old_name) is not None
+                and self._gateway_args(old_name) == self._gateway_args(name)
+            )
+            if same_gateway:
+                try:
+                    if live.adapter is None or not live.ready:
+                        raise RuntimeError("会话后端未就绪")
+                    await live.adapter.submit_line(f"/model {name}")
+                    # 必须排空命令自身的回显（见 _drain_command_echo）：否则残留的
+                    # line_complete 会被下一条用户消息的轮次消费，把那一轮判成
+                    # 「秒完成、零输出」，真实回答串到再下一轮。
+                    loop = asyncio.get_running_loop()
+                    drained = await self._drain_command_echo(
+                        live, loop.time() + _COMMAND_ECHO_TIMEOUT_SECONDS
+                    )
+                    log.info(
+                        "模型热切成功（同网关，未重写配置）(sid=%s): %s → %s%s",
+                        live.sid, old_name, name,
+                        "" if drained else "（命令回显排空超时，可能存在残留帧）",
+                    )
+                    # 不重建进程：仅回投静默确认帧校正下拉显示态。
+                    yield {"type": "model_switched", "model": name}
+                    return
+                except Exception as exc:
+                    log.warning(
+                        "同网关热切提交失败，转重写网关配置 (sid=%s): %s",
+                        live.sid, exc,
+                    )
+            # ── 网关变化（或同网关热切不可用）：让容器按目标模型重写
+            # settings.json / 凭据，再下发 /model 触发 oh 进程内重建 API 客户端
+            # （refresh_runtime_client）—— 跨网关同样无需重建进程/容器。
+            # 顺序不可颠倒：oh 的 /model 会 save_settings()，必须在文件已是目标
+            # 网关之后下发，否则会用旧网关回写。
             try:
                 if live.adapter is None or not live.ready:
                     raise RuntimeError("会话后端未就绪")
@@ -324,35 +362,9 @@ class TurnHandler:
                 return
             except Exception as exc:
                 log.warning(
-                    "容器网关切换不可用，转同网关热切/重建兜底 (sid=%s): %s",
+                    "容器网关切换不可用，转重建兜底 (sid=%s): %s",
                     live.sid, exc,
                 )
-            # 第二次尝试（仅同一网关时成立）：网关参数完全一致，直接改 last_model
-            # 即可，无需容器重写；网关不同则条件不成立，落到下方重建兜底。
-            if old_name and self._gateway_args(old_name) == self._gateway_args(name):
-                try:
-                    if live.adapter is not None and live.ready:
-                        await live.adapter.submit_line(f"/model {name}")
-                        # 必须排空命令自身的回显（见 _drain_command_echo）：否则
-                        # 残留的 line_complete 会被下一条用户消息的轮次消费，把
-                        # 那一轮判成「秒完成、零输出」，真实回答串到再下一轮。
-                        loop = asyncio.get_running_loop()
-                        drained = await self._drain_command_echo(
-                            live, loop.time() + _COMMAND_ECHO_TIMEOUT_SECONDS
-                        )
-                        log.info(
-                            "模型热切成功（同网关，未重建）(sid=%s): %s → %s%s",
-                            live.sid, old_name, name,
-                            "" if drained else "（命令回显排空超时，可能存在残留帧）",
-                        )
-                        # 热切不重建进程：仅回投静默确认帧校正下拉显示态；
-                        # 无 session_ready（会话本就 live），前端据此秒反馈。
-                        yield {"type": "model_switched", "model": name}
-                        return
-                except Exception as exc:
-                    log.warning(
-                        "模型热切提交失败，回退重建 (sid=%s): %s", live.sid, exc,
-                    )
             # 跨网关（或热切不可用）：热重建 oh 进程 —— 沿用 idle 驱逐的
             # 停用路径，随后 rehydrate 重注水（--resume 恢复会话；live 对象
             # 复用，WS 连接与广播不受影响）。
@@ -375,9 +387,8 @@ class TurnHandler:
                     await self._release_warm_pool_if_needed(live)
                     await self.rehydrate(live, db=db)
                 await self._persist_status(live.sid, SessionStatus.LIVE)
-                # 切换成功对用户无感：不投 system 回执（原实现往消息流插入
-                # "模型已切换…"，而下拉已由前端乐观更新）。仅回投静默确认帧
-                # model_switched，供前端校正显示态；失败路径仍用 system 提示。
+                # 不投 system 回执：下拉已由前端乐观更新，仅回投静默确认帧
+                # model_switched 供前端校正显示态；失败路径才用 system 提示。
                 yield {"type": "model_switched", "model": name}
                 yield {"type": "session_ready"}
             except Exception as exc:
@@ -672,11 +683,9 @@ class TurnHandler:
                                     f"{recovery_ctx}",
                                 )
                                 await asyncio.sleep(0.3)  # 让 oh 先消化上下文指令
-                    # 提交本轮前清空队列里**已经到达**的帧：本轮还没提交，这些帧必然
-                    # 属于更早的输入（上一条消息的余帧、/model 与 /permissions 的命令
-                    # 回显、恢复上下文注入的收尾）。留着会被本轮的收尾判定消费 ——
-                    # 首帧 line_complete 让本轮「秒完成、零输出」（用户侧正是「切换模型
-                    # 后再发消息没有回复」），残留 delta 还会污染本轮回答。
+                    # 本轮尚未提交，队列里已到达的帧必然属于更早的输入（上一条消息的
+                    # 余帧、/model 与 /permissions 的命令回显等）；留着会被本轮的收尾
+                    # 判定消费 —— 首帧 line_complete 会把本轮判成「秒完成、零输出」。
                     dropped = _discard_pending_events(live)
                     if dropped:
                         await log_stream.log_event(
@@ -727,12 +736,10 @@ class TurnHandler:
                                 await self._finalize_turn(live, turn, db, TurnStatus.INTERRUPTED, None)
                             else:
                                 await self._finalize_turn(live, turn, db, TurnStatus.TIMED_OUT, "轮次超时")
-                            # 与崩溃路径同构收敛（顺序同 EOF 分支：先终态化注册产物，再释放）：
-                            # 进程已被杀死，但会话仍标 WARM、仍占着池槽位，适配器队列里还残留
-                            # 本轮被截断的帧（含 EOF 哨兵 None）。不收敛的后果：下一次提交会先
-                            # 读到这些残留 —— None 被当成「后端进程意外退出」把新轮次直接判失败，
-                            # delta 污染新轮次回答；槽位不归还则后续切模/重注水拿不到容器。
-                            # 用户侧表现即「某个模型调用不通，整个会话的切模与对话都不可用」。
+                            # 进程已杀死，必须按崩溃收敛（顺序同 EOF 分支：先终态化注册产物，
+                            # 再释放）：转 COLD + 归还池槽位 + 丢弃残留帧。否则会话停留在
+                            # WARM 且占着槽位，下一次提交会先读到被截断的帧（``None`` 被当成
+                            # 「进程意外退出」、delta 污染回答），后续切模/重注水也拿不到容器。
                             await self._handle_crash(live)
                             yield {"type": "turn_error", "message": "轮次超时"}
                             return
@@ -745,7 +752,7 @@ class TurnHandler:
                                     f"{_clip_text(''.join(delta_buf), _DELTA_LOG_CHARS)}",
                                 )
                             # 先终态化、再收敛 COLD：崩溃前已写入工作区的文件仍应登记
-                            # 产物并推送预览（H6）。_handle_crash 会释放池容器并清空
+                            # 产物并推送预览。_handle_crash 会释放池容器并清空
                             # live.process —— 容器 deactivate 后 /artifacts/upload
                             # 返回 409、slot 也取不到，因此注册必须在释放之前完成。
                             # 主动中断若反常地落到 EOF 分支（SIGINT 后 oh 未正常收尾），
@@ -872,9 +879,8 @@ class TurnHandler:
                                 await self._await_approval(live, event)
                         if event.type == "line_complete":
                             # 在 yield 终态帧之前完成收尾。
-                            # 本轮出现过上游错误（error 事件）时，line_complete 只是 oh 的
-                            # 收尾哨兵、不代表执行成功 —— 按 FAILED 落库并保留错误信息，
-                            # 避免「界面已弹错误、DB 却记成功」导致的重试与统计失真。
+                            # 本轮出现过上游错误时，line_complete 只是 oh 的收尾哨兵、
+                            # 不代表执行成功 —— 按 FAILED 落库并保留错误信息。
                             if turn_error_message is not None:
                                 await log_stream.log_event(
                                     str(live.sid), "error",
@@ -998,13 +1004,13 @@ class TurnHandler:
                 )
     
         def _map_event(self, live: LiveSession, event, turn_index: int) -> dict[str, Any] | None:
-            """将 BackendEvent 映射为 WS 帧字典（规范 D2 事件映射）。"""
+            """将 BackendEvent 映射为 WS 帧字典。"""
             t = event.type
             if t == "assistant_delta":
                 live._assistant_buf.append(event.message or "")
                 return {"type": "delta", "text": event.message or "", "turn_index": turn_index}
             if t == "assistant_complete":
-                # 取消 P0-1 兼容性封装：直接以 final delta 推送完整文本。
+                # 直接以 final delta 推送完整文本。
                 # final 帧语义 = 权威全文覆写（前端 replace），与 protocol.py
                 # 契约「complete 覆写增量、禁止拼接」一致。
                 live._assistant_buf = [event.message or ""]
@@ -1033,7 +1039,7 @@ class TurnHandler:
             if t == "error":
                 return {"type": "turn_error", "message": _oh_error_zh(event.message) or "后端错误", "turn_index": turn_index}
             if t == "approval_timeout":
-                # _await_approval 超时时注入的合成事件（A4）：
+                # _await_approval 超时时注入的合成事件：
                 # 使用结构化代码，客户端无需依赖消息文本匹配。
                 return {
                     "type": "turn_error",
@@ -1053,7 +1059,7 @@ class TurnHandler:
                 }
             if t == "ready":
                 return {"type": "session_ready"}
-            # 未知事件：透明透传（规范健壮性要求）。
+            # 未知事件：透明透传。
             return {"type": "event", "event": event.model_dump(exclude_none=True), "turn_index": turn_index}
     
         async def _auto_approve_modal(self, live: LiveSession, event: Any) -> None:
@@ -1104,7 +1110,7 @@ class TurnHandler:
             loop = asyncio.get_running_loop()
             fut: asyncio.Future[dict[str, Any]] = loop.create_future()
             live._pending_approvals[rid] = fut
-            # 审批超时后自动拒绝（规范：未答复 -> 拒绝）。
+            # 审批超时后自动拒绝。
             async def _timeout():
                 try:
                     await asyncio.wait_for(asyncio.shield(fut), timeout=timeout_seconds)
@@ -1144,7 +1150,7 @@ class TurnHandler:
                                 else:
                                     await live.adapter.respond_permission(rid, False, "reject")
                                     # 向客户端推送结构化的 turn_error 帧
-                                    #（A4：code=approval_timeout，在 _map_event 中映射）。
+                                    #（code=approval_timeout，在 _map_event 中映射）。
                                     await live.adapter.events.put(
                                         BackendEvent(
                                             type="approval_timeout",
@@ -1166,7 +1172,7 @@ class TurnHandler:
         ) -> None:
             live = self.get(sid)
             fut = live._pending_approvals.pop(request_id, None)
-            # F6: answered in time -> cancel the pending auto-deny timeout task.
+            # answered in time -> cancel the pending auto-deny timeout task.
             timeout_task = live._approval_timeout_tasks.pop(request_id, None)
             if timeout_task is not None and not timeout_task.done():
                 timeout_task.cancel()
@@ -1174,7 +1180,7 @@ class TurnHandler:
                 "响应审批(sid=%s 请求=%s 允许=%s 未来=%s 适配器=%s)",
                 sid, request_id, allowed, fut is not None, live.adapter is not None,
             )
-            # F7：未挂接后端时 adapter 可能为 None；
+            # 未挂接后端时 adapter 可能为 None；
             # assert 在 python -O 下会被移除，因此显式检查。
             if live.adapter is None:
                 raise SessionNotFound(sid)
@@ -1198,7 +1204,7 @@ class TurnHandler:
                 await live.adapter.respond_permission(request_id, allowed, reply)
     
         async def interrupt(self, sid: uuid.UUID | str) -> None:
-            """中断当前活跃的对话轮次（规范：interrupt 取消当前活跃的轮次）。"""
+            """中断当前活跃的对话轮次。"""
             live = self.get(sid)
             if live.adapter is None:
                 raise SessionNotFound(sid)
@@ -1313,7 +1319,7 @@ class TurnHandler:
                 except IllegalTransition:
                     live.state = SessionState.COLD
                 SESSIONS_LIVE.dec()
-                # 释放的槽位唤醒池队列头部（WS-D）。
+                # 释放的槽位唤醒池队列头部。
                 await self.pool.release(live.sid)
                 await self._release_warm_pool_if_needed(live)
                 await self._persist_status(live.sid, SessionStatus.COLD)
@@ -1327,9 +1333,8 @@ class TurnHandler:
                 except Exception:  # noqa: BLE001 — best-effort
                     pass
             await self._cancel_helpers(live)
-            # 队列里残留的被截断帧同样致命（见 _discard_pending_events）：不清空的话，
-            # 下一条提交会先读到它们 —— None 被当成「后端进程意外退出」把新轮次直接判
-            # 失败、delta 污染新轮次回答。收敛后会话已转 COLD，由下一次提交重注水。
+            # 残留帧必须清空（见 _discard_pending_events）：会话已转 COLD，
+            # 下一次提交将重注水，队列需从干净状态开始。
             dropped = _discard_pending_events(live)
             if dropped:
                 await log_stream.log_event(
@@ -1365,7 +1370,7 @@ class TurnHandler:
             """持久化轮次行 + 登记产物（best-effort）。
     
             如此包装，使持久化失败绝不会阻止终态帧被投递给客户端 ——
-            轮次记录是 best-effort。返回本轮是否登记了产物（A1：
+            轮次记录是 best-effort。返回本轮是否登记了产物（
             ``turn_complete`` 帧携带 ``has_artifact``）。
             """
             has_artifact = False
@@ -1387,7 +1392,7 @@ class TurnHandler:
                 turn.tool_events = self._tool_events_json(live)
                 db.add(turn)
                 if status in (TurnStatus.COMPLETED, TurnStatus.INTERRUPTED, TurnStatus.FAILED):
-                    # FAILED 也登记产物：崩溃可能发生在文件已写入之后（H6），
+                    # FAILED 也登记产物：崩溃可能发生在文件已写入之后，
                     # 此时产物仍应保存并推送预览。
                     has_artifact = await self._register_artifacts(live, turn, db)
                     # 按技能保留策略裁剪超额的旧轮次产物（页面设计 10 轮、视频 1 轮等）

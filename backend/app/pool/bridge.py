@@ -38,7 +38,7 @@ class WarmPoolBackend:
         self._slot = slot
         self._ws_url = slot.ws_url
         # 预暖池槽位索引：supervisor spawn 时登记到 LiveSession.warm_pool_index，
-        # 使 teardown（process=None）之后仍能归还容器（H1 归还链修复）。
+        # 使 teardown（process=None）之后仍能归还容器（归还链修复）。
         self.warm_pool_index = slot.index
         self._ws: Optional[aiohttp.ClientWebSocketResponse] = None
         self._session_local: Optional[aiohttp.ClientSession] = None

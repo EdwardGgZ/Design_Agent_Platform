@@ -160,7 +160,7 @@ export class WebSocketClient {
   }
 
   /**
-   * BFCache / 切后台恢复探测（Change3）：
+   * BFCache / 切后台恢复探测：
    * 页面进入 Back-Forward Cache 时浏览器直接杀死 WS 且不触发 onclose ——
    * 恢复后连接状态仍是假 OPEN，消息黑洞要等 30s×3 心跳超时才被发现。
    * pageshow(persisted) / visibilitychange(visible) / online 时调用：

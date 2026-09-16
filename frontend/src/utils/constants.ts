@@ -60,7 +60,7 @@ export const WS_CLOSE_MESSAGES: Record<number, string> = {
 export const WS_ADMISSION_MESSAGES: Record<string, string> = {
   TENANT_QUOTA_EXCEEDED:
     '并发配额已满：另一会话正在执行任务或仍被其他窗口连接，请先等待或中断该会话',
-  /** 后端实际下发的 code 为 QUOTA_EXCEEDED（F3.0 契约名为 TENANT_QUOTA_EXCEEDED，兼容两键）。 */
+  /** 后端实际下发的 code 为 QUOTA_EXCEEDED（契约名为 TENANT_QUOTA_EXCEEDED，兼容两键）。 */
   QUOTA_EXCEEDED:
     '并发配额已满：另一会话正在执行任务或仍被其他窗口连接，请先等待或中断该会话',
   /** 容量满/排队超时（如切换会话时旧容器未释放）：只提示一次，不自动重连。 */
@@ -98,7 +98,7 @@ export const RATE_LIMIT_MAX_RETRIES = 2;
 export const CAPACITY_RETRY_DELAY_MS = 15_000;
 /** 4500 会话不可用最大有界重试次数（覆盖 rehydrate 瞬态竞争），超限转 failed。 */
 export const UNAVAILABLE_MAX_RETRIES = 2;
-/** 唤醒等待超过该时长追加「仍在排队/冷启动中」提示（F3.4，纯前端计时）。 */
+/** 唤醒等待超过该时长追加「仍在排队/冷启动中」提示（纯前端计时）。 */
 export const WAKEUP_SLOW_HINT_MS = 30_000;
 
 // ---- 会话切换：旧会话释放确认（切走即释放 → 新会话接入串行化）----
@@ -117,7 +117,7 @@ export const RELEASE_GATE_MAX_MS = 30_000;
  */
 export const WS_READY_FALLBACK_MS = 15_000;
 
-// ---- BFCache 唤醒探测（Change3：ws-bfcache-reconnect）----
+// ---- BFCache 唤醒探测（ws-bfcache-reconnect）----
 /** probe：发送 ping 后在超时内未收到 pong 即判定为「假死/被 BFCache 冻结」并强制重连。 */
 export const PROBE_TIMEOUT_MS = 4_000;
 /** 多生命周期事件（pageshow/visibilitychange/online）集中去抖，避免重复 probe。 */
@@ -140,7 +140,7 @@ export const APPROVAL_WARN_AT_S = 250;
 // ---- 输入 ----
 export const MAX_INPUT_LENGTH = 32_000;
 
-// `/` 命令表已统一到 utils/slashCommands.ts（D3）
+// `/` 命令表已统一到 utils/slashCommands.ts
 
 // ---- localStorage keys ----
 export const STORAGE_KEYS = {

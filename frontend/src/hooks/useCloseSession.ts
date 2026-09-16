@@ -30,7 +30,7 @@ export async function closeWithRollback(sid: string): Promise<void> {
     // 删除成功：从列表与当前会话彻底移除（不再保留只读终态）
     useSessionStore.getState().removeSession(sid);
     if (wasCurrent) useSessionStore.getState().selectSession(null);
-    // 刷新触发③：同步服务端权威状态（F1.3）
+    // 刷新触发③：同步服务端权威状态
     requestSessionListRefresh(sessionType);
   } catch {
     // 回滚原状态；全局横幅明确告知失败（client.ts 拦截器可能已按状态码提示，这里兜底覆盖）

@@ -1,4 +1,4 @@
-// AgentRegistry（spec: design-agent-platform §AgentRegistry 驱动的能力域清单）：
+// AgentRegistry（ design-agent-platform §AgentRegistry 驱动的能力域清单）：
 // 唯一的能力域清单。主页模块卡片、路由表、个人空间 tab MUST 派生自本注册表，
 // 禁止在模块内硬编码兄弟模块的存在。
 // 三个能力域（ui-prototype / drawio-diagram / video-generation）统一走真实
@@ -85,11 +85,7 @@ const AGENTS: AgentDescriptor[] = [
   },
 ];
 
-/**
- * 构建期环境变量一键停用模块：逗号分隔的能力域 id，例如
- *   VITE_DISABLED_MODULES=video-generation,drawio-diagram
- * 与各模块的 status 字段取并集 —— 便于按部署环境关停模块而无需改代码。
- */
+/** 构建期 `VITE_DISABLED_MODULES=<id>[,<id>...]` 追加停用模块（不改代码即可关停）。 */
 const ENV_DISABLED_IDS: ReadonlySet<string> = new Set(
   String(import.meta.env.VITE_DISABLED_MODULES ?? '')
     .split(',')
@@ -97,21 +93,12 @@ const ENV_DISABLED_IDS: ReadonlySet<string> = new Set(
     .filter(Boolean),
 );
 
-/**
- * 暂未开放的能力域集合：**由各模块的 status 字段派生**（能力域清单是唯一事实源），
- * 并叠加 VITE_DISABLED_MODULES 覆盖。入口（主页卡片 / 个人空间 tab）据此仅弹提示、
- * 不进入工作台。
- *
- * 一键调整模块开关（任选其一，都是一处改动）：
- *   1. 改模块自己的声明：``status: 'disabled' | 'enabled'``（推荐，见上方 AGENTS）；
- *   2. 不改代码：构建时给 ``VITE_DISABLED_MODULES=<id>[,<id>...]``。
- * 注册表顺序约定：暂未开放的模块排在清单末尾（主页卡片 / 空间 tab 顺序同此）。
- */
-export const UNAVAILABLE_AGENT_IDS: ReadonlySet<string> = new Set(
+/** 暂未开放的能力域：各模块 status 字段 + 环境变量覆盖（未开放的排在清单末尾）。 */
+const UNAVAILABLE_AGENT_IDS: ReadonlySet<string> = new Set(
   AGENTS.filter((a) => a.status === 'disabled' || ENV_DISABLED_IDS.has(a.id)).map((a) => a.id),
 );
 
-/** 模块是否暂未开放（含环境变量覆盖）；各入口守卫统一调用本函数。 */
+/** 模块是否暂未开放；主页卡片 / 个人空间 tab 等入口统一用它守卫。 */
 export function isAgentUnavailable(id: string): boolean {
   return UNAVAILABLE_AGENT_IDS.has(id);
 }

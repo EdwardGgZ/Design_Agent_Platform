@@ -1,5 +1,5 @@
 // TODO 面板（task 8.6）：可折叠 + GFM 任务列表渲染 + 进度显示。
-// 已完成项（- [x]）通过自定义 li 渲染器加删除线（A8）。
+// 已完成项（- [x]）通过自定义 li 渲染器加删除线。
 
 import { useMemo, useState } from 'react';
 import { ChevronDown, ChevronUp, ListTodo } from 'lucide-react';
@@ -14,7 +14,7 @@ function parseProgress(markdown: string): { done: number; total: number } {
   return { done, total: done + open };
 }
 
-/** GFM 任务列表：已勾选项加删除线 + 降低不透明度；链接走 MarkdownLink（B5）。 */
+/** GFM 任务列表：已勾选项加删除线 + 降低不透明度；链接走 MarkdownLink。 */
 const todoComponents: Components = {
   a: MarkdownLink,
   li({ node, className, children, ...rest }) {

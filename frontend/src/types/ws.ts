@@ -56,7 +56,7 @@ export interface TurnCompleteFrame {
   interrupted?: boolean;
   replayed?: boolean;
   assistant_text?: string | null;
-  /** 该轮次是否注册了产物（A1）；旧后端可能缺失，缺失按 false 处理。 */
+  /** 该轮次是否注册了产物；旧后端可能缺失，缺失按 false 处理。 */
   has_artifact?: boolean;
   /** 产物真实文件名（如 index.html），仅用于展示；定位仍按会话 + 轮次。 */
   filename?: string | null;
@@ -134,9 +134,9 @@ export interface TurnErrorFrame {
   type: 'turn_error';
   message: string;
   turn_index?: number;
-  /** 崩溃发生在文件已写入之后时，后端仍登记产物并在本帧携带该标记（H6）；缺失按 false。 */
+  /** 崩溃发生在文件已写入之后时，后端仍登记产物并在本帧携带该标记；缺失按 false。 */
   has_artifact?: boolean;
-  /** 结构化错误码（A4）；首个取值 "approval_timeout"，缺失时按文案匹配回退。 */
+  /** 结构化错误码；首个取值 "approval_timeout"，缺失时按文案匹配回退。 */
   code?: string;
 }
 

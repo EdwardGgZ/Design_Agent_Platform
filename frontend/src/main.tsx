@@ -1,5 +1,5 @@
 // 应用入口：StrictMode → App。
-// StrictMode 开发态双挂载可提前暴露 effect 清理缺陷（D1）；
+// StrictMode 开发态双挂载可提前暴露 effect 清理缺陷；
 // useWebSocket 的 effect 清理会 dispose 旧连接，不会产生双活 WS。
 //
 // 用户身份初始化（参考 ppt_agent bootstrap）：

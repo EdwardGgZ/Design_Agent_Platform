@@ -260,12 +260,6 @@ class Settings(BaseSettings):
                 return entry
         return None
 
-    @property
-    def default_model_entry(self) -> ModelEntry | None:
-        """默认模型条目：注册表首个条目（容器级后备网关用）。"""
-        entries = self.effective_models
-        return entries[0] if entries else None
-
     def resolve_model_name(self, recorded: str | None) -> str | None:
         """把会话记录里的模型名规范化为「当前注册表内可取用」的名字。
 

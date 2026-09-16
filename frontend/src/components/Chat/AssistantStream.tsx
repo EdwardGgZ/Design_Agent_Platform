@@ -20,7 +20,7 @@ const mdComponents = { a: MarkdownLink };
 /**
  * 按「思考段 / 正文段」切分助手文本（供气泡层分别安置）。
  *
- * 长文本流式期间用 deferred 值降优先级，避免 Markdown 重渲染阻塞输入响应（C2）。
+ * 长文本流式期间用 deferred 值降优先级，避免 Markdown 重渲染阻塞输入响应。
  */
 export function useThinkSegments(text: string): {
   segments: ContentSegment[];

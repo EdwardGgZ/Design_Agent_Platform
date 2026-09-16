@@ -70,7 +70,7 @@ export interface TurnResponse {
   prompt: string;
   assistant_text: string | null;
   error_message: string | null;
-  /** 该轮次是否注册了产物（A1）；旧后端可能缺失。 */
+  /** 该轮次是否注册了产物；旧后端可能缺失。 */
   has_artifact?: boolean;
   /** 产物真实文件名（如 index.html），仅用于展示；定位产物仍按 conversation + turn_index。 */
   filename?: string | null;

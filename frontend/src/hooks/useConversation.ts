@@ -102,7 +102,7 @@ export function useConversation(sessionId: string | null): UseConversationResult
             hasArtifact: turn.has_artifact ?? false,
             filename: turn.filename ?? null,
           });
-          // 同步补发基准，避免后续 WS 重连重复补发该轮次（A6）
+          // 同步补发基准，避免后续 WS 重连重复补发该轮次
           useWsStore.getState().setLastTurnIndex(sessionId, turn.turn_index);
           // 本轮结束：移除已消费的需求文档（与 WS turn_complete 路径一致）
           store.clearConsumedDocs(sessionId);
@@ -115,7 +115,7 @@ export function useConversation(sessionId: string | null): UseConversationResult
           store.setTurnActive(sessionId, false);
           // 提交未受理：本轮没有真正消费文档，撤销「已消费」标记（附件保留）
           store.clearPendingTurnFiles(sessionId);
-          // 409：会话未在本节点 live（cold/让位中），REST 兜底不可用（F3.6）
+          // 409：会话未在本节点 live（cold/让位中），REST 兜底不可用
           if (errorStatus(err) === 409) {
             store.addSystemMessage(sessionId, 'error', '会话未激活，请等待 WS 连接就绪后重试');
             return;

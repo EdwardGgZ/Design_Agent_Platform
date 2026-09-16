@@ -1,4 +1,4 @@
-// SessionServiceAdapter（spec: design-agent-platform §四域抽象接口）：
+// SessionServiceAdapter（ design-agent-platform §四域抽象接口）：
 // 将久经验证的 api/ws 移植层封装为平台 provider 实现。
 // TurnStream 包装 WebSocketClient，把 ServerFrame 映射为同构事件模型；
 // 视频模块内部继续使用 useConversation 等 hooks（同一 api/ws 层的组合），

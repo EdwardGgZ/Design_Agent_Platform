@@ -4,7 +4,7 @@
   （唯一实现为 pool.bridge.WarmPoolBackend，由 pool.admission 构造）
 - BackendProcessError / BACKEND_START_FAILED_CODE：后端启动失败与
   stdin 写入失败的统一错误协议（routers/ws.py 错误帧依赖 exit code 正则）
-- derive_session_id：平台侧快照 id 推导（spec D8），warm_pool 容器内
+- derive_session_id：平台侧快照 id 推导，warm_pool 容器内
   OH_SESSION_ID / MinIO 存档 key / 快照目录命名与其同源
 """
 
@@ -23,7 +23,7 @@ BACKEND_START_FAILED_CODE = "BACKEND_START_FAILED"
 
 
 def derive_session_id(cwd: Path) -> str:
-    """从 cwd 推导原生快照 ID（spec D8）。
+    """从 cwd 推导原生快照 ID。
 
     格式: ``{cwd.name}-{sha1(str(resolve(cwd)))[:12]}``
     在子进程启动前计算，确保 --resume 可用。

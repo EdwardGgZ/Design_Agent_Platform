@@ -1,7 +1,6 @@
 """分模块使用统计：模块访问埋点（access_count 数据源）与聚合读取。
 
-统计口径（与现有 ``/v1/stats/all`` 的 ``site_stats`` 不同，见
-OpenSpec change add-module-usage-stats / spec module-usage-stats）：
+统计口径（与现有 ``/v1/stats/all`` 的 ``site_stats`` 不同）：
 - ``access_count``：每次进入模块 +1，累计统计，不按用户去重。
 - ``session_count``：累计创建的 Session 数（``conversations`` 行数按
   ``session_type`` 分组，**不过滤 ``deleted``**——Session 被软删除也不扣除）。
@@ -14,7 +13,7 @@ OpenSpec change add-module-usage-stats / spec module-usage-stats）：
   - ``actual_user_count``（实际量）：产生过会话的去重用户（会话侧，
     ``COUNT(DISTINCT login_name)``）。跨模块 / 跨天**均可去重、不可加**。
 
-按日统计见 ``GET /v1/stats/daily``（spec module-usage-daily-stats）：
+按日统计见 ``GET /v1/stats/daily``：
 **无快照表**，每次请求按 ``Asia/Shanghai`` 归日、在 Python 侧算
 ``[start, end)`` 边界后窗口取数再分桶，因此数据**永远实时准确**，
 不存在"快照过期 / 需要刷新 / 并发写冲突"等问题。
@@ -58,7 +57,7 @@ _MODULE_KEYS = {
     "hyperframes": "video",
 }
 
-# ?days= 的默认值与上限（spec：默认 7、上限 1000，超限按 1000 处理而非报错）。
+# ?days= 的默认值与上限（默认 7、上限 1000，超限按 1000 处理而非报错）。
 DEFAULT_DAYS = 7
 MAX_DAYS = 1000
 

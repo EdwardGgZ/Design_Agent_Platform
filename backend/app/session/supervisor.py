@@ -150,14 +150,14 @@ class SessionSupervisor(TurnHandler):
         self._sessions: dict[uuid.UUID, LiveSession] = {}
         # 租户配额检查 + 创建串行化锁（SS-3）：防止 TOCTOU 竞争
         self.quota_lock = asyncio.Lock()
-        # 槽位池（WS-D）：唯一准入点，其 check-and-claim 在事件循环中原子执行
+        # 槽位池：唯一准入点，其 check-and-claim 在事件循环中原子执行
         self.pool = ContainerPool(
             evict_one=self._evict_longest_idle,
             evict_login_name_idle=self._evict_login_name_idle,
         )
         # 按 sid 的注册锁（SS-4）：COLD 重连时只有一个 WS 客户端触发恢复
         self._registration_locks: dict[uuid.UUID, asyncio.Lock] = {}
-        # 按租户的驱逐锁（D4）：防止并发切换请求对同一会话双重驱逐
+        # 按租户的驱逐锁：防止并发切换请求对同一会话双重驱逐
         self._login_name_evict_locks: dict[str, asyncio.Lock] = {}
 
     # --- 注册表查询 ----------------------------------------------------------
@@ -212,7 +212,7 @@ class SessionSupervisor(TurnHandler):
                 # 启动失败 —— 删除占位符，让后续重试或另一客户端干净重连。
                 if self._sessions.get(live.sid) is live:
                     self._sessions.pop(live.sid, None)
-                # 后端启动失败（C3）/恢复失败（C4）收敛为 COLD 行供可重试；
+                # 后端启动失败/恢复失败收敛为 COLD 行供可重试；
                 # 调用方的 `db` 可能已失效，因此使用全新会话。
                 from app.runtime.factory import BackendProcessError
                 from app.session.recovery import RecoveryFailedError
@@ -265,7 +265,7 @@ class SessionSupervisor(TurnHandler):
         """创建会话：DB 行 + 持久化工作空间 + 启动子进程。
 
         session_type 决定加载哪个设计技能，会话生命周期内不可变（一会话一技能）。
-        session_id 在启动前从 cwd 推导（spec D8），确保 --resume 可用。
+        session_id 在启动前从 cwd 推导，确保 --resume 可用。
         login_name / user_name / linked_org_name：GUIP 用户身份（内网环境真实值，dev 时为空）。
         """
         # 解析技能专属配置。
@@ -312,19 +312,19 @@ class SessionSupervisor(TurnHandler):
         sid = uuid.uuid4()
         # 工作区按技能模块分层（模块隔离）：{workspace_root}/{module}/{uuid}
         cwd = Path(settings.workspace_root) / skill_cfg.workspace_base_name / str(sid)
-        # 在获取槽位之前（规范 D8）推导原生快照 id，使其在 spawn 时
+        # 在获取槽位之前推导原生快照 id，使其在 spawn 时
         # 对后端环境变量（OH_SESSION_ID）可用 ——
         # 桩代码模拟 OpenHarness 的对话后快照写入，需要此值。
         session_id = derive_session_id(cwd)
         row_committed = False
-        # 准入优先（WS-D）：配额 / 容量 / 驱逐 / 排队在任何副作用之前解析
+        # 准入优先：配额 / 容量 / 驱逐 / 排队在任何副作用之前解析
         # 429/503 拒绝不留下 DB 行、工作空间或分阶段数据
         proc = await self.pool.acquire(
             login_name,
             sid,
             cwd=cwd,
             permission_mode=permission_policy,
-            # 统一传递 derive 快照 id（H4）：warm_pool 容器内 OH_SESSION_ID /
+            # 统一传递 derive 快照 id：warm_pool 容器内 OH_SESSION_ID /
             # MinIO 存档 key 均以此为准，与 rehydrate 路径（live.session_id）
             # 一致，避免同一会话两套存档前缀。
             session_id=session_id,
@@ -484,7 +484,7 @@ class SessionSupervisor(TurnHandler):
         # --api-key/--base-url，重新注入保证 spawn 有凭据可用
         # （且容器内 settings.json 可能不存在）。
         extra_args = self._apply_model_gateway(extra_args)
-        # 与 create_session 相同的「后端启动前 stage-in」保证（WS-B）。
+        # 与 create_session 相同的「后端启动前 stage-in」保证。
         live = LiveSession(
             sid=conv.id,
             login_name=login_name,
@@ -532,8 +532,8 @@ class SessionSupervisor(TurnHandler):
                 live, resume=decision is recovery.ResumeDecision.RESUME
             )
         except (BackendProcessError, recovery.RecoveryFailedError, LoginQuotaExceeded):
-            # 失败状态机（变更 2）：当活跃实例始终无法完成启动时
-            # （C3 后端启动失败 / C4 恢复失败 / C5 并发配额超限），
+            # 失败状态机：当活跃实例始终无法完成启动时
+            # （后端启动失败 / 恢复失败 / 并发配额超限），
             # 收敛为终态而非将行遗留在 CREATING/COLD —— 更不会留下悬空的
             # adapter=None 注册表条目。池槽位已在 _spawn 内部释放。
             live.state = SessionState.FAILED
@@ -608,7 +608,7 @@ class SessionSupervisor(TurnHandler):
     ) -> None:
         """Spawn（或重注水）``oh --backend-only`` 子进程。
 
-        活跃槽位通过池（WS-D）获取 —— 既可由调用方（create 路径预获取
+        活跃槽位通过池获取 —— 既可由调用方（create 路径预获取
         ``backend``）获取，也可在此处（rehydrate / re-arm 路径）获取。
         在会话完全启动之前的任何失败都会释放该槽位，使排队的等待者
         能接管它。
@@ -648,7 +648,7 @@ class SessionSupervisor(TurnHandler):
             adapter = ProtocolAdapter(proc)
             await adapter.start()
         except BaseException:
-            # 启动失败同样归还预暖池容器槽位（H1 归还链），否则容器
+            # 启动失败同样归还预暖池容器槽位（归还链），否则容器
             # 永久 ACTIVE → 池耗尽（“无空闲容器可用”）。
             await self.pool.release(live.sid)
             await self._release_warm_pool_if_needed(live)
@@ -666,7 +666,7 @@ class SessionSupervisor(TurnHandler):
         # 将诊断日志排入带界的 Redis 流。
         live._log_task = asyncio.create_task(self._drain_logs(live))
         # 消费启动事件（ready/state_snapshot/tasks_snapshot），防止它们
-        # 泄露到首轮对话的事件流中。硬失败约定（规范 D5）：
+        # 泄露到首轮对话的事件流中。硬失败约定：
         # 无 ready → FAILED + 完整清理，绝不进入 LIVE ——
         # 三条 spawn 路径（create/rehydrate/re-arm）共享此约定。
         try:
@@ -680,7 +680,7 @@ class SessionSupervisor(TurnHandler):
             SESSIONS_LIVE.dec()
             await self._cancel_helpers(live)
             await proc.kill_group()  # idempotent; on EOF the process is gone
-            await self.pool.release(live.sid)  # idempotent slot release (WS-D)
+            await self.pool.release(live.sid)  # idempotent slot release 
             # H1 归还链：ready 失败路径同样归还预暖池容器，否则槽位
             # 永久 ACTIVE → “无空闲容器可用（池大小=N）”。
             await self._release_warm_pool_if_needed(live)
@@ -789,7 +789,7 @@ class SessionSupervisor(TurnHandler):
         对话后快照写入的桩）能定位会话的快照目录。真实的 OpenHarness
         运行时（可选）尊重此变量作为稳定的快照标识，使快照以用于
         ``--resume`` 的同一 id 持久化（无损 RESUME）。
-        参见 openspec 变更 2026-08-05-oh-session-id-resume-contract。"""
+        """
         env = {
             "OPENHARNESS_CONFIG_DIR": str(settings.local_data_root / login_name / "config"),
             "OPENHARNESS_DATA_DIR": str(settings.local_data_root / login_name / "data"),
@@ -814,7 +814,7 @@ class SessionSupervisor(TurnHandler):
         return env
 
     async def _evict_longest_idle(self) -> bool:
-        """池驱逐钩子（WS-D，规范 4.4）：将最久空闲的空闲会话驱逐到
+        """池驱逐钩子：将最久空闲的空闲会话驱逐到
         COLD 并释放其槽位。当没有可驱逐对象时返回 False（池随后
         退回到其等待队列）。"""
         candidates = [
@@ -825,7 +825,7 @@ class SessionSupervisor(TurnHandler):
             return False
         # 闲置最久者优先驱逐；从未进入闲置状态的会话排在最后。
         candidates.sort(key=lambda s: s.idle_since if s.idle_since is not None else float("inf"))
-        # 如实上报真正的驱逐结果（D3）：重入跳过绝不能
+        # 如实上报真正的驱逐结果：重入跳过绝不能
         # 误导池去重试抢占一个从未释放的槽位。
         return await self._evict(candidates[0])
 
@@ -835,7 +835,7 @@ class SessionSupervisor(TurnHandler):
 
         由 per-登录名驱逐锁串行化；候选会在锁下重新扫描，因为并发的
         切换可能已先行完成驱逐。内部驱逐错误会被记录并以 ``False``
-        上报（D5.3），使 ``acquire`` 回退到现有的拒绝/排队路径。
+        上报，使 ``acquire`` 回退到现有的拒绝/排队路径。
         """
         lock = self._login_name_evict_locks.setdefault(login_name, asyncio.Lock())
         async with lock:
@@ -877,7 +877,7 @@ class SessionSupervisor(TurnHandler):
 
         当槽位真正被释放时返回 ``True``，在重入调用或不可驱逐状态
         时返回 ``False``（session-history-switch D3）。
-        Failure semantics (D5): the ``evicting`` marker is always restored in
+        Failure semantics : the ``evicting`` marker is always restored in
         ``finally``; the COLD transition + pool release run in a protected
         section so a teardown exception can never leak the slot (graceful
         shutdown failure already escalates to ``kill_group`` inside
@@ -906,7 +906,7 @@ class SessionSupervisor(TurnHandler):
                 except IllegalTransition:
                     live.state = SessionState.COLD
                 SESSIONS_LIVE.dec()
-                # 释放的槽位唤醒池队列头部（WS-D）。
+                # 释放的槽位唤醒池队列头部。
                 await self.pool.release(live.sid)
                 await self._release_warm_pool_if_needed(live)
                 await self._persist_status(live.sid, SessionStatus.COLD)
@@ -977,8 +977,7 @@ class SessionSupervisor(TurnHandler):
         # 若不从 ``conv.turn_count`` 恢复，首轮恢复的对话将复用索引 0，
         # 与已提交的对话轮次在 uq_turns_conv_idx 约束下冲突（IntegrityError）。
         # ``create_session_from_existing`` 在 re-arm 路径已做此处理；
-        # rehydrate 必须镜像同样的逻辑。参见变更
-        # 2026-08-05-rehydrate-turn-index-restore。
+        # rehydrate 必须镜像同样的逻辑。
         conv_row = (
             await db.execute(
                 select(Conversation).where(
@@ -1006,7 +1005,7 @@ class SessionSupervisor(TurnHandler):
     async def _register_artifacts(
         self, live: LiveSession, turn: ConversationTurn, db: AsyncSession
     ) -> bool:
-        """定位 + 探测 + 持久化本轮产生的产物（规范 3.5）。
+        """定位 + 探测 + 持久化本轮产生的产物。
 
         当登记了产物行时返回 True。
         """
@@ -1137,7 +1136,7 @@ class SessionSupervisor(TurnHandler):
         临时文件由调用方负责删除。
         """
         url = f"{slot.control_url}/artifacts/upload"
-        # 会话 ID 必须与容器内 _pod_state 一致（H4）：容器激活时写入的是
+        # 会话 ID 必须与容器内 _pod_state 一致：容器激活时写入的是
         # derive 快照 id（live.session_id），而 live.sid 是原始 UUID ——
         # 传错会触发 /artifacts/upload 的 session mismatch 400，产物
         # 定位恒失败，has_artifact 恒 false（前端无预览）。
@@ -1341,14 +1340,10 @@ class SessionSupervisor(TurnHandler):
     async def close_ws_for_recovery(self, sid: uuid.UUID | str) -> None:
         """关闭会话的全部 WS 连接，促使客户端带 ``resume`` 自动重连（进而重注水）。
 
-        会话收敛为 COLD（崩溃 / 轮次超时杀进程）后，恢复入口**只有**「新 WS 连接 +
-        resume=true」这一条（见 app/routers/ws.py 顶部的 COLD 重连分支）。还挂着旧
-        连接的客户端不会自行恢复：它继续提交只会在已拆除的 adapter 上反复抛
-        ConnectionError，永远收不到回答（用户侧表现为「一个模型调用不通，整个会话的
-        切模与对话都不可用」，只能刷新页面）。
-
-        关闭码取 3001：前端语义为「会话冷却 → 自动重连唤醒」；4001 是「无操作驱逐 →
-        冻结自动重连」，语义不符（需要用户再提交一次才唤醒）。
+        COLD 会话的恢复入口只有「新 WS 连接 + resume=true」（见 app/routers/ws.py
+        顶部的 COLD 重连分支）；沿用旧连接的客户端只会在已拆除的 adapter 上反复失败。
+        关闭码取 3001（前端语义：会话冷却 → 自动重连唤醒）；4001 是「无操作驱逐 →
+        冻结自动重连」，语义不符。
         """
         try:
             live = self.get(sid)
@@ -1391,7 +1386,7 @@ class SessionSupervisor(TurnHandler):
                 except (asyncio.CancelledError, Exception):
                     pass
                 setattr(live, task_attr, None)
-        # F6：取消所有未完成的审批自动拒绝定时器，防止它们在
+        # 取消所有未完成的审批自动拒绝定时器，防止它们在
         # 会话拆除后仍挂起完整的 approval_timeout。
         for _rid, timeout_task in list(live._approval_timeout_tasks.items()):
             if not timeout_task.done():
@@ -1418,7 +1413,7 @@ class SessionSupervisor(TurnHandler):
         """DELETE：杀掉进程，清理工作区/快照/产物/redis，进入终结态。
 
         由 DELETE /v1/sessions/{sid} 调用（软删除）。保留已完成轮次的
-        终态记录（规范：DELETE 保留已完成轮次的历史）。
+        终态记录。
         状态收敛为 CLOSED（终结态，不可再激活）；停用（可恢复）走
         ``deactivate``（COLD）。
         """
@@ -1427,7 +1422,7 @@ class SessionSupervisor(TurnHandler):
         if live.state in (SessionState.HOT, SessionState.WARM):
             SESSIONS_LIVE.dec()
         live.state = SessionState.COLD
-        # 释放的槽位唤醒池队列头部（WS-D）；已是 COLD 时无操作。
+        # 释放的槽位唤醒池队列头部；已是 COLD 时无操作。
         await self.pool.release(live.sid)
         # 注：租户 stage-out/destroy 钩子已随 tenant 层移除（数据按 login_name
         # 落在本地数据根，无需回桶）。
@@ -1499,7 +1494,7 @@ class SessionSupervisor(TurnHandler):
         self._sessions.clear()
 
     async def orphan_scan(self) -> int:
-        """启动扫描：回收没有活跃路由的工作区目录（规范 4.5）。
+        """启动扫描：回收没有活跃路由的工作区目录。
 
         Returns the count of orphaned workspaces cleaned. Residual snapshots
         from a crashed/restarted node are safe to leave (they rehydrate on the

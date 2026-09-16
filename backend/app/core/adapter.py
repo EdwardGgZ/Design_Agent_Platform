@@ -1,6 +1,6 @@
 """协议适配器 —— 子进程行流 ↔ 类型化事件/日志队列。
 
-职责（spec D2）
+职责
   - stdout 读取：OHJSON: 前缀 → BackendEvent → events 队列
   - 非前缀行 → 诊断日志 → logs 队列（由日志写入器写入 Redis）
   - 客户端操作编码为裸 JSON FrontendRequest → stdin 写入

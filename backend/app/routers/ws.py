@@ -53,13 +53,13 @@ router = APIRouter(tags=["websocket"])
 
 log = logging.getLogger(__name__)
 
-# 多节点路由（E2）：本地没有该会话 → 向持有节点发起内部 WS。
+# 多节点路由：本地没有该会话 → 向持有节点发起内部 WS。
 
 # ── 后端启动失败帮助函数 ─────────────────────────────────────────────────
 
 
 def _emit_backend_failed(ws: WebSocket, code: str, message: str) -> None:
-    """向 WS 客户端发送后端失败帧并递增计数器（变更 2）。"""
+    """向 WS 客户端发送后端失败帧并递增计数器。"""
     SESSION_BACKEND_FAILURES.labels(code=code).inc()
     # 无效 ws 状态：supervisor 已将会话降级为 COLD/FAILED，断开客户端连接即可。
     # 此处不调用 raise/send_json —— 调用方负责优雅的 WS 关闭。
@@ -161,7 +161,7 @@ async def _consume_turn(
             if frame.get("type") == "turn_error":
                 error_msg = frame.get("message", "对话轮次错误")
                 SESSION_BACKEND_FAILURES.labels(code="turn_error").inc()
-                # H6：崩溃前已登记的产物随帧透传，前端实时标记预览。
+                # 崩溃前已登记的产物随帧透传，前端实时标记预览。
                 # 广播到所有存活连接：提交连接断线后重连连接
                 # 也能收到终态（否则前端 busy 卡死）。
                 await _broadcast_frame(
@@ -196,11 +196,9 @@ async def _consume_turn(
     except Exception:
         log.exception("对话轮次流式传输异常 (%s)", sid)
 
-    # ── COLD 收敛后的自动恢复（崩溃 / 轮次超时杀进程）──
+    # ── COLD 收敛后触发自动恢复 ──
     # 会话进程已拆除（state 转 COLD）时，恢复入口只有「新 WS 连接 + resume=true」
-    # （见本模块顶部的 COLD 重连分支）。若继续沿用当前连接，用户之后每次提交都只会
-    # 在已拆除的 adapter 上反复收错误、永远不恢复（表现即「一个模型调用不通，之后
-    # 整个会话的切模与对话都不可用」）。故在终态帧广播之后主动关闭连接：前端按 3001
+    # （见本模块顶部的 COLD 重连分支）。故在终态帧广播之后关闭连接：前端按 3001
     # 语义自动带 resume 重连 → 后端重注水把会话拉回 LIVE。
     try:
         if live is not None and not live.is_live():
@@ -266,7 +264,7 @@ async def session_ws(
                 await ws.send_json({"type": "error", "message": "会话未处于可恢复状态"})
                 await ws.close(code=3001)
                 return
-            # 变更 2：恢复失败时自动重试（带间隔），向客户端暴露专用错误码。
+            # 恢复失败时自动重试（带间隔），向客户端暴露专用错误码。
             # 注意：RecoveryFailedError / RECOVERY_FAILED_CODE 已在模块顶部导入，
             # 不可在函数内重复 import —— 否则整个函数作用域内该名字被判定为局部
             # 变量，而本分支（sup.has(sid) 为真）会跳过这里的 import，下方 re-arm
@@ -437,7 +435,7 @@ async def session_ws(
                 try:
                     if frame.get("type") == "turn_error":
                         error_msg = frame.get("message", "对话轮次错误")
-                        # H6：崩溃前已登记的产物随帧透传，前端实时标记预览。
+                        # 崩溃前已登记的产物随帧透传，前端实时标记预览。
                         await ws.send_json({
                             "type": "turn_error",
                             "message": error_msg,

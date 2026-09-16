@@ -1,4 +1,4 @@
-// Markdown 链接渲染器（B5）：新窗口打开 + rel 防护 + 外链图标，
+// Markdown 链接渲染器：新窗口打开 + rel 防护 + 外链图标，
 // 避免 agent 输出的链接在当前窗口覆盖会话页面 / window.opener 泄露。
 
 import type { AnchorHTMLAttributes } from 'react';

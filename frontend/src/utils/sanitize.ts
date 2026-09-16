@@ -1,7 +1,7 @@
 // 输入清理与校验：控制字符剥离、shell 元字符检测、
 // extra_oh_args 白名单校验（镜像后端 app/security.py::vet_extra_oh_args）。
 // 注：不做 HTML 标签剥离——用户输入是发给 agent 的文本而非 HTML，
-// 渲染侧由 react-markdown（不启用 raw HTML）负责 XSS 防护（B1）。
+// 渲染侧由 react-markdown（不启用 raw HTML）负责 XSS 防护。
 
 import { ALLOWED_OH_FLAGS, SHELL_METACHARS, TYPED_FLAGS } from './constants';
 
@@ -17,7 +17,7 @@ export function sanitizeUserInput(input: string): string {
 }
 
 /**
- * 终端输出清理（B2）：剥离 OSC/DCS/APC/PM（标题篡改、OSC 52 剪贴板写入）
+ * 终端输出清理：剥离 OSC/DCS/APC/PM（标题篡改、OSC 52 剪贴板写入）
  * 与非 SGR 的 CSI 序列（光标操控/清屏/模式切换），仅保留颜色/样式
  * （`ESC[...m`），防止服务端文本注入终端控制序列。
  */

@@ -222,7 +222,7 @@ async def _business_fields(conv: Conversation) -> tuple[bool, bool]:
     return resumable, read_only
 
 
-# 注意：集合路由注册在 ``/{sid}`` 路由之前（D9）——
+# 注意：集合路由注册在 ``/{sid}`` 路由之前——
 # ``sid: uuid.UUID`` 转换器本身不会匹配 ""，但此排序使解析显式明确。
 @router.get("", response_model=SessionListResponse)
 async def list_sessions(
@@ -234,7 +234,7 @@ async def list_sessions(
     user: GuipUserInfo = Depends(get_guip_user_info),
     db: AsyncSession = Depends(get_db),
 ) -> SessionListResponse:
-    """会话列表：最新优先，分页，含业务字段（D9）。已软删除的会话不在此返回。
+    """会话列表：最新优先，分页，含业务字段。已软删除的会话不在此返回。
 
     按当前用户（login_name）隔离，仅返回本人的会话；
     ``session_type`` 可选过滤（前端各能力域只展示本域会话）。
@@ -347,7 +347,7 @@ async def create_session(
     linked_org_name = body.linked_org_name or user.linked_org_name
     # 租户级每日创建配额（SS-18），在配额锁（SS-3）下执行。
     # 按 login_name 统计当日创建数（每用户配额，非全局计数）。
-    # 并发配额 + 容量检查在 ContainerPool.acquire（WS-D）内完成：
+    # 并发配额 + 容量检查在 ContainerPool.acquire 内完成：
     # 其 check-and-claim 区域在事件循环内是原子的，无需额外加锁；
     # 在可能排队等待的 create 期间持有锁会将每个租户的创建串行化，
     # 破坏 FIFO 队列语义。
@@ -365,7 +365,7 @@ async def create_session(
                 )
             )).scalar_one()
             if created_today >= settings.tenant_max_daily:
-                # 结构化错误码 (E1): 让客户端能区分"配额耗尽"与无权限 403，
+                # 结构化错误码：让客户端能区分"配额耗尽"与无权限 403，
                 # 无需依赖文本匹配。
                 raise HTTPException(
                     status_code=403,
@@ -399,7 +399,7 @@ async def create_session(
                 continue
             raise HTTPException(status_code=429, detail="并发会话配额已用尽")
         except PoolAdmissionError as exc:
-            # 队列满 / 队列超时（WS-D）：以 Retry-After 回压。
+            # 队列满 / 队列超时：以 Retry-After 回压。
             raise HTTPException(
                 status_code=503,
                 detail=str(exc),
@@ -409,7 +409,7 @@ async def create_session(
             # 队列禁用（pool_queue_size=0）：池前快速失败行为。
             raise HTTPException(status_code=503, detail="节点容量已满")
         except BackendProcessError as exc:
-            # C3（变更 2）：后端无法启动（如凭证缺失）——
+            # 后端无法启动（如凭证缺失）——
             # supervisor 内部将会话收敛为 FAILED；向外部暴露 503
             # 并携带业务错误码（而非内部 C1–C4 分类码）。
             raise HTTPException(
@@ -469,7 +469,7 @@ async def delete_session(
         # 清空会让已收藏条目显示为无标题、无文件名。
         if t.saved_at is None:
             t.artifacts = None
-    # 3) 会话归档一并清理（H2：容器内存档 key 以 derive session_id 为准，
+    # 3) 会话归档一并清理（容器内存档 key 以 derive session_id 为准，
     # 与 SessionStore 的 {login_name}/{sid} 布局一致）。
     try:
         from app.store.session import SessionStore
@@ -543,7 +543,7 @@ async def list_turns(
     user: GuipUserInfo = Depends(get_guip_user_info),
     db: AsyncSession = Depends(get_db),
 ) -> TurnListResponse:
-    """历史对话轮次，按 ``after_index`` 游标分页（D9）。
+    """历史对话轮次，按 ``after_index`` 游标分页。
 
     已关闭/过期的会话仍可读取（只读历史记录）；按用户隔离
     （其他用户的会话返回 404）。
@@ -1015,7 +1015,7 @@ async def activate_session(
         )
 
     try:
-        # M1：supervisor 内无存活实例（停用 / 网关重启后）时，用 DB 行
+        # supervisor 内无存活实例（停用 / 网关重启后）时，用 DB 行
         # 重新武装（re-arm）live 会话：注册 + 快照恢复决策 + spawn
         # （内部 resolve_for_conversation 会匹配刚注册的 live → RESUME）。
         # 旧实现误用 rehydrate —— 它要求 live 仍注册在 supervisor 内，
@@ -1061,7 +1061,7 @@ async def deactivate_session(
     except SessionNotFound:
         raise HTTPException(status_code=404, detail="会话未找到")
 
-    # M2：容器内存档只含产物 + metadata.json（无对话轮次）；此处补写
+    # 容器内存档只含产物 + metadata.json（无对话轮次）；此处补写
     # turns.json + 元数据，使 MinIO 存档与 SessionStore 格式一致
     # （minio-history / 恢复路径可读轮次）。sid 用 derive session_id
     # （与容器侧存档 key 一致，H4）。
@@ -1120,7 +1120,7 @@ async def get_session_minio_history(
         from app.store.session import SessionStore
 
         store = SessionStore()
-        # 存档 key 以 derive session_id 为准（H4）：容器侧 OH_SESSION_ID /
+        # 存档 key 以 derive session_id 为准：容器侧 OH_SESSION_ID /
         # MinIO 存档与 create 路径统一，uuid 路由 id 读不到存档。
         archive_sid = conv.session_id or str(conv.id)
         meta, turns, ws_restored = await store.load_session(

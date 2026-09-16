@@ -1,4 +1,4 @@
-// 路由表（spec: design-agent-platform）：能力域路由派生自 AgentRegistry，
+// 路由表（ design-agent-platform）：能力域路由派生自 AgentRegistry，
 // 平台级页面（主页 / 个人空间）单独声明。布局层承载 AppHeader + 错误横幅。
 
 import { Suspense, lazy } from 'react';

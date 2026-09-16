@@ -1,4 +1,4 @@
-// 轮次历史回显编排（F2.1/F2.2/F2.4）：
+// 轮次历史回显编排：
 // 触发判定「本地消息为空 + turn_count>0 + 未 hydrate 过」→ 一页拉全（limit=200，
 // while 兜底后端上限调整）→ 三步串行①hydrateHistory ②setLastTurnIndex，
 // hydrated=true 后 SessionWorkspace 才放行 WS 建连（③，禁止并行优化）。
@@ -24,7 +24,7 @@ export interface UseTurnHistoryResult {
   retry: () => void;
 }
 
-/** 拉全轮次历史：一页拉全 + items.length < total 时 while 续拉兜底（F2.2）。 */
+/** 拉全轮次历史：一页拉全 + items.length < total 时 while 续拉兜底。 */
 async function fetchAllTurns(sid: string): Promise<TurnResponse[]> {
   const turns: TurnResponse[] = [];
   let total = Number.POSITIVE_INFINITY;
@@ -52,7 +52,7 @@ export function useTurnHistory(sessionId: string | null): UseTurnHistoryResult {
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
 
-  // 触发判定（F2.1）：本地为空 + 有历史轮次 + 未 hydrate 过
+  // 触发判定：本地为空 + 有历史轮次 + 未 hydrate 过
   const needHydrate =
     sessionId !== null && messageCount === 0 && turnCount > 0 && hydratedAt === null;
 
@@ -72,7 +72,7 @@ export function useTurnHistory(sessionId: string | null): UseTurnHistoryResult {
       try {
         const turns = await fetchAllTurns(sid);
         if (cancelled) return;
-        // 三步串行①→②（F2.4 强约束）：先整体替换历史，再写 WS 补发基准
+        // 三步串行①→②（强约束）：先整体替换历史，再写 WS 补发基准
         useConversationStore.getState().hydrateHistory(sid, turns);
         if (turns.length > 0) {
           useWsStore.getState().setLastTurnIndex(sid, turns[turns.length - 1].turn_index);

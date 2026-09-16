@@ -39,7 +39,7 @@ def _service_version() -> str:
 
 _SERVICE_VERSION = _service_version()
 
-# F10: 缓存依赖探针结果一段短时间，避免频繁的存活/就绪轮询
+# 缓存依赖探针结果一段短时间，避免频繁的存活/就绪轮询
 # （k8s/compose 通常 1-2s）每次命中都打开新的 DB 连接。
 # 单线程 asyncio，普通 dict 不加锁即可；过期时偶发并发双探针无实际影响。
 # 语义和响应体不变（healthz 保持 200）。

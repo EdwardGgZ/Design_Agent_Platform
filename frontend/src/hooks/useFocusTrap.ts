@@ -1,4 +1,4 @@
-// 焦点圈定 hook（D5，提取自 ApprovalModal task 10.6）：
+// 焦点圈定 hook：
 // 初始焦点、Tab 循环圈定、Escape 回调、卸载时恢复先前焦点。
 
 import { useEffect, useRef, type RefObject } from 'react';

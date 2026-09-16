@@ -47,7 +47,7 @@ logger = logging.getLogger(__name__)
 def _parse_mem_limit(value: str | None) -> int:
     """解析容器内存上限为字节数（支持 g/m/k 后缀与小数）。
 
-    非法/空值回退 0（不限制）并告警，避免 int() 转换崩溃（L6）。
+    非法/空值回退 0（不限制）并告警，避免 int() 转换崩溃。
     """
     if not value:
         return 0
@@ -553,7 +553,7 @@ class WarmPool:
                 slot.state = PoolSlotState.IDLE
                 raise
             except Exception as exc:
-                # L6：激活失败后超时前继续尝试其他空闲槽位，而不是立即抛错让
+                # 激活失败后超时前继续尝试其他空闲槽位，而不是立即抛错让
                 # 会话创建失败。但**不能直接把槽位退回 IDLE 复用** —— /activate
                 # 可能「半成功」（容器内 oh 已起，仅 HTTP 超时 / 5xx），复用会让
                 # 下一个会话跑在上一会话残留的 oh 进程与数据上（跨会话串扰）。

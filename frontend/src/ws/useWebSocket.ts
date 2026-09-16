@@ -90,7 +90,7 @@ class StreamBuffer {
   }
 
   /**
-   * assistant_complete 最终覆盖（P0-1）：丢弃本轮未 flush 的增量（已被
+   * assistant_complete 最终覆盖：丢弃本轮未 flush 的增量（已被
    * 全文超集覆盖），用权威全文整体替换该轮次的助手文本。
    */
   replace(turnIndex: number, text: string): void {
@@ -115,7 +115,7 @@ class StreamBuffer {
 export interface UseWebSocketResult {
   status: WsStatus;
   reconnectAttempt: number;
-  /** 自动重连进行中（BFCache 唤醒或网络抖动），UI 应隐藏「手动重试」按钮（Change3）。 */
+  /** 自动重连进行中（BFCache 唤醒或网络抖动），UI 应隐藏「手动重试」按钮。 */
   reconnecting: boolean;
   submit: (text: string, permissionMode?: string, files?: string[]) => boolean;
   interrupt: () => boolean;
@@ -127,7 +127,7 @@ export interface UseWebSocketResult {
 }
 
 export function useWebSocket(sessionId: string | null): UseWebSocketResult {
-  // 建连准入（F1.5）：GUIP 初始化完成后才建连（认证已从 API Key 迁移到 GUIP 身份）；
+  // 建连准入：GUIP 初始化完成后才建连（认证已从 API Key 迁移到 GUIP 身份）；
   // canConnectSession（resumable=false 或终态回退 → 不建连，状态翻转时自动断开）；
   // store 中暂无该会话时按旧行为放行（兼容直连场景）
   const guipReady = useAuthStore((s) => s.guipReady);
@@ -140,7 +140,7 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
   const reconnectAttempt = useWsStore((s) =>
     sessionId ? (s.reconnectAttempt[sessionId] ?? 0) : 0,
   );
-  // 交接闸门（F5）：有「任何会话」（含当前会话自己）正在释放（deactivate
+  // 交接闸门：有「任何会话」（含当前会话自己）正在释放（deactivate
   // 未确认）时暂不建连。后端槽位在 deactivate 返回后才归还，抢跑会让新 WS
   // 撞上并发准入（QUOTA_EXCEEDED / CAPACITY_FULL）——用户侧即「一并发却报
   // 超并发」。含当前会话自己：切回「释放中」的会话时同样等闸门开，释放
@@ -159,7 +159,7 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
   }, [sessionId, releasePending]);
   /** 无操作驱逐后提交唤醒：暂存消息，session_ready 帧到达后补发（rehydrate 完成前连接静默）。 */
   const pendingTextRef = useRef<{ text: string; permissionMode?: string; files?: string[] } | null>(null);
-  // Change3：标记是否处于「重连中」，用于 recovered toast 的判定（仅真正恢复时提示）。
+  // 标记是否处于「重连中」，用于 recovered toast 的判定（仅真正恢复时提示）。
   const wasReconnectingRef = useRef(false);
   /** 就绪兜底定时器：通道已开但迟迟没有就绪信号时，到点按可用处理。 */
   const readyFallbackRef = useRef<number | null>(null);
@@ -167,7 +167,7 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
   useEffect(() => {
     if (!sessionId || !guipReady || !canConnect || releasePending) return;
     const sid = sessionId;
-    // 注意：store 动作统一 getState() 现取现用，不在 effect 顶部快照（D6）
+    // 注意：store 动作统一 getState() 现取现用，不在 effect 顶部快照
 
     // 同一次准入失败「error 帧 + close 码」只出一条提示（以 error 帧为准，F3.3）
     let admissionNotified = false;
@@ -238,7 +238,7 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
       if (READY_SIGNAL_FRAMES.has(frame.type)) promoteReady();
       switch (frame.type) {
         case 'session_ready': {
-          // 触发列表刷新——旧会话可能已让位变 cold（F3.5/F1.3-④）
+          // 触发列表刷新——旧会话可能已让位变 cold
           const session = useSessionStore.getState().sessions[sid];
           // 仅按确定能力域刷新：session 缺失时传 undefined 会拉全量会话，
           // 把其他域会话灌进列表（状态圆点随之串味）
@@ -262,7 +262,7 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
           break;
         case 'delta':
           if (frame.final) {
-            // final delta：权威全文覆写（取消 P0-1 envelope 后的契约），
+            // final delta：权威全文覆写（assistant_complete 之后的契约），
             // complete 替换增量累积，避免重复拼接
             streamBuffer.replace(frame.turn_index, frame.text);
           } else {
@@ -315,7 +315,7 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
           // question 类（ask_user_question）是智能体向用户提问：以卡片形式
           // 进入消息流，与权限策略无关、不受 capabilities.approvals 限制；
           // 其余 permission/edit_diff 类同样以卡片形式进入消息流（full_auto 豁免，
-          // 后端自动处理不发帧；policy 缺失时保守按交互审批处理，spec session-approval）。
+          // 后端自动处理不发帧；policy 缺失时保守按交互审批处理）。
           const session = useSessionStore.getState().sessions[sid];
           const isQuestion = frame.modal?.kind === 'question';
           if (isQuestion) {
@@ -396,7 +396,7 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
             }
           } else if (frame.code && BACKEND_FAILURE_CODES.has(frame.code)) {
             // 后端业务错误码（BACKEND_START_FAILED / RECOVERY_FAILED）：code 映射
-            // 中文标签后展示，并上抛到 toast（Change3：error 状态 → UI toast 接线）。
+            // 中文标签后展示，并上抛到 toast（error 状态 → UI toast 接线）。
             const label = BACKEND_FAILURE_LABELS[frame.code] ?? frame.code;
             const text = `${label}${frame.message ? `：${frame.message}` : ''}`;
             conv.addSystemMessage(sid, 'error', text);
@@ -422,12 +422,12 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
           conv.setTurnActive(sid, false);
           // 失败轮记录待重试 prompt（输入栏上方出现「编辑重试」）
           conv.markLastTurnFailed(sid);
-          // H6：崩溃发生在文件已写入之后时，后端仍登记产物并在 turn_error
+          // 崩溃发生在文件已写入之后时，后端仍登记产物并在 turn_error
           // 帧携带 has_artifact —— 标记该轮 assistant 消息，预览立即出现。
           if (frame.has_artifact && frame.turn_index != null) {
             conv.markTurnArtifact(sid, frame.turn_index);
           }
-          // 审批超时优先按结构化 code 判定（A4，后端已下发 code=approval_timeout）；
+          // 审批超时优先按结构化 code 判定（后端已下发 code=approval_timeout）；
           // 文案匹配仅作无 code 旧后端的回退，待后端全量升级后可移除
           const approvalTimeout =
             frame.code === 'approval_timeout' ||
@@ -469,7 +469,7 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
         useWsStore.getState().setReconnectAttempt(sid, detail.attempt);
       }
 
-      // Change3：连接状态 → 瞬时 toast 接线（reconnecting / recovered）。
+      // 连接状态 → 瞬时 toast 接线（reconnecting / recovered）。
       if (next === 'reconnecting') {
         wasReconnectingRef.current = true;
         useUiStore.getState().showToast({
@@ -527,7 +527,7 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
       } else if (next === 'rate_limited') {
         useUiStore.getState().showBanner('warning', '连接已被限流，60 秒后自动重试');
       } else if (next === 'quota_exceeded') {
-        // 4430：不自动重连；error 帧已出提示则去重（F3.2/F3.3）
+        // 4430：不自动重连；error 帧已出提示则去重
         if (!admissionNotified) {
           useUiStore.getState().showBanner('warning', WS_ADMISSION_MESSAGES.TENANT_QUOTA_EXCEEDED);
         }

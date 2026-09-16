@@ -3,7 +3,7 @@
 会话从 ``COLD`` → ``WARM`` → ``HOT`` → ``HOT_STREAMING`` → ``WARM`` 的生命周期流转。
 外部入口点必须通过 ``transition()`` 才能修改状态，以保证并发安全。
 
-实现变更 2：支持恢复补丁。
+支持恢复补丁。
 """
 
 from __future__ import annotations

@@ -238,7 +238,7 @@ class ContainerPool:
         session_type = backend_kwargs.pop("session_type", "unknown")
         env_overrides = backend_kwargs.get("env_overrides")
         extra_args = backend_kwargs.get("extra_args")
-        # H4：容器内 OH_SESSION_ID / MinIO 存档 key 与 create 路径一致——
+        # 容器内 OH_SESSION_ID / MinIO 存档 key 与 create 路径一致——
         # 优先使用 supervisor 传入的 derive session_id，缺失时才回退路由 sid。
         session_id = backend_kwargs.get("session_id") or sid
         # 技能清单：backend 侧按 session_type 解析，随 acquire 在 /activate
@@ -264,7 +264,7 @@ class ContainerPool:
             from app.pool.bridge import WarmPoolBackend
 
             # 槽位索引由 WarmPoolBackend 正式属性承载（warm_pool_index），
-            # 供 supervisor 归还链使用（H1）。
+            # 供 supervisor 归还链使用。
             return WarmPoolBackend(slot=warm_slot)
         except Exception:
             await wp.release(warm_slot.index)

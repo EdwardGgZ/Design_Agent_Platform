@@ -1,4 +1,4 @@
-// OpenHarness 主 agent 模型切换（spec design-agent-video：双通道）。
+// OpenHarness 主 agent 模型切换。
 // 候选列表由前端常量维护（对齐 OpenHarness CLAUDE_MODEL_ALIAS_OPTIONS 中
 // 可通过 extra_oh_args 白名单校验的别名；[1m] 变体含 shell 元字符被排除）。
 

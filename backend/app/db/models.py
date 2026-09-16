@@ -1,4 +1,4 @@
-"""会话服务（spec D5）的 SQLAlchemy ORM 模型。
+"""会话服务的 SQLAlchemy ORM 模型。
 
 四张表 —— ``conversations``、``conversation_turns``、``module_access_daily``、
 ``module_access_user_mark`` —— 部署于共享 Postgres 实例。轮次的产物与收藏
@@ -7,7 +7,7 @@
 模型统一收敛于数据库层包 ``app/db/``（原 ``app/models.py``，见包文档）。
 
 会话没有 ``lease_token`` —— 那是 ``service/`` 特有的无状态回放机制；
-有状态会话不可重放（spec 非目标）。
+有状态会话不可重放。
 """
 
 from __future__ import annotations

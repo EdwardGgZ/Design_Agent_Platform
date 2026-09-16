@@ -1,7 +1,7 @@
 // 输入栏（task 8.7）：多行输入 + Enter 发送 + Shift+Enter 换行 +
 // `/` 命令补全 + 上下箭头历史导航 + 执行中显示中断按钮。
 // 结构对齐 demo chat-input-box（输入区 + 底部工具行），tools 插槽承载
-// 模块级工具按钮（模型切换 / 上传等，spec design-agent-video）。
+// 模块级工具按钮（模型切换 / 上传等）。
 
 import type { ReactNode } from 'react';
 import { useEffect, useRef, useState } from 'react';

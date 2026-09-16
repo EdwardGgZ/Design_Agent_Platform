@@ -37,7 +37,7 @@ export const api = ky.create({
       async (request, _options, response) => {
         const { showBanner } = useUiStore.getState();
         if (response.status === 403) {
-          // 配额耗尽（detail.code）→ 不可关闭 fatal 横幅；其余 403 走普通错误提示（E1）
+          // 配额耗尽（detail.code）→ 不可关闭 fatal 横幅；其余 403 走普通错误提示
           const detail = await readErrorDetail(response);
           if (typeof detail === 'object' && detail?.code === 'daily_quota_exceeded') {
             showBanner('fatal', '今日会话配额已用完，请明天再试', false);
@@ -45,7 +45,7 @@ export const api = ky.create({
             showBanner('error', detailText(detail) ?? '无权访问该资源');
           }
         } else if (response.status === 429) {
-          // 创建会话的 429（并发超限）由模块页就地提示，抑制全局横幅（E3）
+          // 创建会话的 429（并发超限）由模块页就地提示，抑制全局横幅
           if (!isCreateSessionRequest(request)) {
             const waitS = parseRetryAfter(response.headers.get('Retry-After'));
             showBanner(
@@ -56,7 +56,7 @@ export const api = ky.create({
             );
           }
         } else if (response.status === 503) {
-          // 创建会话的 503（容量满）由模块页就地提示，抑制全局 fatal 横幅（F4）
+          // 创建会话的 503（容量满）由模块页就地提示，抑制全局 fatal 横幅
           if (!isCreateSessionRequest(request)) {
             showBanner('fatal', '服务暂不可用，节点容量已满', false);
           }
@@ -77,7 +77,7 @@ function isCreateSessionRequest(request: Request): boolean {
   }
 }
 
-/** 解析 Retry-After 头（秒数或 HTTP 日期）为等待秒数；无法解析返回 null（E2）。 */
+/** 解析 Retry-After 头（秒数或 HTTP 日期）为等待秒数；无法解析返回 null。 */
 export function parseRetryAfter(header: string | null): number | null {
   if (!header) return null;
   if (/^\d+$/.test(header.trim())) return Number.parseInt(header, 10);
@@ -139,7 +139,7 @@ export function extractRetryAfter(error: unknown): number | null {
   return null;
 }
 
-/** 创建会话失败的就地提示映射（F4）：429 限流/并发、403 配额、503 容量满。 */
+/** 创建会话失败的就地提示映射：429 限流/并发、403 配额、503 容量满。 */
 export interface CreateErrorState {
   text: string;
   /** 503 容量满时服务端建议的等待秒数（>0 可提示倒计时重试）。 */
@@ -150,7 +150,7 @@ export async function mapCreateError(error: unknown): Promise<CreateErrorState> 
   const status = errorStatus(error);
   if (status === 429) {
     const detail = (await extractErrorDetail(error)) ?? '';
-    // 并发配额与频率限流共用 429，按 detail 区分文案（E3）：后端并发文案为中文「并发会话配额已用尽」
+    // 并发配额与频率限流共用 429，按 detail 区分文案：后端并发文案为中文「并发会话配额已用尽」
     return {
       text: /concurrent/i.test(detail) || /并发/i.test(detail)
         ? '并发会话已达上限，请先关闭当前会话'

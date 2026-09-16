@@ -1,4 +1,4 @@
-// 个人空间（spec design-agent-space）：tab 派生自 AgentRegistry，
+// 个人空间：tab 派生自 AgentRegistry，
 // 数据一律经 ArtifactProvider.aggregate 聚合，按能力域展示产物卡片。
 
 import {

@@ -62,12 +62,12 @@ export const TERMINAL_SESSION_STATUSES: readonly SessionStatus[] = [
   'closed',
 ];
 
-/** 仅服务存量 status 展示逻辑；职责不再扩大、不新增调用点（F1.5 rev1）。 */
+/** 仅服务存量 status 展示逻辑；职责不再扩大、不新增调用点。 */
 export function isSessionTerminal(status: SessionStatus): boolean {
   return TERMINAL_SESSION_STATUSES.includes(status);
 }
 
-// ---- 语义谓词（F1.5 rev1/rev2）：业务判断与内部 status 枚举解耦，
+// ---- 语义谓词：业务判断与内部 status 枚举解耦，
 // 建连/只读/唤醒各走专属谓词互不复用；后端加态只改这里的映射。----
 
 /**

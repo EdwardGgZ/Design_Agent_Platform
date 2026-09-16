@@ -34,7 +34,7 @@ TURN_DURATION = Histogram(
     buckets=(1, 5, 15, 30, 60, 120, 300, 600, 900),
 )
 
-# ── 池调度指标（WS-D，spec session-pool-scheduling）───────────────────────
+# ── 池调度指标───────────────────────
 
 POOL_BACKENDS_LIVE = Gauge(
     "oh_pool_backends_live",
@@ -63,7 +63,7 @@ POOL_REJECTED = Counter(
     labelnames=("reason",),  # tenant_quota | queue_full | queue_timeout
 )
 
-# Change 2：后端启动（C3）/ 恢复（C4）失败时向客户端暴露的指标。
+# 后端启动 / 恢复失败时向客户端暴露的指标。
 SESSION_BACKEND_FAILURES = Counter(
     "oh_session_backend_failures_total",
     "向客户端暴露的后端启动或恢复失败次数（change 2）。",

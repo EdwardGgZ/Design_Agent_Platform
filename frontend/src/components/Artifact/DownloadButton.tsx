@@ -1,5 +1,5 @@
 // 产物下载按钮（task 8.9）：<a download> 直链交由浏览器流式落盘
-//（S3 302 重定向由浏览器跟随；A2/C1）。
+//（S3 302 重定向由浏览器跟随）。
 
 import { Download } from 'lucide-react';
 import { downloadArtifact } from '../../api/sessions';

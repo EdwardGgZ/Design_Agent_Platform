@@ -1,5 +1,5 @@
 // 模块卡片派生自 AgentRegistry + 平台级「个人空间」卡片。
-// 禁止硬编码能力域清单（spec: design-agent-platform）。
+// 禁止硬编码能力域清单（ design-agent-platform）。
 
 import { useNavigate } from 'react-router-dom';
 import { UNAVAILABLE_NOTICE, isAgentUnavailable, listAgents } from '../../platform/registry';

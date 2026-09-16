@@ -15,7 +15,7 @@ from app.security import vet_extra_args, InvalidArgError
 # ── 请求模型 ───────────────────────────────────────────────────────
 
 # 对话轮次提交文本的最大长度唯一来源。同时被 REST schema（下方）和
-# WS submit 分支（F5）引用，确保跨协议传输的长度上限保持一致。
+# WS submit 分支引用，确保跨协议传输的长度上限保持一致。
 # 与前端 MAX_INPUT_LENGTH 对齐。
 MAX_TURN_TEXT_LEN = 32000
 
@@ -144,7 +144,7 @@ class TurnResponse(BaseModel):
     prompt: str
     assistant_text: str | None = None
     error_message: str | None = None
-    # A1：镜像 WS turn_complete 帧的产物标记，使 REST 回退路径的
+    # 镜像 WS turn_complete 帧的产物标记，使 REST 回退路径的
     # 产物预览 / 下载行为与 WS 路径保持一致。
     has_artifact: bool = False
     # 产物真实文件名（artifacts["filename"]，如 index.html）——仅前端展示用

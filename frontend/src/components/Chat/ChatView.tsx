@@ -22,9 +22,9 @@ import { TodoPanel } from './TodoPanel';
 export interface ChatViewProps {
   session: Session;
   conversation: UseConversationResult;
-  /** 历史回显拉取中（F2.5 骨架提示条）。 */
+  /** 历史回显拉取中（骨架提示条）。 */
   hydrating?: boolean;
-  /** 历史回显失败信息（F2.5 重试条）。 */
+  /** 历史回显失败信息（重试条）。 */
   hydrateError?: string | null;
   onRetryHydrate?: () => void;
   /** 输入栏底部工具插槽（模型切换 / 上传等，透传 InputBar）。 */
@@ -112,7 +112,7 @@ export function ChatView({
   const { pendingSid, requestClose, confirmClose, cancelClose } = useCloseSession();
   const editRetry = useConversationStore((s) => s.conversations[sid]?.editRetry ?? null);
 
-  /** `/` 命令走统一分发表（D3）；非命令/未知命令走 submit。返回是否已受理（清空输入框）。 */
+  /** `/` 命令走统一分发表；非命令/未知命令走 submit。返回是否已受理（清空输入框）。 */
   const handleSubmit = (text: string): boolean => {
     if (
       text.startsWith('/') &&

@@ -1,5 +1,5 @@
-// 个人空间产物聚合 hook：封装 ArtifactProvider.aggregate（spec design-agent-space：
-// 聚合逻辑 MUST 经 provider 契约，切 tab 即换 provider，UI 零感知真实/演示来源）。
+// 个人空间产物聚合 hook：封装 ArtifactProvider.aggregate；
+// 聚合逻辑 MUST 经 provider 契约，切 tab 即换 provider，UI 零感知真实/演示来源。
 
 import { useEffect, useState } from 'react';
 import type { AgentDescriptor, ArtifactRef } from '../../platform/types';

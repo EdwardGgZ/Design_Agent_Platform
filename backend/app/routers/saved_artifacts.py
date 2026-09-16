@@ -371,7 +371,7 @@ async def site_stats(
     - 收藏数 = 轮次行 ``saved_at`` 非空。
     提供按用户、按技能两个下钻维度。
 
-    M3：与其余端点一致加身份门槛（X-User-Login-Name 缺失 → 401），
+    与其余端点一致加身份门槛（X-User-Login-Name 缺失 → 401），
     匿名不可读全站聚合。
 
     管理员门槛：本端点返回**全站** login_name / 姓名 / 作品数，属管理视角

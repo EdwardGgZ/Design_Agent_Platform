@@ -89,7 +89,7 @@ class LiveSession:
 
         # 交互式审批：request_id → 等待客户端回复的 future。
         self._pending_approvals: dict[str, asyncio.Future[dict[str, Any]]] = {}
-        # 待审批自动拒绝超时任务（F6）：保持引用防止中途被 GC
+        # 待审批自动拒绝超时任务：保持引用防止中途被 GC
         self._approval_timeout_tasks: dict[str, asyncio.Task[None]] = {}
 
         # WS 连接跟踪（用于空闲驱逐）
@@ -100,7 +100,7 @@ class LiveSession:
         # _no_activity_watch 巡检，超时驱逐（supervisor._evict_idle_ws）。
         self.last_activity: float = 0.0
         self._no_activity_task: asyncio.Task[None] | None = None
-        # 驱逐重入守卫（D3）：驱逐体第一个 await 前设置，try/finally 中清除
+        # 驱逐重入守卫：驱逐体第一个 await 前设置，try/finally 中清除
         self.evicting: bool = False
         self._idle_task: asyncio.Task[None] | None = None
         self._heartbeat_task: asyncio.Task[None] | None = None

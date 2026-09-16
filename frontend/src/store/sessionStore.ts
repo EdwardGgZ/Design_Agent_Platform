@@ -1,7 +1,7 @@
 // 会话列表状态：服务端权威列表（GET /v1/sessions 分页）+ summary ∪ detail 合并模型。
 // merge 为 patch 语义（新数据字段覆盖、未返回字段保留），杜绝 summary 刷新
-// 冲掉 permission_policy 等 detail 独有字段（F1.1）；sessionStorage 只持久化
-// 选中项（F1.7）—— 与身份同生命周期：刷新保留，关页即清（换人后不会自动
+// 冲掉 permission_policy 等 detail 独有字段；sessionStorage 只持久化
+// 选中项—— 与身份同生命周期：刷新保留，关页即清（换人后不会自动
 // 选中上一用户的会话）。
 
 import { create } from 'zustand';
@@ -31,7 +31,7 @@ interface SessionState {
   updateSession: (session: Session) => void;
   patchSession: (sid: string, patch: Partial<Session>) => void;
   /**
-   * 应用列表分页响应（F1.2）：
+   * 应用列表分页响应：
    * - replace（刷新/首屏）：第一页顺序为准，已加载的其余会话保序拼后；
    * - append（加载更多）：新增 ID 追加到尾部保序。
    */
@@ -49,7 +49,7 @@ interface SessionState {
   reset: () => void;
 }
 
-/** 启动时恢复本标签页持久化的选中会话 ID（F1.7；关页即清，见模块头注释）。 */
+/** 启动时恢复本标签页持久化的选中会话 ID（关页即清，见模块头注释）。 */
 export function loadPersistedCurrentId(): string | null {
   try {
     return sessionStorage.getItem(STORAGE_KEYS.currentSessionId);
@@ -143,7 +143,7 @@ export const useSessionStore = create<SessionState>((set) => ({
     set((state) => {
       const pageIds = items.map((s) => s.session_id);
       if (mode === 'replace') {
-        // 服务端第一页为唯一真相（F1.2+）：replace 时只保留当前页 + 正在查看的
+        // 服务端第一页为唯一真相（+）：replace 时只保留当前页 + 正在查看的
         // 会话，避免跨模块切换后旧模块会话残留进其他模块列表（“会话串”）。
         const sessions: Record<string, Session> = {};
         for (const summary of items) {
@@ -211,7 +211,7 @@ export const useSessionStore = create<SessionState>((set) => ({
         currentId,
       };
     });
-    // 级联清理对话与 WS 残留状态，避免删除后内存泄漏（A9）
+    // 级联清理对话与 WS 残留状态，避免删除后内存泄漏
     useConversationStore.getState().removeConversation(sid);
     useWsStore.getState().clear(sid);
   },

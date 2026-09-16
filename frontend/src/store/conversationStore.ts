@@ -23,7 +23,7 @@ export interface ConversationState {
   todoMarkdown: string;
   /** 输入历史（上下箭头导航，chat 与 terminal 共享）。 */
   inputHistory: string[];
-  /** 历史回显完成时刻（F2.1：切走再切回不重复拉）；null 表示未 hydrate 过。 */
+  /** 历史回显完成时刻（切走再切回不重复拉）；null 表示未 hydrate 过。 */
   hydratedAt: number | null;
   /** 最近一轮失败（turn_error / 超时 / 桥接断开）：失败的用户消息 id + 原文（编辑重试用）。 */
   lastFailed: { msgId: string; prompt: string } | null;
@@ -61,7 +61,7 @@ interface ConversationStoreState {
   addUserMessage: (sid: string, text: string) => void;
   /** 追加流式文本到当前轮次的助手消息（无则创建）。 */
   appendAssistantText: (sid: string, turnIndex: number, text: string) => void;
-  /** 用权威全文整体替换当前轮次助手消息（assistant_complete 覆盖语义，P0-1）。 */
+  /** 用权威全文整体替换当前轮次助手消息（assistant_complete 覆盖语义）。 */
   replaceAssistantText: (sid: string, turnIndex: number, text: string) => void;
   /** 轮次完成：结束流式状态；replayed 补发时若无消息则用 assistant_text 创建。 */
   completeTurn: (
@@ -101,7 +101,7 @@ interface ConversationStoreState {
   /** 审批超时/轮次结束：把该会话 pending 的审批卡片全部置为 timeout。 */
   markApprovalsTimeout: (sid: string) => void;
   addSystemMessage: (sid: string, level: 'info' | 'warning' | 'error', text: string) => void;
-  /** 轮次历史回显（F2.3）：整体替换 messages（前提本地为空）并打 hydratedAt 标记。 */
+  /** 轮次历史回显：整体替换 messages（前提本地为空）并打 hydratedAt 标记。 */
   hydrateHistory: (sid: string, turns: TurnResponse[]) => void;
   setTurnActive: (sid: string, active: boolean) => void;
   pushInputHistory: (sid: string, text: string) => void;
@@ -122,7 +122,7 @@ interface ConversationStoreState {
   markLastTurnFailed: (sid: string) => void;
   /** 新一轮开始/完成：清除失败标记。 */
   clearLastTurnFailed: (sid: string) => void;
-  /** H6：崩溃轮次后端仍登记产物 —— turn_error 携带 has_artifact 时标记该轮消息。 */
+  /** 崩溃轮次后端仍登记产物 —— turn_error 携带 has_artifact 时标记该轮消息。 */
   markTurnArtifact: (sid: string, turnIndex: number) => void;
   /** 收藏标记更新（收藏/取消收藏后同步前端状态，收藏按钮亮/灭）。 */
   setTurnSaved: (sid: string, turnIndex: number, saved: boolean) => void;
@@ -376,7 +376,7 @@ export const useConversationStore = create<ConversationStoreState>((set) => ({
       }),
     ),
 
-  // H6：崩溃轮次后端仍会登记产物 —— turn_error 携带 has_artifact 时，
+  // 崩溃轮次后端仍会登记产物 —— turn_error 携带 has_artifact 时，
   // 将该轮 assistant 消息标记为携带产物，预览卡片立即出现（无需等历史重拉）。
   // turn_error 不会走 completeTurn，streaming 需一并结束，
   // 否则 extractArtifactTurns 的 !m.streaming 过滤会漏掉本轮。
@@ -791,7 +791,7 @@ export const useConversationStore = create<ConversationStoreState>((set) => ({
             });
           }
         }
-        // 整体替换（F2.1 保证此时本地为空），不做插入合并
+        // 整体替换（此时本地为空），不做插入合并
         // 最后一轮失败（failed/timed_out）→ 标记待重试（「编辑」按钮定位到该用户消息）
         const lastTurn = turns[turns.length - 1];
         let lastFailed: { msgId: string; prompt: string } | null = null;
