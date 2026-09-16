@@ -394,7 +394,7 @@ class StatsRange(BaseModel):
 
 
 class StatsTotals(BaseModel):
-    """计数汇总 + 三模块明细。"""
+    """计数汇总（不含明细）：按日条目用它，明细另有同级 ``by_module``。"""
 
     access_count: int
     session_count: int
@@ -403,11 +403,16 @@ class StatsTotals(BaseModel):
     active_user_count: int
     # 实际量：区间整体跨天去重，非每日值求和（不可加）。
     actual_user_count: int
+
+
+class StatsWindowTotals(StatsTotals):
+    """区间总数：计数汇总 + 三模块明细（仅区间用，逐日明细见 ``daily[].by_module``）。"""
+
     by_module: list[ModuleStatsItem]
 
 
 class DailyStatsItem(BaseModel):
-    """单日统计：日期 + 当天汇总 + 三模块明细。"""
+    """单日统计：日期 + 当天汇总（计数）+ 三模块明细。"""
 
     date: date
     totals: StatsTotals
@@ -418,5 +423,5 @@ class StatsDailyResponse(BaseModel):
     """按日统计响应：**先区间总数，后逐日详情**（daily 按日期升序）。"""
 
     range: StatsRange
-    totals: StatsTotals
+    totals: StatsWindowTotals
     daily: list[DailyStatsItem]

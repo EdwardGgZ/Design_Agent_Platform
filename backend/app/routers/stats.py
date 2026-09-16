@@ -39,6 +39,7 @@ from app.schemas import (
     StatsDailyResponse,
     StatsRange,
     StatsTotals,
+    StatsWindowTotals,
 )
 from app.stats.aggregator import (
     PLATFORM_KEY,
@@ -177,7 +178,7 @@ async def stats_daily(
         daily.append(
             DailyStatsItem(
                 date=day,
-                by_module=modules,
+                # 当天汇总只给计数：三模块明细在下面同级的 by_module，避免重复下发。
                 totals=StatsTotals(
                     access_count=platform["access_count"],
                     session_count=platform["session_count"],
@@ -185,8 +186,8 @@ async def stats_daily(
                     active_user_count=platform["active_user_count"],
                     # 当天跨模块去重值（非三模块之和）
                     actual_user_count=platform["actual_user_count"],
-                    by_module=modules,
                 ),
+                by_module=modules,
             )
         )
 
@@ -199,7 +200,7 @@ async def stats_daily(
         )
         for session_type in _MODULE_KEYS
     ]
-    totals = StatsTotals(
+    totals = StatsWindowTotals(
         access_count=window[PLATFORM_KEY]["access_count"],
         session_count=window[PLATFORM_KEY]["session_count"],
         turn_count=window[PLATFORM_KEY]["turn_count"],
