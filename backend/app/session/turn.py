@@ -60,38 +60,18 @@ _OH_ERROR_ZH: dict[str, str] = {
     "API error": "模型接口调用失败，请稍后重试",
 }
 
-# 网关侧鉴权 / 模型开通类错误的特征串 → 可操作的中文提示。
-# 判据来自真实网关响应：模型名不存在时返回 404 model_not_found（模型名写错），
-# 而 403 AccessDenied.Unpurchased 表示**模型名有效但该密钥所属账号未开通**
-# （同一密钥请求其它已上架模型也会 403）。两者处置方式不同，故分开提示。
+# 网关鉴权 / 模型开通 / 网络类错误的特征串 → 面向用户的**一句话**提示。
+# 判据来自真实网关响应：模型名不存在时返回 404 model_not_found，403
+# AccessDenied.Unpurchased 则是「模型名有效但该密钥未开通」。技术细节（原始英文
+# 报错 + 状态码）已由 [oh-error] 落会话日志（recovery_context._event_log_line），
+# 故此处只给「什么错 + 下一步做什么」，避免消息流里出现大段文案。
 _OH_ERROR_PATTERNS: tuple[tuple[str, str], ...] = (
-    (
-        "AccessDenied.Unpurchased",
-        "当前模型被网关拒绝（403 AccessDenied.Unpurchased）：该 API Key 所属账号未开通"
-        "此模型。请在网关控制台为该账号/工作空间开通该模型，或更换已开通的密钥；"
-        "也可先切换到其它可用模型继续使用",
-    ),
-    (
-        "Access to model denied",
-        "当前模型被网关拒绝：该账号没有此模型的使用权限，请在网关侧开通或更换密钥",
-    ),
-    (
-        "model_not_found",
-        "当前模型在网关上不存在：请核对模型注册表（MODELS）中的模型名与网关文档是否一致",
-    ),
-    (
-        "Error code: 401",
-        "模型网关鉴权失败（401）：API Key 无效或已过期，请检查当前模型的密钥配置",
-    ),
-    (
-        "Error code: 403",
-        "模型网关拒绝访问（403）：当前密钥无该模型权限，请在网关侧开通该模型",
-    ),
-    (
-        "Network error:",
-        "模型网关连接失败（网络错误）：请确认当前模型的网关地址在该环境下可达"
-        "（内网网关需放通容器到网关的网络策略），或切换到其它可用模型",
-    ),
+    ("AccessDenied.Unpurchased", "模型未开通（403），请尝试切换其它可用模型"),
+    ("Access to model denied", "模型无访问权限，请尝试切换其它可用模型"),
+    ("model_not_found", "模型不存在，请尝试切换其它可用模型"),
+    ("Error code: 401", "模型鉴权失败（401），请尝试切换其它可用模型"),
+    ("Error code: 403", "模型访问被拒绝（403），请尝试切换其它可用模型"),
+    ("Network error:", "模型响应失败，请尝试切换其它可用模型"),
 )
 
 
@@ -134,6 +114,27 @@ def _is_model_command(text: str) -> bool:
     """
     stripped = text.lstrip()
     return stripped == _MODEL_CMD or stripped.startswith(_MODEL_CMD + " ")
+
+
+def _discard_pending_events(live: LiveSession) -> int:
+    """丢弃适配器事件队列里已到达的残留帧，返回丢弃条数。
+
+    崩溃 / 轮次超时收尾后，队列里可能残留本轮被截断的 delta 与 EOF 哨兵 ``None``：
+    下一条提交会立刻读到它们 —— ``None`` 被当作「后端进程意外退出」把新轮次直接判
+    失败，delta 则污染新轮次的回答（输出串轮）。因此在收敛为 COLD 时统一清空，
+    让下一次提交（重注水后）从干净的队列开始。
+    """
+    events = getattr(live.adapter, "events", None)
+    if events is None:
+        return 0
+    dropped = 0
+    while True:
+        try:
+            events.get_nowait()
+        except asyncio.QueueEmpty:
+            break
+        dropped += 1
+    return dropped
 
 
 class TurnHandler:
@@ -216,8 +217,14 @@ class TurnHandler:
                         adapter.events.get(), timeout=timeout
                     )
                 except asyncio.TimeoutError:
+                    # 超时同样把**已到达**的残留帧丢掉：留着会被紧随其后的用户轮次
+                    # 消费，首帧 line_complete 会把那一轮判成「秒完成、零输出」
+                    # （用户侧表现为「切换模型后再发消息没有回复」）。尚未到达的帧
+                    # 无法在此丢弃，故轮次提交前还会再清一次（见 stream_turn）。
+                    _discard_pending_events(live)
                     return False
                 if event is None:
+                    _discard_pending_events(live)
                     return False
                 if event.type == "line_complete":
                     return True
@@ -665,6 +672,17 @@ class TurnHandler:
                                     f"{recovery_ctx}",
                                 )
                                 await asyncio.sleep(0.3)  # 让 oh 先消化上下文指令
+                    # 提交本轮前清空队列里**已经到达**的帧：本轮还没提交，这些帧必然
+                    # 属于更早的输入（上一条消息的余帧、/model 与 /permissions 的命令
+                    # 回显、恢复上下文注入的收尾）。留着会被本轮的收尾判定消费 ——
+                    # 首帧 line_complete 让本轮「秒完成、零输出」（用户侧正是「切换模型
+                    # 后再发消息没有回复」），残留 delta 还会污染本轮回答。
+                    dropped = _discard_pending_events(live)
+                    if dropped:
+                        await log_stream.log_event(
+                            str(live.sid), "warning",
+                            f"[turn] 提交前丢弃残留事件 {dropped} 条（轮次={turn_index}）",
+                        )
                     await live.adapter.submit_line(text)
                     log.info(
                         "轮次已提交 (sid=%s 轮次=%d 字符数=%d)",
@@ -679,6 +697,10 @@ class TurnHandler:
                     # oh 事件落盘：操作/消息摘要写入会话日志（与前端推送
                     # 解耦），assistant_delta 高频流式累积合并避免刷屏。
                     delta_buf: list[str] = []
+                    # 本轮是否已出现上游错误事件（oh 的 error 事件）。error 只是中间帧：
+                    # oh 之后仍会补发 line_complete 收尾，若不记住它，本轮会被按
+                    # COMPLETED 落库（界面已弹错误、DB 却记成功，失败信息丢失）。
+                    turn_error_message: str | None = None
                     while True:
                         timeout = max(0.1, deadline - loop.time())
                         try:
@@ -705,6 +727,13 @@ class TurnHandler:
                                 await self._finalize_turn(live, turn, db, TurnStatus.INTERRUPTED, None)
                             else:
                                 await self._finalize_turn(live, turn, db, TurnStatus.TIMED_OUT, "轮次超时")
+                            # 与崩溃路径同构收敛（顺序同 EOF 分支：先终态化注册产物，再释放）：
+                            # 进程已被杀死，但会话仍标 WARM、仍占着池槽位，适配器队列里还残留
+                            # 本轮被截断的帧（含 EOF 哨兵 None）。不收敛的后果：下一次提交会先
+                            # 读到这些残留 —— None 被当成「后端进程意外退出」把新轮次直接判失败，
+                            # delta 污染新轮次回答；槽位不归还则后续切模/重注水拿不到容器。
+                            # 用户侧表现即「某个模型调用不通，整个会话的切模与对话都不可用」。
+                            await self._handle_crash(live)
                             yield {"type": "turn_error", "message": "轮次超时"}
                             return
                         if event is None:
@@ -843,6 +872,23 @@ class TurnHandler:
                                 await self._await_approval(live, event)
                         if event.type == "line_complete":
                             # 在 yield 终态帧之前完成收尾。
+                            # 本轮出现过上游错误（error 事件）时，line_complete 只是 oh 的
+                            # 收尾哨兵、不代表执行成功 —— 按 FAILED 落库并保留错误信息，
+                            # 避免「界面已弹错误、DB 却记成功」导致的重试与统计失真。
+                            if turn_error_message is not None:
+                                await log_stream.log_event(
+                                    str(live.sid), "error",
+                                    f"[turn] 失败 轮次={turn_index}: {turn_error_message}",
+                                )
+                                has_artifact = await self._finalize_turn(
+                                    live, turn, db, TurnStatus.FAILED, turn_error_message
+                                )
+                                yield {
+                                    "type": "turn_complete", "turn_index": turn_index,
+                                    "has_artifact": has_artifact,
+                                    "filename": (turn.artifacts or {}).get("filename"),
+                                }
+                                return
                             await log_stream.log_event(
                                 str(live.sid), "info",
                                 f"[turn] 已完成 轮次={turn_index}",
@@ -870,6 +916,8 @@ class TurnHandler:
                             return
                         frame = self._map_event(live, event, turn_index)
                         if frame is not None:
+                            if frame.get("type") == "turn_error" and turn_error_message is None:
+                                turn_error_message = frame.get("message") or "模型调用失败"
                             yield frame
             except asyncio.CancelledError:
                 await log_stream.log_event(
@@ -1279,6 +1327,15 @@ class TurnHandler:
                 except Exception:  # noqa: BLE001 — best-effort
                     pass
             await self._cancel_helpers(live)
+            # 队列里残留的被截断帧同样致命（见 _discard_pending_events）：不清空的话，
+            # 下一条提交会先读到它们 —— None 被当成「后端进程意外退出」把新轮次直接判
+            # 失败、delta 污染新轮次回答。收敛后会话已转 COLD，由下一次提交重注水。
+            dropped = _discard_pending_events(live)
+            if dropped:
+                await log_stream.log_event(
+                    str(live.sid), "warning",
+                    f"[crash] 丢弃残留事件 {dropped} 条（崩溃/超时收尾）",
+                )
     
         @staticmethod
         def _tool_events_json(live: LiveSession) -> str | None:

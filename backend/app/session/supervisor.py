@@ -1338,6 +1338,28 @@ class SessionSupervisor(TurnHandler):
 
     # --- 清理 / 关闭 ---------------------------------------------------------
 
+    async def close_ws_for_recovery(self, sid: uuid.UUID | str) -> None:
+        """关闭会话的全部 WS 连接，促使客户端带 ``resume`` 自动重连（进而重注水）。
+
+        会话收敛为 COLD（崩溃 / 轮次超时杀进程）后，恢复入口**只有**「新 WS 连接 +
+        resume=true」这一条（见 app/routers/ws.py 顶部的 COLD 重连分支）。还挂着旧
+        连接的客户端不会自行恢复：它继续提交只会在已拆除的 adapter 上反复抛
+        ConnectionError，永远收不到回答（用户侧表现为「一个模型调用不通，整个会话的
+        切模与对话都不可用」，只能刷新页面）。
+
+        关闭码取 3001：前端语义为「会话冷却 → 自动重连唤醒」；4001 是「无操作驱逐 →
+        冻结自动重连」，语义不符（需要用户再提交一次才唤醒）。
+        """
+        try:
+            live = self.get(sid)
+        except SessionNotFound:
+            return
+        for conn in list(live.ws_connections):
+            try:
+                await conn.close(code=3001, reason="session_cold_recovery")
+            except Exception:  # noqa: BLE001 — best-effort（连接可能已断）
+                pass
+
     async def _teardown_process(self, live: LiveSession, *, graceful: bool) -> None:
         await log_stream.log_event(
             str(live.sid), "info",

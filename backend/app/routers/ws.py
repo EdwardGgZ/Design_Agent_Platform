@@ -196,6 +196,18 @@ async def _consume_turn(
     except Exception:
         log.exception("对话轮次流式传输异常 (%s)", sid)
 
+    # ── COLD 收敛后的自动恢复（崩溃 / 轮次超时杀进程）──
+    # 会话进程已拆除（state 转 COLD）时，恢复入口只有「新 WS 连接 + resume=true」
+    # （见本模块顶部的 COLD 重连分支）。若继续沿用当前连接，用户之后每次提交都只会
+    # 在已拆除的 adapter 上反复收错误、永远不恢复（表现即「一个模型调用不通，之后
+    # 整个会话的切模与对话都不可用」）。故在终态帧广播之后主动关闭连接：前端按 3001
+    # 语义自动带 resume 重连 → 后端重注水把会话拉回 LIVE。
+    try:
+        if live is not None and not live.is_live():
+            await sup.close_ws_for_recovery(sid)
+    except Exception:  # noqa: BLE001 — 恢复触发失败不应影响轮次收尾
+        log.warning("会话 COLD 后触发重连恢复失败 (sid=%s)", sid)
+
 
 async def _reconnect_deadline_callback(ws: WebSocket, live) -> None:
     """重连截止倒计时回调（SS-11）：重连窗口到期 → 关闭 WS。
