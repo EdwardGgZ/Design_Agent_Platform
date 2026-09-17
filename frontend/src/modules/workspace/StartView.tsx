@@ -5,6 +5,7 @@
 
 import { Loader2, SendHorizontal, Sparkles } from 'lucide-react';
 import { useState } from 'react';
+import type { ReactNode } from 'react';
 import type { AgentDescriptor } from '../../platform/types';
 import { moduleIconFor } from '../../shared/moduleIcon';
 import { ModelSelector } from './ModelSelector';
@@ -25,6 +26,8 @@ export interface StartViewProps {
   pendingFiles?: File[];
   onPickFile?: (file: File) => void;
   onRemovePendingFile?: (index: number) => void;
+  /** 起始页底部（输入框与示例下方）展示的提示横幅。 */
+  banner?: ReactNode;
 }
 
 export function StartView({
@@ -35,6 +38,7 @@ export function StartView({
   pendingFiles = [],
   onPickFile,
   onRemovePendingFile,
+  banner,
 }: StartViewProps) {
   const [text, setText] = useState('');
   const HeroIcon = moduleIconFor(agent.id);
@@ -152,6 +156,8 @@ export function StartView({
           </div>
         </div>
       )}
+
+      {banner}
 
     </div>
   );
