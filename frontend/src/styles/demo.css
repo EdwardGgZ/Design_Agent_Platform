@@ -1390,6 +1390,23 @@ body { font-family: var(--font-stack); background: var(--bg-page); color: var(--
   padding: 8px 20px 14px;
   background: linear-gradient(to top, var(--app-bg) 70%, transparent);
 }
+/* 输入区（对话框）下方提示横幅：与 860px 输入列对齐居中，无背景、融入整体 */
+.workspace-banner {
+  max-width: 860px;
+  margin: 10px auto 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px 16px;
+  font-size: 13px;
+  font-weight: 500;
+  color: #000;
+  letter-spacing: 0.3px;
+  text-align: center;
+}
+.workspace-banner-label {
+  font-weight: 700;
+}
 /* 输入区与消息列同宽（860px），去掉方形卡片包裹：常态无边框淡底，
    聚焦时给出白底 + 淡边框提示输入区范围。 */
 .chat-input-dock .chat-input-box {

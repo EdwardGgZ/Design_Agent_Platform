@@ -720,6 +720,9 @@ export function ModuleWorkspacePage() {
 
   const previewLabel = mediaType.startsWith('video/') ? '视频预览' : '产物预览';
 
+  // 仅在「网页原型界面生成助手」模块的对话框下方展示提示横幅
+  const showBanner = agent?.id === 'ui-prototype';
+
   return (
     <section
       className={`page-detail visible view-fade-in${previewOpen ? ' preview-open' : ''}${
@@ -797,6 +800,14 @@ export function ModuleWorkspacePage() {
               pendingFiles={pendingFiles}
               onPickFile={addPendingFile}
               onRemovePendingFile={removePendingFile}
+              banner={
+                showBanner ? (
+                  <div className="workspace-banner">
+                    <span className="workspace-banner-label">交融通答疑群: </span>
+                    <span>2431197608</span>
+                  </div>
+                ) : null
+              }
             />
           )
         )}

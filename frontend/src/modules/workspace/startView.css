@@ -216,6 +216,14 @@
 }
 .start-example-chip:disabled { opacity: 0.5; cursor: not-allowed; }
 
+/* 起始页底部提示横幅：与输入框 / 示例同宽（--start-input-w）对齐居中 */
+.start-view .workspace-banner {
+  width: var(--start-input-w);
+  max-width: var(--start-input-w);
+  margin-top: 96px;
+  flex-shrink: 0;
+}
+
 /* ── 响应式：窄屏下保持居中且不溢出 ───────────────────────── */
 @media (max-width: 720px) {
   .start-view {
