@@ -65,7 +65,9 @@
 .space-tab:hover { color: var(--text-primary); background: var(--bg-hover); }
 .space-tab.active {
   color: var(--accent); border-bottom-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 6%, transparent);
+  /* accent 6% + transparent（静态化：color-mix 在老内核会被构建降级为实心
+   * accent 底，与同色的 accent 文字叠加 → 选中 tab 文字看不见） */
+  background: rgba(74, 124, 247, 0.06);
 }
 .space-tab svg { width: 16px; height: 16px; }
 .space-tab .tab-count {
@@ -115,7 +117,8 @@
 .space-card:hover {
   box-shadow: var(--shadow-elevated);
   transform: translateY(-4px);
-  border-color: color-mix(in srgb, var(--accent) 25%, transparent);
+  /* accent 25% + transparent（静态化：color-mix 会被构建降级为实心 accent 边框） */
+  border-color: rgba(74, 124, 247, 0.25);
 }
 
 .space-card-thumb {
@@ -195,29 +198,30 @@
   background: var(--bg-input); padding: 3px 10px; border-radius: 999px;
 }
 
-/* ========== 下载按钮：强调色渐变 + 悬停动效 ========== */
+/* ========== 下载按钮：强调色渐变 + 悬停动效 ==========
+ * 渐变终点与阴影一律用静态预计算值，禁止在渐变里写 color-mix：
+ * 构建（Tailwind → Lightning CSS）只会给「整条 color-mix 声明」生成降级，
+ * 含 color-mix 的 linear-gradient 无法降级 → 老内核（Chrome 108）整条
+ * background 失效、按钮无底色，白字落在白卡片上即「下载按钮看不见」。
+ * accent 72% + #7c3aed = #586af4；accent 30%/45% + transparent → 下同。 */
 .space-card-download {
   height: 32px;
   border: none;
   border-radius: 999px;
-  background: linear-gradient(
-    135deg,
-    var(--accent) 0%,
-    color-mix(in srgb, var(--accent) 72%, #7c3aed) 100%
-  );
+  background: linear-gradient(135deg, var(--accent) 0%, rgb(88, 106, 244) 100%);
   color: var(--text-on-accent);
   font-size: 12px; font-weight: 500; font-family: var(--font-stack);
   padding: 0 16px; cursor: pointer;
   display: flex; align-items: center; gap: 6px;
   transition: all var(--transition-base); white-space: nowrap;
-  box-shadow: 0 2px 8px color-mix(in srgb, var(--accent) 30%, transparent);
+  box-shadow: 0 2px 8px rgba(74, 124, 247, 0.30);
 }
 .space-card-download:hover {
   transform: translateY(-1px);
   filter: brightness(1.08);
-  box-shadow: 0 4px 14px color-mix(in srgb, var(--accent) 45%, transparent);
+  box-shadow: 0 4px 14px rgba(74, 124, 247, 0.45);
 }
-.space-card-download:active { transform: translateY(0); filter: brightness(0.96); box-shadow: 0 1px 4px color-mix(in srgb, var(--accent) 30%, transparent); }
+.space-card-download:active { transform: translateY(0); filter: brightness(0.96); box-shadow: 0 1px 4px rgba(74, 124, 247, 0.30); }
 .space-card-download svg { width: 14px; height: 14px; }
 
 /* ========== 空状态 ========== */
@@ -251,6 +255,8 @@
 .space-page-info { font-size: 12px; color: var(--text-tertiary); margin: 0 12px; }
 
 /* ========== 收藏上限提示 ========== */
+/* 提示条配色静态化（warning 35% / 8% + transparent）：color-mix 在老内核
+ * 会被构建降级为实心 warning 底（#d97706），整条提示条变深橙。 */
 .space-limit-hint {
   display: flex;
   align-items: center;
@@ -259,9 +265,9 @@
   margin-bottom: 24px;
   margin-top: -20px;
   padding: 10px 16px;
-  border: 1px solid color-mix(in srgb, var(--app-warning) 35%, transparent);
+  border: 1px solid rgba(217, 119, 6, 0.35);
   border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--app-warning) 8%, transparent);
+  background: rgba(217, 119, 6, 0.08);
   color: var(--text-secondary);
   font-size: 13px;
 }
@@ -354,22 +360,17 @@
   transition: all var(--transition-base);
 }
 .space-preview-btn:hover { background: var(--bg-hover); }
+/* 同 .space-card-download：渐变内不写 color-mix，终点取静态 #586af4
+ * （accent 72% + #7c3aed），阴影取 rgba(accent, 30%)。否则老内核渐变整条失效，
+ * 白底按钮 + 白字 → 「下载」不可见。 */
 .space-preview-btn-primary {
   border: none;
-  background-image: linear-gradient(
-    135deg,
-    var(--accent) 0%,
-    color-mix(in srgb, var(--accent) 72%, #7c3aed) 100%
-  );
+  background-image: linear-gradient(135deg, var(--accent) 0%, rgb(88, 106, 244) 100%);
   color: var(--text-on-accent);
-  box-shadow: 0 2px 8px color-mix(in srgb, var(--accent) 30%, transparent);
+  box-shadow: 0 2px 8px rgba(74, 124, 247, 0.30);
 }
 .space-preview-btn-primary:hover {
-  background: linear-gradient(
-    135deg,
-    var(--accent) 0%,
-    color-mix(in srgb, var(--accent) 72%, #7c3aed) 100%
-  );
+  background: linear-gradient(135deg, var(--accent) 0%, rgb(88, 106, 244) 100%);
   filter: brightness(1.08);
 }
 /* ========== 响应式 ========== */

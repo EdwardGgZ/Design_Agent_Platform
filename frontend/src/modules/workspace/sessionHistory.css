@@ -50,8 +50,10 @@
   box-shadow: 0 1px 2px color-mix(in srgb, var(--app-accent) 30%, transparent);
   transition: background 0.15s ease, color 0.15s ease, opacity 0.15s ease;
 }
+/* accent 88% + #000 = #416dd9（静态化：color-mix 在老内核会被构建降级为实心
+ * accent，与常规态同色、看不出 hover 反馈） */
 .btn-new-session:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--app-accent) 88%, #000);
+  background: rgb(65, 109, 217);
   color: var(--app-accent-fg);
 }
 .btn-new-session:disabled { opacity: 0.65; cursor: not-allowed; }
@@ -132,9 +134,13 @@
   background: var(--app-surface-alt);
   border-color: var(--app-border);
 }
+/* 选中态底色/边框用静态预计算值（accent 7% + #fff = #f2f6fe；
+ * accent 45% + border = #9eb6f1）：禁用 color-mix —— 构建（Lightning CSS）会
+ * 额外生成「取首个颜色」的降级声明，老内核（Chrome 108）取到实心 accent 底，
+ * 与 .history-item.active .history-item-title 的 accent 文字同色 → 标题看不见。 */
 .history-item.active {
-  background: color-mix(in srgb, var(--app-accent) 7%, #ffffff);
-  border-color: color-mix(in srgb, var(--app-accent) 45%, var(--app-border));
+  background: rgb(242, 246, 254);
+  border-color: rgb(158, 182, 241);
   box-shadow: inset 3px 0 0 var(--app-accent);
   border-radius: 10px;
 }
@@ -240,7 +246,8 @@
   cursor: pointer;
   transition: color 0.15s ease, border-color 0.15s ease;
 }
-.history-loadmore:hover { color: var(--app-accent); border-color: color-mix(in srgb, var(--app-accent) 50%, var(--app-border)); }
+/* border-color: accent 50% + border = #96b1f2（静态化，理由同 .history-item.active） */
+.history-loadmore:hover { color: var(--app-accent); border-color: rgb(150, 177, 242); }
 
 /* ── 底部（用户身份 + 会话总数） ─────────────────────────────────────── */
 .panel-history-footer {
@@ -260,7 +267,9 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-weight: 600;
-  color: color-mix(in srgb, var(--app-text) 70%, var(--app-text-muted));
+  /* text 70% + text-muted 30% = #363f4d（静态化：color-mix 在老内核会被降级为
+   * 实心 var(--app-text)，颜色偏深） */
+  color: rgb(54, 63, 77);
 }
 
 /* ── 响应式 ──────────────────────────────────────────────────────────── */
@@ -333,8 +342,9 @@ body.history-resizing iframe { pointer-events: none; }
   justify-content: center;
   transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
 }
+/* border-color: accent 45% + border = #9eb6f1（静态化，理由同 .history-item.active） */
 .history-rail-open:hover {
   background: var(--app-surface);
   color: var(--app-accent);
-  border-color: color-mix(in srgb, var(--app-accent) 45%, var(--app-border));
+  border-color: rgb(158, 182, 241);
 }
