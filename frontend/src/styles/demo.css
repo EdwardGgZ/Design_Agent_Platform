@@ -64,11 +64,13 @@ body { font-family: var(--font-stack); background: var(--bg-page); color: var(--
  * - frontend/src/modules/home/HomePage.css
  * （变更说明：依据「饺小创 Dumpling Work」HTML 顶部导航栏 + 主内容区重写视觉） */
 
-/* 各模块主题色（D6：派生自 --app-* 跟随主题，保留能力域身份） */
-.icon-ui { background: linear-gradient(135deg, var(--app-accent) 0%, color-mix(in srgb, var(--app-accent) 70%, #fff 30%) 100%); }
-.icon-drawio { background: linear-gradient(135deg, var(--app-success) 0%, color-mix(in srgb, var(--app-success) 70%, #fff 30%) 100%); }
-.icon-video { background: linear-gradient(135deg, var(--app-warning) 0%, color-mix(in srgb, var(--app-warning) 70%, #fff 30%) 100%); }
-.icon-space { background: linear-gradient(135deg, var(--app-text-muted) 0%, color-mix(in srgb, var(--app-text-muted) 70%, var(--app-surface) 30%) 100%); }
+/* 各模块主题色：渐变终点 = 主色 70% + #fff 30%，逐通道预计算为静态色
+ * （原先写 color-mix，但渐变里的 color-mix 在构建时无法降级 → 老内核整条
+ * background 失效、图标无底色；即便能降级也只是退化为实心主色）。 */
+.icon-ui { background: linear-gradient(135deg, var(--app-accent) 0%, rgb(128, 163, 249) 100%); }
+.icon-drawio { background: linear-gradient(135deg, var(--app-success) 0%, rgb(148, 219, 184) 100%); }
+.icon-video { background: linear-gradient(135deg, var(--app-warning) 0%, rgb(228, 160, 81) 100%); }
+.icon-space { background: linear-gradient(135deg, var(--app-text-muted) 0%, rgb(151, 156, 166) 100%); }
 
 /* ========== 网页原型界面生成助手详情页 ========== */
 .page-detail { display: none; height: 100%; min-height: 0; }
@@ -390,8 +392,9 @@ body { font-family: var(--font-stack); background: var(--bg-page); color: var(--
   font-weight: 400;
   color: var(--text-tertiary);
 }
+/* accent 72% + transparent */
 .model-option.active .model-option-desc {
-  color: color-mix(in srgb, var(--accent) 72%, transparent);
+  color: rgba(74, 124, 247, 0.72);
 }
 /* 视频预览 Modal 关闭按钮（change: design-frontend-modal-layout）：暗主题覆盖钩子 */
 .preview-modal-close {
@@ -426,8 +429,9 @@ body { font-family: var(--font-stack); background: var(--bg-page); color: var(--
   display: none;
   font-size: 11px;
   color: var(--app-success);
-  background: color-mix(in srgb, var(--app-success) 8%, transparent);
-  border: 1px solid color-mix(in srgb, var(--app-success) 15%, transparent);
+  /* success 8% / 15% + transparent（静态化，理由同 .btn-upload） */
+  background: rgba(102, 204, 153, 0.08);
+  border: 1px solid rgba(102, 204, 153, 0.15);
   border-radius: 4px;
   padding: 2px 8px;
   font-family: var(--font-stack);
@@ -835,8 +839,10 @@ body { font-family: var(--font-stack); background: var(--bg-page); color: var(--
 }
 .video-placeholder-icon {
   width: 72px; height: 72px;
-  background: color-mix(in srgb, var(--app-warning) 12%, transparent);
-  border: 2px dashed color-mix(in srgb, var(--app-warning) 35%, transparent);
+  /* warning 12% / 35% + transparent（静态化：color-mix 在老内核会被降级为实心
+   * warning 底，占位圆圈变深橙块） */
+  background: rgba(217, 119, 6, 0.12);
+  border: 2px dashed rgba(217, 119, 6, 0.35);
   border-radius: 50%;
   display: flex; align-items: center; justify-content: center;
   animation: videoPulse 2.5s ease-in-out infinite;
@@ -1162,19 +1168,21 @@ body { font-family: var(--font-stack); background: var(--bg-page); color: var(--
   cursor: pointer;
   transition: all 0.15s ease;
 }
+/* accent 50% + border */
 .btn-video-action:hover {
-  border-color: color-mix(in srgb, var(--app-accent) 50%, var(--app-border));
+  border-color: rgb(150, 177, 242);
   color: var(--app-accent);
 }
 /* 收藏态：星星黄色实心点亮（fill 由组件按 saved 切 currentColor）；
- * 文字保持中性色，仅星星着色；hover 不把星星染成主题蓝。 */
+ * 文字保持中性色，仅星星着色；hover 不把星星染成主题蓝。
+ * 边框/星星色静态化：warning 50% + border = #deaf79；warning 85% + #000 = #b86505。 */
 .btn-video-action.saved { color: var(--app-text-muted); border-color: var(--app-border); }
 .btn-video-action.saved svg { color: var(--app-warning); }
 .btn-video-action.saved:hover {
-  border-color: color-mix(in srgb, var(--app-warning) 50%, var(--app-border));
+  border-color: rgb(222, 175, 121);
   color: var(--app-text-muted);
 }
-.btn-video-action.saved:hover svg { color: color-mix(in srgb, var(--app-warning) 85%, #000); }
+.btn-video-action.saved:hover svg { color: rgb(184, 101, 5); }
 
 /* ════════════════════════════════════════════════════════════════════════
    对话页重设计（2026-08）：居中阅读列 + 悬浮输入卡 + 消息新排版

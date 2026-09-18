@@ -47,7 +47,8 @@
   align-items: center;
   justify-content: center;
   gap: 6px;
-  box-shadow: 0 1px 2px color-mix(in srgb, var(--app-accent) 30%, transparent);
+  /* accent 30% + transparent（静态化，理由同 .history-item.active） */
+  box-shadow: 0 1px 2px rgba(74, 124, 247, 0.30);
   transition: background 0.15s ease, color 0.15s ease, opacity 0.15s ease;
 }
 /* accent 88% + #000 = #416dd9（静态化：color-mix 在老内核会被构建降级为实心
@@ -118,7 +119,8 @@
 .panel-history-list::-webkit-scrollbar { width: 4px; }
 .panel-history-list::-webkit-scrollbar-track { background: transparent; }
 .panel-history-list::-webkit-scrollbar-thumb { background: var(--app-border); border-radius: 4px; }
-.panel-history-list::-webkit-scrollbar-thumb:hover { background: color-mix(in srgb, var(--app-text-muted) 60%, var(--app-border)); }
+/* text-muted 60% + border = #9ba0ab */
+.panel-history-list::-webkit-scrollbar-thumb:hover { background: rgb(155, 160, 171); }
 
 /* ── 列表项 ──────────────────────────────────────────────────────────── */
 .history-item {
@@ -187,8 +189,9 @@
   opacity: 1;
   animation: history-pulse 2s ease-in-out infinite;
 }
+/* success 45% + transparent（静态化：color-mix 在老内核会被降级为实心色光圈） */
 @keyframes history-pulse {
-  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--app-success) 45%, transparent); }
+  0%, 100% { box-shadow: 0 0 0 0 rgba(102, 204, 153, 0.45); }
   50% { box-shadow: 0 0 0 4px transparent; }
 }
 /* 接入中（WS 建连 / 等待上一个会话释放后接入）：比 live 更快的呼吸，
@@ -199,8 +202,9 @@
   opacity: 1;
   animation: history-pulse-connecting 1.2s ease-in-out infinite;
 }
+/* warning 45% + transparent（静态化，理由同上） */
 @keyframes history-pulse-connecting {
-  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--app-warning, #d97706) 45%, transparent); }
+  0%, 100% { box-shadow: 0 0 0 0 rgba(217, 119, 6, 0.45); }
   50% { box-shadow: 0 0 0 4px transparent; }
 }
 
@@ -311,9 +315,10 @@
   background: transparent;
   transition: background 0.15s ease;
 }
+/* accent 45% + border = #9eb6f1（静态化，理由同 .history-item.active） */
 .history-resizer:hover::after,
 body.history-resizing .history-resizer::after {
-  background: color-mix(in srgb, var(--app-accent) 45%, var(--app-border));
+  background: rgb(158, 182, 241);
 }
 /* 拖拽期间全页禁选文本 + 禁 iframe 指针（防预览 iframe 抢走拖拽事件） */
 body.history-resizing { user-select: none; cursor: col-resize; }

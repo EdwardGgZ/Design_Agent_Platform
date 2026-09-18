@@ -172,9 +172,11 @@
   border-radius: 999px; font-weight: 500; z-index: 2;
   backdrop-filter: blur(4px);
 }
-.thumb-ui { background: linear-gradient(135deg, var(--app-accent) 0%, color-mix(in srgb, var(--app-accent) 70%, #fff 30%) 100%); }
-.thumb-drawio { background: linear-gradient(135deg, var(--app-success) 0%, color-mix(in srgb, var(--app-success) 70%, #fff 30%) 100%); }
-.thumb-video { background: linear-gradient(135deg, var(--app-warning) 0%, color-mix(in srgb, var(--app-warning) 70%, #fff 30%) 100%); }
+/* 渐变终点静态化（= 主色 70% + #fff 30%）：渐变里的 color-mix 构建时无法降级，
+ * 老内核（Chrome 108）整条 background 失效 → 缩略图无底色、白色图标看不见。 */
+.thumb-ui { background: linear-gradient(135deg, var(--app-accent) 0%, rgb(128, 163, 249) 100%); }
+.thumb-drawio { background: linear-gradient(135deg, var(--app-success) 0%, rgb(148, 219, 184) 100%); }
+.thumb-video { background: linear-gradient(135deg, var(--app-warning) 0%, rgb(228, 160, 81) 100%); }
 
 .space-card-body {
   padding: 18px 20px 16px;

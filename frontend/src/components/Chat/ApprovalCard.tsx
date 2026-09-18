@@ -93,7 +93,10 @@ export function ApprovalCard({ sid, message, onApprove }: ApprovalCardProps) {
   return (
     <div className="chat-col">
       <div
-        className="border-line bg-raised/60 my-1 rounded-lg border text-sm"
+        // 半透明底写死字面 rgba，不用基于主题 token 的透明度工具类：后者会编译成
+        // color-mix(in oklab, var(...) 60%, transparent)，老内核（Chrome 108）下
+        // 构建降级为不透明实心色（值同 --app-surface-alt）。
+        className="border-line bg-[rgba(245,247,250,0.6)] my-1 rounded-lg border text-sm"
         data-testid="approval-card"
       >
         {/* header：图标 + 标题 + 倒计时/状态 */}
@@ -180,7 +183,9 @@ export function ApprovalCard({ sid, message, onApprove }: ApprovalCardProps) {
             <button
               type="button"
               onClick={() => decide(false, 'reject')}
-              className="border-line text-err hover:bg-err/10 flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-sm"
+              // hover 淡红底写死字面 rgba（理由同上）：红色主题 token 的透明度变体
+              // 在老内核会降级为实心 --app-error，红底红字导致按钮文字不可见。
+              className="border-line text-err hover:bg-[rgba(220,38,38,0.1)] flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-sm"
             >
               <X size={14} />
               拒绝
