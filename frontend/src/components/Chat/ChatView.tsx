@@ -98,7 +98,8 @@ export function ChatView({
 }: ChatViewProps) {
   const sid = session.session_id;
   const readonly = isReadonlySession(session);
-  // 无操作驱逐状态：输入仍可用，提交即唤醒；提示条 + placeholder 引导
+  // 会话已释放状态（无操作驱逐 / 崩溃与超时收敛后的 COLD 收尾，同为 4001）：
+  // 输入仍可用，提交即唤醒；提示条 + placeholder 引导
   const wsStatus = useWsStore((s) => (sid ? s.status[sid] : undefined));
   const evicted = wsStatus === 'evicted';
   // 会话可接收消息：仅 ready（就绪）与 evicted（提交即唤醒）放行。
@@ -155,7 +156,7 @@ export function ChatView({
         )}
         {evicted && (
           <div className="chat-hint" role="status">
-            会话已因长时间无操作释放（容器已归还），发送消息将自动唤醒，冷启动约需数十秒
+            会话已释放（容器已归还，上下文已存档），发送消息将自动唤醒，冷启动约需数十秒
           </div>
         )}
         <MessageList

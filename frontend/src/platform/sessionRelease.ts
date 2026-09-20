@@ -1,25 +1,31 @@
 // 会话释放统一入口 —— 所有「切走即释放」的调用点必须经此函数。
 //
-// 串行语义（修复「一并发却报超并发」）：deactivate 在后端是耗时操作
-// （中断轮次 → 存档 → 归还容器），槽位到响应返回才空出。任何调用点若
-// fire-and-forget（如 void deactivate().catch()），新会话的 WS 会在释放
-// 落地前建连 → 撞后端并发准入 → QUOTA_EXCEEDED / CAPACITY_FULL。
+// 严格串行语义（修复「一并发却报超并发」）：deactivate 在后端是耗时操作
+// （中断轮次 → 存档 → 归还容器），槽位归还发生在服务端，前端**不能**用
+// 「请求已发出 / 已超时」推断它已完成。任何调用点若 fire-and-forget
+// （如 void deactivate().catch()），新会话的 WS 会在释放落地前建连 →
+// 撞后端并发准入 → QUOTA_EXCEEDED / CAPACITY_FULL。
 //
-// 流程：①开交接闸门（新会话 WS 暂不建连）②乐观 patch COLD
-// ③await deactivate（超时保护）④回查确认服务端已离开 live ⑤关闸门
-// 并刷新列表。in-flight Map 按 sid 去重：多处调用点（ModuleWorkspacePage
-// 切换 effect、SessionHistory/AppHeader 离开确认弹窗）对同一会话只会
-// 发出一次 deactivate。任一步超时/失败也一定关闸（闸门自身另有兜底
-// 超时），绝不把新会话永久挡在门外。
+// 流程：①开交接闸门（新会话 WS 暂不建连、创建请求 await 本函数）
+// ②乐观 patch COLD ③发 deactivate（仅请求超时保护）④**轮询服务端直到
+// 会话自报已离开 live（= 槽位已归还）** ⑤关闸门并刷新列表。
+// 放行判据只有第④步的事实，不设"超时即放行"；闸门自身的兜底超时只是
+// 防死锁的最后一道保险（正常路径走不到）。
+//
+// in-flight Map 按 sid 去重：多处调用点（ModuleWorkspacePage 切换 effect、
+// SessionHistory/AppHeader 离开确认弹窗、新建会话前置让位）对同一会话只会
+// 发出一次 deactivate，而 await 到的是同一个「确认落地」Promise。
 
+import { errorStatus } from '../api/client';
 import { requestSessionListRefresh } from '../hooks/useSessionList';
 import { useSessionHandoffStore } from '../store/sessionHandoffStore';
 import { useSessionStore } from '../store/sessionStore';
 import { useWsStore } from '../store/wsStore';
 import type { SessionStatus } from '../types/session';
 import {
+  RELEASE_CONFIRM_MAX_MS,
   RELEASE_CONFIRM_POLL_INTERVAL_MS,
-  RELEASE_CONFIRM_POLL_TIMES,
+  RELEASE_CONFIRM_POLL_MAX_INTERVAL_MS,
   RELEASE_CONFIRM_TIMEOUT_MS,
 } from '../utils/constants';
 import type { SessionProvider } from './types';
@@ -55,23 +61,36 @@ function sleep(ms: number): Promise<void> {
 }
 
 /**
- * 确认中断状态已落地：回查服务端，会话须已离开 live（容器槽位已归还）才
- * 放行新会话建连。deactivate 的 HTTP 响应本身代表 sup.deactivate 已完成，
- * 此处是二次确认（覆盖本地 store 过期、后端异步收敛等导致的状态不一致）。
- * 回查失败（404 / 网络错误）按「已释放」处理 —— 会话不存在即不占槽。
+ * 确认槽位已归还：轮询服务端，直到会话**自报**已离开 live。
+ *
+ * 这是严格串行的唯一放行判据 —— 不用「请求已发出 / 已超时」推断。
+ * 服务端 `supervisor._evict` 在受保护区里先 `pool.release(sid)`（归还并发
+ * 槽位）再 `_persist_status(COLD)`，因此「非 live」成立即代表槽位已归还；
+ * 而 DB 尚未更新（仍报 live）时继续等，绝不提前放行。
+ *
+ * - 404：会话已不存在（不占槽位）→ 确认完成；
+ * - 其它错误（网络抖动）：**不足**以判定，继续轮询到预算耗尽；
+ * - 预算耗尽仍无定论：按已释放放行并留 console 告警（防死锁，与闸门兜底同源）。
  */
 async function confirmReleased(provider: SessionProvider, sid: string): Promise<void> {
-  for (let i = 0; i < RELEASE_CONFIRM_POLL_TIMES; i += 1) {
+  const deadline = Date.now() + RELEASE_CONFIRM_MAX_MS;
+  let interval = RELEASE_CONFIRM_POLL_INTERVAL_MS;
+  for (;;) {
     try {
       const detail = await provider.get(sid);
       if (detail.status !== 'live') {
         useSessionStore.getState().patchSession(sid, { status: detail.status as SessionStatus });
         return;
       }
-    } catch {
-      return; // 404 / 网络错误：会话已不存在或不可达，按已释放处理
+    } catch (err) {
+      if (errorStatus(err) === 404) return; // 会话不存在即不占槽位
     }
-    await sleep(RELEASE_CONFIRM_POLL_INTERVAL_MS);
+    if (Date.now() >= deadline) {
+      console.warn(`[release] ${sid} 释放确认超时（按已释放放行，由后端准入层裁决）`);
+      return;
+    }
+    await sleep(interval);
+    interval = Math.min(Math.round(interval * 1.5), RELEASE_CONFIRM_POLL_MAX_INTERVAL_MS);
   }
 }
 
@@ -80,14 +99,23 @@ async function confirmReleased(provider: SessionProvider, sid: string): Promise<
  *
  * @param sid 目标会话 id
  * @param provider 当前能力域的 SessionProvider（各调用点均有 agent 引用）
+ * @param opts.force 后端已明确告知「该登录仍有会话占着并发槽位」时为 true：
+ *   此时不能再按本地 status 过滤 —— 本地可能已被乐观打成 cold（甚至在途
+ *   重注水），而槽位实际还被后端持有。强制发一次 deactivate（后端幂等，
+ *   已 COLD 返回 409 即视为已释放），是"一并发却撞并发准入"的最后一道自愈。
  */
-export function releaseSessionWithGate(sid: string, provider: SessionProvider): Promise<void> {
+export function releaseSessionWithGate(
+  sid: string,
+  provider: SessionProvider,
+  opts: { force?: boolean } = {},
+): Promise<void> {
   const inflight = releasing.get(sid);
   if (inflight) return inflight;
   const st = useSessionStore.getState();
   const session = st.sessions[sid];
-  // 无需释放（已 cold / 只读 / 会话不存在）：若调用方已预开闸门，立即开闸
-  if (!session || session.status !== 'live' || session.read_only) {
+  // 无需释放（已 cold / 只读 / 会话不存在）：若调用方已预开闸门，立即开闸。
+  // force 时跳过 status 判定（只读会话与不存在的会话仍然跳过）。
+  if (!session || session.read_only || (!opts.force && session.status !== 'live')) {
     useSessionHandoffStore.getState().end(sid);
     return Promise.resolve();
   }
@@ -101,12 +129,18 @@ export function releaseSessionWithGate(sid: string, provider: SessionProvider): 
   st.patchSession(sid, { status: 'cold' });
 
   const task = (async () => {
+    // ①发 deactivate：仅对**请求本身**做超时保护。超时/失败都**不**视为已释放
+    //   （后端可能只是响应慢，容器仍在收尾）—— 是否放行由第②步的服务端确认裁决。
     try {
       await withTimeout(provider.deactivate(sid), RELEASE_CONFIRM_TIMEOUT_MS);
+    } catch {
+      // 404/409/超时：会话可能已不在 live 或不可达，交给确认轮询判定
+    }
+    // ②严格串行：轮询到服务端自报已离开 live（槽位已归还）才开闸放行建连。
+    try {
       await confirmReleased(provider, sid);
     } catch {
-      // deactivate 失败（404/409/超时）说明会话已不在 live 或不可达；
-      // 交由后端准入层裁决，闸门已开即不会阻塞新会话太久
+      // 确认过程本身异常（不应发生）：保守按已释放放行，避免把新会话永久挡住
     } finally {
       releasing.delete(sid);
       useSessionHandoffStore.getState().end(sid);

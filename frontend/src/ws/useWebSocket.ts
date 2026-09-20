@@ -149,6 +149,10 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
   const releasePending = useSessionHandoffStore((s) =>
     sessionId ? Object.keys(s.pending).length > 0 : false,
   );
+  // 新建会话进行中（创建请求未落地）：新建语义是"切换到新会话"，此间同样
+  // 不得建连 —— 否则旧会话在释放完成后会被本 effect 重新建连（cold + resume
+  // → 后端 re-arm 重新占槽），把刚让出的并发槽位抢回去，创建请求随即撞准入。
+  const creating = useSessionHandoffStore((s) => s.creating);
   const clientRef = useRef<WebSocketClient | null>(null);
   const listenersRef = useRef(new Set<(frame: ServerFrame) => void>());
   // 交接期间把本会话连接状态复位为 idle：不让上一轮残留状态（failed /
@@ -165,7 +169,7 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
   const readyFallbackRef = useRef<number | null>(null);
 
   useEffect(() => {
-    if (!sessionId || !guipReady || !canConnect || releasePending) return;
+    if (!sessionId || !guipReady || !canConnect || releasePending || creating) return;
     const sid = sessionId;
     // 注意：store 动作统一 getState() 现取现用，不在 effect 顶部快照
 
@@ -504,14 +508,15 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
             .addSystemMessage(sid, 'error', '会话唤醒失败，消息未发送，请重试');
         }
       } else if (next === 'evicted') {
-        // 无操作驱逐：后端已释放容器并回 COLD。本地同步标记 cold，使提交唤醒
-        // 时 getResume()=true 直接 resume（免一次 3001 往返）；自动重连冻结
-        // 在 WebSocketClient 4001 分支处理，提交时由 wake() 解除。
+        // 会话已释放（无操作驱逐 / 崩溃与超时收敛后的 COLD 收尾，二者同为
+        // 4001）：本地同步标记 cold，使提交唤醒时 getResume()=true 直接 resume；
+        // 自动重连冻结在 WebSocketClient 4001 分支处理，提交时由 wake() 解除。
+        // 文案不写"长时间无操作"——崩溃/超时收敛走的也是这条分支。
         useSessionStore.getState().patchSession(sid, { status: 'cold' });
         useConversationStore.getState().addSystemMessage(
           sid,
           'info',
-          '会话已因长时间无操作释放（容器已归还）。发送消息将自动唤醒，冷启动约需数十秒。',
+          '会话已释放（容器已归还，上下文已存档）。发送消息将自动唤醒，冷启动约需数十秒。',
         );
       }
       if (next === 'auth_failed') {
@@ -552,6 +557,14 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
       getLoginName: () => useAuthStore.getState().guipUser?.loginName ?? null,
       // COLD 会话恢复：resume=true 唤醒（每次重连现取，patch 为 cold 后自动生效）
       getResume: () => useSessionStore.getState().sessions[sid]?.status === 'cold',
+      // 交接闸门下沉到客户端：任一会话正在释放（槽位未归还）或新建会话进行中
+      // 时，本次（重）连延后重试。必须在这里拦——客户端的自动重连（网络抖动
+      // 退避、SESSION_COLD 3001、探测判死 forceReconnect）都不经过上面的 effect，
+      // 只在 effect 上挂闸门拦不住，它会抢回槽位导致新会话撞准入（误报超并发）。
+      canConnect: () => {
+        const handoff = useSessionHandoffStore.getState();
+        return !handoff.creating && Object.keys(handoff.pending).length === 0;
+      },
       onFrame: handleFrame,
       onStatus: handleStatus,
     });
@@ -584,7 +597,7 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
       pendingTextRef.current = null;
       useWsStore.getState().setStatus(sid, 'idle');
     };
-  }, [sessionId, guipReady, canConnect, releasePending]);
+  }, [sessionId, guipReady, canConnect, releasePending, creating]);
 
   const submit = useCallback(
     (text: string, permissionMode?: string, files?: string[]): boolean => {

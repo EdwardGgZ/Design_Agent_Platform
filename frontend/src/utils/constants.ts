@@ -32,7 +32,8 @@ export const WS_CLOSE_CODES = {
   ABNORMAL: 1006,
   /** 会话未活跃（COLD，resume=false 准入被拒）：前端应带 resume=true 重连唤醒。 */
   SESSION_COLD: 3001,
-  /** 无操作驱逐（后端先发 session_evicted 帧再关闭）：前端冻结自动重连，提交时唤醒。 */
+  /** 会话已释放（无操作驱逐 / 崩溃与超时收敛后的 COLD 收尾；后端先发
+   *  session_evicted 帧再关闭）：前端冻结自动重连，提交消息时唤醒。 */
   NO_ACTIVITY_EVICTED: 4001,
   BAD_REQUEST: 4400,
   AUTH_FAILED: 4401,
@@ -52,17 +53,31 @@ export const WS_CLOSE_MESSAGES: Record<number, string> = {
   [WS_CLOSE_CODES.SESSION_CLOSED]: '会话已关闭',
   [WS_CLOSE_CODES.SESSION_NOT_FOUND]: '会话不存在',
   [WS_CLOSE_CODES.RATE_LIMITED]: '连接过于频繁，已被限流，稍后将自动重试',
-  [WS_CLOSE_CODES.NO_ACTIVITY_EVICTED]: '会话已因长时间无操作释放，发送消息将自动唤醒',
+  [WS_CLOSE_CODES.NO_ACTIVITY_EVICTED]: '会话已释放，发送消息将自动唤醒',
   [WS_CLOSE_CODES.SERVER_ERROR]: '会话暂不可用（服务端错误）',
 };
 
+/**
+ * 并发占位未归还时的统一提示（唯一文案）。
+ *
+ * 同一根因（上一个会话正在释放 / 正在重注水，槽位还没归还）会在两个出口暴露：
+ * ① 新建会话 POST /v1/sessions 被 429 拒（api/client.ts::mapCreateError）；
+ * ② 新会话 WS 建连被后端准入拒（error 帧 QUOTA_EXCEEDED + close 3001）。
+ * 两处共用本常量，避免用户在同一个"交接瞬间"看到两种不同措辞的弹窗。
+ */
+export const CONCURRENCY_BUSY_MESSAGE = '上一个会话仍在释放中，请稍候重试（并发槽位未归还）';
+
+/** 新建会话遇 429（并发槽位未归还）时的自动重试等待：先等一拍再重试一次。 */
+export const CREATE_RETRY_DELAY_MS = 1_500;
+
+/** WS 建连/重连遇交接闸门关闭（有会话正在释放）时的延后重试间隔。 */
+export const GATE_RETRY_DELAY_MS = 800;
+
 /** 准入失败 reason 常量 → 中文文案（error 帧 code / close reason，F3.0 契约优先）。 */
 export const WS_ADMISSION_MESSAGES: Record<string, string> = {
-  TENANT_QUOTA_EXCEEDED:
-    '并发配额已满：另一会话正在执行任务或仍被其他窗口连接，请先等待或中断该会话',
+  TENANT_QUOTA_EXCEEDED: CONCURRENCY_BUSY_MESSAGE,
   /** 后端实际下发的 code 为 QUOTA_EXCEEDED（契约名为 TENANT_QUOTA_EXCEEDED，兼容两键）。 */
-  QUOTA_EXCEEDED:
-    '并发配额已满：另一会话正在执行任务或仍被其他窗口连接，请先等待或中断该会话',
+  QUOTA_EXCEEDED: CONCURRENCY_BUSY_MESSAGE,
   /** 容量满/排队超时（如切换会话时旧容器未释放）：只提示一次，不自动重连。 */
   CAPACITY_FULL: '服务容量已满：其他会话可能仍占用容器，请稍后重试或等待其任务完成',
   SESSION_UNAVAILABLE: '会话复活失败，可稍后重试或新建会话',
@@ -101,15 +116,20 @@ export const UNAVAILABLE_MAX_RETRIES = 2;
 /** 唤醒等待超过该时长追加「仍在排队/冷启动中」提示（纯前端计时）。 */
 export const WAKEUP_SLOW_HINT_MS = 30_000;
 
-// ---- 会话切换：旧会话释放确认（切走即释放 → 新会话接入串行化）----
-/** deactivate 等待上限：后端存档偶发慢，超时即放行（不能把切换卡死）。 */
+// ---- 会话切换：旧会话释放确认（切走即释放 → 新会话接入严格串行）----
+/** deactivate **请求**超时上限（后端存档偶发慢）。超时/失败不视为已释放 ——
+ *  槽位是否归还一律由「服务端自报已离开 live」裁决（见下）。 */
 export const RELEASE_CONFIRM_TIMEOUT_MS = 20_000;
-/** 释放后回查服务端状态的轮询间隔（确认已离开 live = 槽位已归还）。 */
+/** 确认槽位已归还的轮询预算：严格串行下这就是新会话开始建连的最晚时刻。 */
+export const RELEASE_CONFIRM_MAX_MS = 60_000;
+/** 确认轮询初始间隔与上限（退避，避免长等待时刷爆接口）。 */
 export const RELEASE_CONFIRM_POLL_INTERVAL_MS = 400;
-/** 释放后回查次数上限（超时按已释放放行，由后端准入层兜底裁决）。 */
-export const RELEASE_CONFIRM_POLL_TIMES = 5;
-/** 闸门兜底：无论释放请求成败，到点强制放行新会话建连。 */
-export const RELEASE_GATE_MAX_MS = 30_000;
+export const RELEASE_CONFIRM_POLL_MAX_INTERVAL_MS = 2_000;
+/** 闸门兜底（死锁保护，必须大于「请求超时 + 确认预算」）：到点强制放行，
+ *  正常路径永远走不到这里 —— 放行判据是服务端确认，不是计时。 */
+export const RELEASE_GATE_MAX_MS = 90_000;
+/** 新建闸门兜底：创建请求（含 429 重试）绝不能把建连永久挡住，到点强制放行。 */
+export const CREATE_GATE_MAX_MS = 60_000;
 /**
  * 会话就绪兜底：容器 spawn 中后端 pump_ready 直接 return，不发 session_ready
  * （backend: turn.py::pump_ready 的 adapter=None 分支，就绪信号要等首条消息）。

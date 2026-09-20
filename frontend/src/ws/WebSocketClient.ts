@@ -7,6 +7,7 @@ import { buildWsUrl } from './protocol';
 import type { ClientFrame, ServerFrame, SubmitFrame, WsStatus } from '../types/ws';
 import {
   CAPACITY_RETRY_DELAY_MS,
+  GATE_RETRY_DELAY_MS,
   HEARTBEAT_INTERVAL_MS,
   HEARTBEAT_MAX_MISSED,
   PROBE_DEBOUNCE_MS,
@@ -28,6 +29,15 @@ export interface WebSocketClientOptions {
   getLoginName?: () => string | null;
   /** 每次（重）连时取最新 resume 标志（COLD 会话唤醒 → resume=true，后端 rehydrate）。 */
   getResume?: () => boolean;
+  /**
+   * 建连/重连前的准入询问：交接闸门关闭（有会话正在释放、后端槽位尚未归还）
+   * 时返回 false，本次建连延后重试。
+   *
+   * 必要性：闸门若只挂在 React effect 上，只能拦住"新会话首次建连"；后端主动
+   * 促成的重连（会话转 COLD 后 close 3001 → 前端自动带 resume 重连）走的是本
+   * 类内部的 connect()，会绕过 effect 抢回槽位，表现为"只有一个会话却报超并发"。
+   */
+  canConnect?: () => boolean;
   onFrame: (frame: ServerFrame) => void;
   onStatus: (status: WsStatus, detail?: { attempt?: number; closeCode?: number }) => void;
   /** 测试注入用；默认使用全局 WebSocket。 */
@@ -63,6 +73,13 @@ export class WebSocketClient {
   /** 建立连接（幂等：已有连接先清理）。 */
   connect(): void {
     if (this.disposed) return;
+    // 交接闸门关闭（有会话正在释放，槽位未归还）：此刻建连会被后端并发准入
+    // 拒绝 —— 用户只有一个会话却报「超并发」。延后一拍重试即可；闸门自身带
+    // 兜底超时（RELEASE_GATE_MAX_MS），不会把连接永久挡在门外。
+    if (this.opts.canConnect && !this.opts.canConnect()) {
+      this.scheduleOnce(GATE_RETRY_DELAY_MS);
+      return;
+    }
     this.teardown();
 
     const url = buildWsUrl(

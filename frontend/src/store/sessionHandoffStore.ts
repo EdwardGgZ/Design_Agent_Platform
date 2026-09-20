@@ -10,15 +10,24 @@
 // 绝不把新会话永久挡在门外（错误态仍由后端准入层裁决与 UI 提示）。
 
 import { create } from 'zustand';
-import { RELEASE_GATE_MAX_MS } from '../utils/constants';
+import { CREATE_GATE_MAX_MS, RELEASE_GATE_MAX_MS } from '../utils/constants';
 
 interface HandoffState {
   /** 正在释放中的会话 id → 闸门开启时刻（ms）。 */
   pending: Record<string, number>;
+  /**
+   * 新建会话请求进行中（创建未落地）：期间同样不得自动建连。
+   * 新建语义是"切换到新会话"——旧会话若在释放完成后被 effect 重新建连
+   * （cold + resume → 后端 re-arm），会把刚让出的并发槽位抢回去，随后的
+   * 创建请求就会撞并发准入（误报超并发）。
+   */
+  creating: boolean;
   /** 开启闸门（幂等；重复 begin 只刷新兜底计时）。 */
   begin: (sid: string) => void;
   /** 关闭闸门（幂等）。 */
   end: (sid: string) => void;
+  /** 标记新建会话进行中 / 结束。 */
+  setCreating: (creating: boolean) => void;
   /** 全清（账户切换 / 会话列表重置）。 */
   clear: () => void;
 }
@@ -26,8 +35,12 @@ interface HandoffState {
 /** 兜底定时器：sid → timeout id（模块级，不进 state，避免触发订阅）。 */
 const gateTimers = new Map<string, number>();
 
+/** 新建闸门兜底定时器：创建流程异常也不能把建连永久挡住。 */
+let createTimer: number | null = null;
+
 export const useSessionHandoffStore = create<HandoffState>((set) => ({
   pending: {},
+  creating: false,
   begin: (sid) => {
     const prev = gateTimers.get(sid);
     if (prev !== undefined) window.clearTimeout(prev);
@@ -60,10 +73,33 @@ export const useSessionHandoffStore = create<HandoffState>((set) => ({
       return { pending: next };
     });
   },
+  setCreating: (creating) => {
+    if (createTimer !== null) {
+      window.clearTimeout(createTimer);
+      createTimer = null;
+    }
+    if (creating) {
+      // 兜底：创建流程若异常中断（未走到 setCreating(false)），到点强制放行，
+      // 否则本闸门会让所有会话永久无法建连。
+      createTimer = window.setTimeout(() => {
+        createTimer = null;
+        set((state) => (state.creating ? { creating: false } : state));
+      }, CREATE_GATE_MAX_MS);
+    }
+    set((state) => (state.creating === creating ? state : { creating }));
+  },
   clear: () => {
     for (const timer of gateTimers.values()) window.clearTimeout(timer);
     gateTimers.clear();
-    set((state) => (Object.keys(state.pending).length === 0 ? state : { pending: {} }));
+    if (createTimer !== null) {
+      window.clearTimeout(createTimer);
+      createTimer = null;
+    }
+    set((state) =>
+      Object.keys(state.pending).length === 0 && !state.creating
+        ? state
+        : { pending: {}, creating: false },
+    );
   },
 }));
 

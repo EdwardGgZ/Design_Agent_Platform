@@ -164,6 +164,11 @@ export function SessionHistory({
   const openSession = (sid: string) => {
     // 乐观占位（创建中）：仅是列表反馈，不可进入
     if (useSessionStore.getState().sessions[sid]?.optimistic) return;
+    // 交接锁定（创建中 / 释放中 / 当前会话接入未就绪）：样式只挡住了鼠标
+    // （.history-item.locked 的 pointer-events: none），键盘 Enter 仍会走到
+    // 这里 —— 必须在此同样拦下，否则切换会绕过串行闸门，与正在进行的释放 /
+    // 创建踩踏（超并发回归）。当前会话自身不受限（无操作）。
+    if (handoffLocked && sid !== currentId) return;
     if (sid !== currentId && isGenerating) {
       setPendingLeave({ kind: 'switch', sid });
       return;

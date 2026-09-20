@@ -8,6 +8,7 @@ import ky from 'ky';
 import { useAuthStore } from '../store/authStore';
 import { useUiStore } from '../store/uiStore';
 import type { ApiErrorBody } from '../types/api';
+import { CONCURRENCY_BUSY_MESSAGE } from '../utils/constants';
 
 // 入口前缀说明：生产网关仅接受 /design_agent/* 请求（nginx/gateway.conf 剥离前缀后转发）。
 // 不使用 ky 的 prefixUrl——它只做字符串拼接，会把测试传入的绝对 URL 破坏；
@@ -150,10 +151,12 @@ export async function mapCreateError(error: unknown): Promise<CreateErrorState> 
   const status = errorStatus(error);
   if (status === 429) {
     const detail = (await extractErrorDetail(error)) ?? '';
-    // 并发配额与频率限流共用 429，按 detail 区分文案：后端并发文案为中文「并发会话配额已用尽」
+    // 并发配额与频率限流共用 429，按 detail 区分文案。并发分支与 WS 准入提示
+    // 共用同一句话（constants.CONCURRENCY_BUSY_MESSAGE）：同一根因（上一个会话
+    // 槽位未归还）不应出现两种措辞。
     return {
       text: /concurrent/i.test(detail) || /并发/i.test(detail)
-        ? '并发会话已达上限，请先关闭当前会话'
+        ? CONCURRENCY_BUSY_MESSAGE
         : '请求过于频繁，请稍后再试',
       retryAfter: null,
     };

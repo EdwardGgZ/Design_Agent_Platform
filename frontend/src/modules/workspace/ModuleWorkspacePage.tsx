@@ -9,7 +9,7 @@
 import { Loader2 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { extractErrorDetail, mapCreateError } from '../../api/client';
+import { errorStatus, extractErrorDetail, mapCreateError } from '../../api/client';
 import { getSession, uploadSessionFile } from '../../api/sessions';
 import { recordModuleAccess } from '../../api/stats';
 import { ChatView } from '../../components/Chat/ChatView';
@@ -30,7 +30,11 @@ import type { PermissionPolicy, Session, SessionStatus, SessionType } from '../.
 import { canResumeSession, isReadonlySession } from '../../types/session';
 import type { WsStatus } from '../../types/ws';
 import { MonitorIcon } from '../../shared/icons';
-import { WAKEUP_SLOW_HINT_MS } from '../../utils/constants';
+import {
+  CONCURRENCY_BUSY_MESSAGE,
+  CREATE_RETRY_DELAY_MS,
+  WAKEUP_SLOW_HINT_MS,
+} from '../../utils/constants';
 import { modelSwitchCommand } from '../../utils/model';
 import { ArtifactPreview } from './ArtifactPreview';
 import { DocChip, UploadButton, removeUploadedDoc } from './DocChips';
@@ -248,10 +252,10 @@ export function ModuleWorkspacePage() {
    * SessionHistory / AppHeader 的离开确认弹窗等所有释放点共用，保证
    * 任何调用点都不会绕过闸门或重复发出 deactivate。
    */
-  const releaseSessionIfIdle = useCallback((sid: string): Promise<void> => {
+  const releaseSessionIfIdle = useCallback((sid: string, force = false): Promise<void> => {
     const provider = providerRef.current;
     if (!provider) return Promise.resolve();
-    return releaseSessionWithGate(sid, provider);
+    return releaseSessionWithGate(sid, provider, { force });
   }, []);
 
   // 切走即释放 + 切入即同步：currentId A → B 时释放 A，并立即拉取服务端
@@ -301,6 +305,16 @@ export function ModuleWorkspacePage() {
   // 首条消息即建会话：创建中态 + 待提交文本（创建成功后自动提交第一条消息）
   // 待提交文本绑定创建出的 sid：历史/WS 未就绪时保留，就绪后自动提交；切会话则丢弃
   const [creating, setCreating] = useState(false);
+  /**
+   * 新建态双写：本地 state 管 UI（按钮「创建中…」与占位），交接闸门 store 管
+   * 建连门控。新建会话期间禁止任何会话自动建连 —— 旧会话若在释放完成后被
+   * useWebSocket 的 effect 重新建连（cold + resume → 后端 re-arm），会把刚
+   * 让出的并发槽位抢回去，随后的创建请求就撞后端并发准入（误报超并发）。
+   */
+  const setCreatingAll = useCallback((value: boolean) => {
+    setCreating(value);
+    useSessionHandoffStore.getState().setCreating(value);
+  }, []);
   const [pendingFirst, setPendingFirst] = useState<{ sid: string; text: string } | null>(null);
 
   // 三步严格串行：hydrated 后才建 WS 连接
@@ -408,7 +422,7 @@ export function ModuleWorkspacePage() {
   /** 创建会话（带当前所选模型 + 执行策略）并跳转；失败时 F4 映射为横幅就地提示。 */
   const createSession = async (): Promise<boolean> => {
     if (creating || !sessionProvider || !agent) return false;
-    setCreating(true);
+    setCreatingAll(true);
     // 乐观占位：点击即在列表顶部出现「新会话」（琥珀点「正在创建…」），
     // 创建落地后替换为真实会话、失败即移除。resumable=false 确保占位即使
     // 被选中也不会触发 WS 建连；同时避免黄点错闪在旧会话上。
@@ -428,28 +442,72 @@ export function ModuleWorkspacePage() {
     });
     try {
       // 新建自动让位（tenant_max_concurrent=1）：旧 live 会话占位会让创建
-      // 被 429 拒绝（进入排队）。新建即表达切换意图 —— deactivate 将快照
-      // 存 MinIO（COLD，可随时恢复），无数据丢失。配额按用户全局计
-      // （不限模块类型）；此处为最优路径，store 状态过期时由后端
-      // yield_for_login 兜底（创建端点 429 前让位重试一次）。
-      // 注意：只让位「本模块」的 live 会话。其他模块仍在执行/占位的会话
-      // 不属于本次“新建即切换”意图，不在此停用（否则会出现跨模块
-      // “会话串”——如 UI 设计执行中，进视频模块新建会话把 UI 会话杀掉）；
-      // 跨模块占位由后端 yield_for_login（仅让位空闲）+ 429 排队语义兜底。
+      // 被 429 拒绝（后端拒的是「并发槽位」，不是「会话」）。新建即表达切换
+      // 意图 —— deactivate 将快照存 MinIO（COLD，可随时恢复），无数据丢失。
+      // 配额按用户全局计（不限模块类型）；此处为最优路径，store 状态过期时
+      // 由后端 yield_for_login 兜底（创建端点 429 前让位重试一次）。
+      // 注意：只让位「本模块」的会话。其他模块仍在执行/占位的会话不属于本次
+      // “新建即切换”意图，不在此停用（否则会出现跨模块“会话串”——如 UI 设计
+      // 执行中，进视频模块新建会话把 UI 会话杀掉）。
+      //
+      // 让位范围**不能**按 status === 'live' 过滤：切走 /「中断当前会话」确认
+      // 弹窗会先乐观把旧会话打成 cold（platform/sessionRelease.ts），而它恰恰
+      // 是「槽位还没归还、正在释放」的那一个 —— 漏掉它就等于让 create 抢跑，
+      // 直接撞后端并发准入（用户只有一个会话却被告知「并发已达上限」）。
       const store0 = useSessionStore.getState();
       const originCurrentId = store0.currentId;
-      const occupying = Object.values(store0.sessions).filter(
-        (s) => s.status === 'live' && s.session_type === sessionType,
-      );
-      for (const s of occupying) {
-        // 复用串行释放：await 到确认释放落地再创建，避免新会话撞并发准入
-        await releaseSessionIfIdle(s.session_id);
-      }
-      const summary = await sessionProvider.create({
-        sessionType,
-        permissionPolicy: executionPolicy,
-        model: defaultModel ?? undefined,
-      });
+      /**
+       * 本域所有可能仍占用槽位的会话 → 释放 Promise。正在释放中的会话复用同一
+       * in-flight promise（await 它才是真的等到槽位归还）；已 cold 且无在途
+       * 释放的会立刻 resolve，不产生多余请求。
+       */
+      const yieldModuleSessions = (force = false): Promise<void>[] =>
+        Object.values(useSessionStore.getState().sessions)
+          .filter(
+            (s) =>
+              s.session_type === sessionType &&
+              !s.read_only &&
+              !s.optimistic &&
+              s.status !== 'closed',
+          )
+          .map((s) => releaseSessionIfIdle(s.session_id, force));
+      const createWithConcurrencyRetry = async (): Promise<SessionSummary> => {
+        try {
+          return await sessionProvider.create({
+            sessionType,
+            permissionPolicy: executionPolicy,
+            model: defaultModel ?? undefined,
+          });
+        } catch (err) {
+          // 并发槽位未归还（429）：后端已让位一次，但旧会话可能仍在收尾
+          // （轮次定格 + 容器归还，秒级）—— 等一拍、再让位一次后重试一遍，
+          // 避免把「交接瞬间」误报成「并发已达上限」。
+          if (errorStatus(err) !== 429) throw err;
+          useUiStore.getState().showToast({
+            id: 'create-concurrency-wait',
+            level: 'info',
+            message: CONCURRENCY_BUSY_MESSAGE,
+            spinner: true,
+            sticky: true,
+            closable: false,
+          });
+          try {
+            await new Promise((resolve) => window.setTimeout(resolve, CREATE_RETRY_DELAY_MS));
+            // 后端已明确告知槽位被占：这里强制释放（忽略本地 status）——
+            // 本地被打成 cold / 在途重注水的会话也可能正占着那个槽位。
+            await Promise.all(yieldModuleSessions(true));
+            return await sessionProvider.create({
+              sessionType,
+              permissionPolicy: executionPolicy,
+              model: defaultModel ?? undefined,
+            });
+          } finally {
+            useUiStore.getState().dismissToast('create-concurrency-wait');
+          }
+        }
+      };
+      await Promise.all(yieldModuleSessions());
+      const summary = await createWithConcurrencyRetry();
       // 立即入 store：详情页渲染不依赖列表刷新，创建成功即跳转（不闪 StartView）
       const store = useSessionStore.getState();
       store.addSession(
@@ -460,7 +518,7 @@ export function ModuleWorkspacePage() {
       // 列表中可随时点入，强行 navigate 会打断用户的当前操作。
       const switchedAway = useSessionStore.getState().currentId !== originCurrentId;
       if (switchedAway) {
-        setCreating(false);
+        setCreatingAll(false);
         requestSessionListRefresh(sessionType);
         return true;
       }
@@ -509,7 +567,7 @@ export function ModuleWorkspacePage() {
     } catch (err) {
       // 创建失败：移除乐观占位（用户可重试，不再残留幽灵条目）
       useSessionStore.getState().removeSession(optimisticId);
-      setCreating(false);
+      setCreatingAll(false);
       const mapped = await mapCreateError(err);
       useUiStore.getState().showBanner('error', mapped.text);
       return false;
@@ -547,11 +605,12 @@ export function ModuleWorkspacePage() {
   useEffect(() => {
     setPreviewOpen(false);
     setActiveTurn(null);
-    setCreating(false);
+    // 创建成功后会跳到新会话（currentId 变化）：新建态在此收尾，闸门随之开
+    setCreatingAll(false);
     setHistoryCollapsed(false);
     pinnedRef.current = false;
     lastLatestRef.current = null;
-  }, [currentId]);
+  }, [currentId, setCreatingAll]);
 
   // 列表 summary 不含 permission_policy，选中后懒加载 detail 补齐
   const sid = session?.session_id ?? null;
