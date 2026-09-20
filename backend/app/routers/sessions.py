@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import mimetypes
@@ -78,6 +79,13 @@ router = APIRouter(prefix="/v1/sessions", tags=["sessions"])
 # Content-Disposition 文件名白名单（SS-6）：[\w\-.] 之外的字符会被替换，
 # 防止恶意构造的文件名注入头部语法。
 _FILENAME_SAFE = re.compile(r"[^\w\-.]")
+
+# 新建会话被并发配额拒绝后的让位等待窗口。旧会话被「中断/切走」触发释放时，
+# 它还会处于 busy（轮次定格）或已摘注册表（容器归还中）的收尾态，单次让位
+# 必然失败 —— 用户实际只占一个并发，这段时间内报 429 属于误报。窗口内反复
+# 让位并最终重试一次创建，让并发释放落地后能自然接管槽位。
+_CREATE_YIELD_WAIT_SECONDS = 8.0
+_CREATE_YIELD_POLL_SECONDS = 0.5
 
 
 def _sanitize_filename(name: str) -> str:
@@ -391,13 +399,22 @@ async def create_session(
             )
             break
         except LoginQuotaExceeded:
-            # 自动让位（tenant_max_concurrent=1）：新建即切换意图 ——
-            # 先停用本登录名下空闲的 live 会话（快照可恢复）再重试一次；
-            # 无可让位（旧会话执行中）或重试仍满才真正 429（排队语义
-            # 只在此时出现，由前端映射为可理解的提示）。
-            if attempt == 0 and await sup.yield_for_login(login_name) > 0:
-                continue
-            raise HTTPException(status_code=429, detail="并发会话配额已用尽")
+            # 自动让位（tenant_max_concurrent=1）：新建即切换意图 —— 先停用本
+            # 登录名下空闲的 live 会话（快照可恢复）再重试一次；窗口内始终无可
+            # 让位（旧会话执行中）才真正 429（排队语义只在此时出现，由前端映射
+            # 为可理解的提示）。
+            if attempt == 1:
+                raise HTTPException(status_code=429, detail="并发会话配额已用尽")
+            # 等待窗口：不能只看 yield_for_login 的返回值 —— 用户「中断/切走」
+            # 触发的并发释放（deactivate）也会在窗口内把槽位归还，此时让位返回 0
+            # 但槽位已空。故窗口结束一律重试一次创建，由准入层重新裁决。
+            deadline = time.monotonic() + _CREATE_YIELD_WAIT_SECONDS
+            while True:
+                if await sup.yield_for_login(login_name) > 0:
+                    break
+                if time.monotonic() >= deadline:
+                    break
+                await asyncio.sleep(_CREATE_YIELD_POLL_SECONDS)
         except PoolAdmissionError as exc:
             # 队列满 / 队列超时：以 Retry-After 回压。
             raise HTTPException(

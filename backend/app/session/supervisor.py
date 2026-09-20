@@ -908,8 +908,13 @@ class SessionSupervisor(TurnHandler):
                 SESSIONS_LIVE.dec()
                 # 释放的槽位唤醒池队列头部。
                 await self.pool.release(live.sid)
-                await self._release_warm_pool_if_needed(live)
+                # DB 状态先于容器归还落地：前端「切走即释放」以服务端自报
+                # 非 live 作为"槽位已归还"的唯一放行判据（见 platform/
+                # sessionRelease.ts::confirmReleased），故此处的顺序保证
+                # 「非 live ⇒ 并发槽位已归还」成立；容器归还（归档 + reset，
+                # 秒级）不必再拖着前端等它完成。
                 await self._persist_status(live.sid, SessionStatus.COLD)
+                await self._release_warm_pool_if_needed(live)
             # 注：租户 stage-out 钩子已随 tenant 层移除（数据按 login_name
             # 落在本地数据根，无需回桶）。
             return True
@@ -1338,20 +1343,32 @@ class SessionSupervisor(TurnHandler):
     # --- 清理 / 关闭 ---------------------------------------------------------
 
     async def close_ws_for_recovery(self, sid: uuid.UUID | str) -> None:
-        """关闭会话的全部 WS 连接，促使客户端带 ``resume`` 自动重连（进而重注水）。
+        """会话已收敛为 COLD：通知客户端释放连接，恢复改由用户下一次提交触发。
 
         COLD 会话的恢复入口只有「新 WS 连接 + resume=true」（见 app/routers/ws.py
-        顶部的 COLD 重连分支）；沿用旧连接的客户端只会在已拆除的 adapter 上反复失败。
-        关闭码取 3001（前端语义：会话冷却 → 自动重连唤醒）；4001 是「无操作驱逐 →
-        冻结自动重连」，语义不符。
+        顶部的 COLD 重连分支）；沿用旧连接的客户端只会在已拆除的 adapter 上反复
+        失败，故必须主动断开。
+
+        关闭码取 **4001**（无操作驱逐语义：前端冻结自动重连，提交消息时 ``wake()``
+        唤醒），而不是 3001。原因：3001 会立刻触发前端带 ``resume`` 自动重连 →
+        后端 re-arm，**重新占用该登录的并发槽位并注水数十秒**。崩溃/超时收敛的
+        会话往往已经被用户放弃（或用户正在切走 / 新建会话），槽位被它静默抢回后，
+        新会话就会撞并发准入 —— 用户侧表现为「明明只有一并发却报超并发」。
+        恢复只在用户真正要用这个会话时发生（提交 → wake → 重注水），不抢跑占位。
         """
         try:
             live = self.get(sid)
         except SessionNotFound:
             return
         for conn in list(live.ws_connections):
+            # 先发帧再关闭（与无操作驱逐一致）：前端据此记录原因，UI 提示统一由
+            # 关闭码 4001 → status=evicted 分支给出。
             try:
-                await conn.close(code=3001, reason="session_cold_recovery")
+                await conn.send_json({"type": "session_evicted", "reason": "cold_recovery"})
+            except Exception:  # noqa: BLE001 — best-effort（连接可能已断）
+                pass
+            try:
+                await conn.close(code=4001, reason="session_cold_recovery")
             except Exception:  # noqa: BLE001 — best-effort（连接可能已断）
                 pass
 

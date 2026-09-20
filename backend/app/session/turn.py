@@ -1321,8 +1321,11 @@ class TurnHandler:
                 SESSIONS_LIVE.dec()
                 # 释放的槽位唤醒池队列头部。
                 await self.pool.release(live.sid)
-                await self._release_warm_pool_if_needed(live)
+                # DB 状态先于容器归还落地（与 supervisor._evict 同序）：前端
+                # 「切走即释放」以服务端自报非 live 作为「槽位已归还」的放行
+                # 判据，崩溃收尾时容器归档可能较慢，不能让它拖着切换等待。
                 await self._persist_status(live.sid, SessionStatus.COLD)
+                await self._release_warm_pool_if_needed(live)
             # 关闭 backend 桥接资源（warm pool 模式下为容器 WS + ClientSession）：
             # _cancel_helpers 只停 adapter 读取任务，不关闭 backend —— ClientSession
             # 泄漏到 GC 时才报警告 "Unclosed client session"。shutdown 幂等，
