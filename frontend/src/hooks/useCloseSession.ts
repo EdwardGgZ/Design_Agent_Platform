@@ -18,8 +18,24 @@ export interface UseCloseSessionResult {
   cancelClose: () => void;
 }
 
+/**
+ * 删除中的会话（并发去重）：用户连续点几次关闭（或双击确认）时不得重复发
+ * DELETE —— 第二次必然 404，会触发无意义的「状态回滚 + 删除会话失败」提示。
+ */
+const closing = new Set<string>();
+
 /** 乐观置 closed；成功后从 store 移除（后端硬删），失败回滚并提示（导出便于单测）。 */
 export async function closeWithRollback(sid: string): Promise<void> {
+  if (closing.has(sid)) return;
+  closing.add(sid);
+  try {
+    await closeWithRollbackOnce(sid);
+  } finally {
+    closing.delete(sid);
+  }
+}
+
+async function closeWithRollbackOnce(sid: string): Promise<void> {
   const prevStatus = useSessionStore.getState().sessions[sid]?.status;
   const wasCurrent = useSessionStore.getState().currentId === sid;
   // 删除前记录所属能力域，刷新列表时只重拉该域会话

@@ -473,6 +473,15 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
         useWsStore.getState().setReconnectAttempt(sid, detail.attempt);
       }
 
+      // 重连 toast 的生命周期与「是否仍在重连」严格绑定：只要状态不是
+      // reconnecting，就说明重连已结束（成功 / 耗尽失败 / 被终结 / 连接被拆除），
+      // 必须收起这条 sticky 提示。
+      // 关键场景：关闭会话（DELETE 先拆掉后端连接 → 前端 effect 清理 dispose）
+      // 之后不会再有 ready/failed —— 只在 ready/failed 里 dismiss 会让提示
+      // 永久挂在页面上，而实际已无任何连接在重连。
+      if (next !== 'reconnecting') {
+        useUiStore.getState().dismissToast('ws-reconnect');
+      }
       // 连接状态 → 瞬时 toast 接线（reconnecting / recovered）。
       if (next === 'reconnecting') {
         wasReconnectingRef.current = true;
@@ -488,7 +497,6 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
       } else if (status === 'ready') {
         if (wasReconnectingRef.current) {
           wasReconnectingRef.current = false;
-          useUiStore.getState().dismissToast('ws-reconnect');
           useUiStore.getState().showToast({
             id: 'ws-recovered',
             level: 'success',
@@ -498,8 +506,7 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
             });
         }
       } else if (next === 'failed') {
-        // 重连耗尽：清掉进行中的重连 toast（后端错误码已由 error 帧单独提示）。
-        useUiStore.getState().dismissToast('ws-reconnect');
+        // 重连耗尽：后端错误码已由 error 帧单独提示；此处处理唤醒失败的暂存消息。
         // 唤醒失败：丢弃暂存消息，避免幽灵消息（失败提示已由 error 帧/横幅覆盖）
         if (pendingTextRef.current) {
           pendingTextRef.current = null;
@@ -595,6 +602,10 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
       clearReadyFallback();
       clientRef.current = null;
       pendingTextRef.current = null;
+      // 连接已被拆除（切会话 / 关闭会话 / 新建交接 / 闸门关闭）：重连相关的
+      // 瞬时状态一并归零，避免残留提示与跨会话误报「连接已恢复」。
+      wasReconnectingRef.current = false;
+      useUiStore.getState().dismissToast('ws-reconnect');
       useWsStore.getState().setStatus(sid, 'idle');
     };
   }, [sessionId, guipReady, canConnect, releasePending, creating]);
