@@ -8,6 +8,9 @@ import { DEFAULT_MODEL, OH_MODEL_OPTIONS, type ModelOption } from '../utils/mode
 /** 执行策略（与 openharness 一一对应）：full_auto=全自动 / default=交互审批。 */
 export type ExecutionPolicy = 'full_auto' | 'default';
 
+/** 文生视频模块内视图（仅内存，不持久化；离开模块复位为默认 text-chart）。 */
+export type VideoViewMode = 'text-chart' | 'person-scene';
+
 export type BannerLevel = 'info' | 'warning' | 'error' | 'fatal';
 
 export interface Banner {
@@ -65,6 +68,12 @@ interface UiState {
   selectedModel: string | null;
   /** 执行策略（平台级持久化，跨会话保留；随创建会话一并下发）。 */
   executionPolicy: ExecutionPolicy;
+  /**
+   * 文生视频模块内视图：「文字图表视频」（默认，现有三栏工作台）/
+   * 「人物场景视频」（内嵌 .env 配置链接，见 utils/runtimeConfig）。
+   * 仅内存不持久化；离开文生视频模块时由 AppHeader 复位为默认。
+   */
+  videoViewMode: VideoViewMode;
   /** 模型候选列表：初始为前端硬编码兜底，加载成功后替换为后端列表。 */
   modelOptions: readonly ModelOption[];
   /** 是否已成功加载后端模型列表（防重复请求）。 */
@@ -96,6 +105,8 @@ interface UiState {
   /** 记录一次运行时切换的回滚点（乐观更新前调用）。 */
   setModelSwitchPrev: (model: string | null) => void;
   setExecutionPolicy: (policy: ExecutionPolicy) => void;
+  /** 切换文生视频模块内视图（仅内存，不持久化）。 */
+  setVideoViewMode: (mode: VideoViewMode) => void;
   /** 从后端拉取模型列表（后端读 MODELS 注册表）；失败保留硬编码兜底。 */
   loadModelOptions: () => Promise<void>;
 }
@@ -138,6 +149,8 @@ export const useUiStore = create<UiState>((set, get) => ({
   defaultModel: loadModel(),
   selectedModel: loadModel(),
   executionPolicy: loadPolicy(),
+  // 模块内视图默认「文字图表视频」：每次进入文生视频模块都从默认视图开始
+  videoViewMode: 'text-chart',
   modelOptions: OH_MODEL_OPTIONS,
   modelOptionsLoaded: false,
   modelOptionsLoading: false,
@@ -206,6 +219,7 @@ export const useUiStore = create<UiState>((set, get) => ({
     }
     set({ executionPolicy: policy });
   },
+  setVideoViewMode: (mode) => set({ videoViewMode: mode }),
   loadModelOptions: async () => {
     if (get().modelOptionsLoaded) return;
     set({ modelOptionsLoading: true });

@@ -68,7 +68,7 @@ const AGENTS: AgentDescriptor[] = [
     subtitle: 'AI视频内容创作',
     description: '输入文本描述即可生成视频内容，支持多种风格与场景，快速产出创意视频。',
     maturity: 'ga',
-    status: 'disabled',
+    status: 'enabled',
     route: '/video',
     sessionType: 'hyperframes',
     theme: { iconClass: 'icon-video' },

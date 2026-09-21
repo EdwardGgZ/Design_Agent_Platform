@@ -1,6 +1,8 @@
 # OpenHarness Session Frontend - nginx config (rendered at runtime by
-# docker-entrypoint.sh via envsubst; only ${SESSION_HOST}/${SESSION_PORT}
-# are substituted, nginx's own $variables stay literal).
+# docker-entrypoint.sh via envsubst; only the variables listed there
+# (${SESSION_HOST} / ${SESSION_PORT} / ${PERSON_SCENE_VIDEO_URL} /
+# ${PERSON_SCENE_VIDEO_ORIGIN}) are substituted, nginx's own $variables stay
+# literal).
 server_tokens off;
 
 upstream session_backend {
@@ -29,7 +31,7 @@ server {
   add_header Referrer-Policy "no-referrer" always;
   add_header Permissions-Policy "geolocation=(), microphone=(), camera=()" always;
   add_header X-XSS-Protection "0" always;
-  add_header Content-Security-Policy "default-src 'self'; img-src 'self' data: blob:; script-src 'self' 'sha256-gPjlli1HEdLlR0AZTY971/wQVOdSkl9mEinLnxrPpJw='; style-src 'self' 'unsafe-inline'; connect-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'" always;
+  add_header Content-Security-Policy "default-src 'self'; img-src 'self' data: blob:; script-src 'self' 'sha256-gPjlli1HEdLlR0AZTY971/wQVOdSkl9mEinLnxrPpJw='; style-src 'self' 'unsafe-inline'; connect-src 'self'; base-uri 'self'; form-action 'self'; frame-src ${PERSON_SCENE_VIDEO_ORIGIN}; frame-ancestors 'none'" always;
 
   root /usr/share/nginx/html;
   index index.html;
@@ -45,7 +47,7 @@ server {
     add_header Referrer-Policy "no-referrer" always;
     add_header Permissions-Policy "geolocation=(), microphone=(), camera=()" always;
     add_header X-XSS-Protection "0" always;
-    add_header Content-Security-Policy "default-src 'self'; img-src 'self' data: blob:; script-src 'self' 'sha256-gPjlli1HEdLlR0AZTY971/wQVOdSkl9mEinLnxrPpJw='; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; connect-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'" always;
+    add_header Content-Security-Policy "default-src 'self'; img-src 'self' data: blob:; script-src 'self' 'sha256-gPjlli1HEdLlR0AZTY971/wQVOdSkl9mEinLnxrPpJw='; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; connect-src 'self'; base-uri 'self'; form-action 'self'; frame-src ${PERSON_SCENE_VIDEO_ORIGIN}; frame-ancestors 'none'" always;
   }
 
   # Version probe (P1-3): must NEVER be cached, so operators/scripts always
@@ -59,7 +61,7 @@ server {
     add_header Referrer-Policy "no-referrer" always;
     add_header Permissions-Policy "geolocation=(), microphone=(), camera=()" always;
     add_header X-XSS-Protection "0" always;
-    add_header Content-Security-Policy "default-src 'self'; img-src 'self' data: blob:; script-src 'self' 'sha256-gPjlli1HEdLlR0AZTY971/wQVOdSkl9mEinLnxrPpJw='; style-src 'self' 'unsafe-inline'; connect-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'" always;
+    add_header Content-Security-Policy "default-src 'self'; img-src 'self' data: blob:; script-src 'self' 'sha256-gPjlli1HEdLlR0AZTY971/wQVOdSkl9mEinLnxrPpJw='; style-src 'self' 'unsafe-inline'; connect-src 'self'; base-uri 'self'; form-action 'self'; frame-src ${PERSON_SCENE_VIDEO_ORIGIN}; frame-ancestors 'none'" always;
   }
 
   # Hashed build assets are immutable -> long-lived cache.
@@ -70,7 +72,7 @@ server {
     add_header Referrer-Policy "no-referrer" always;
     add_header Permissions-Policy "geolocation=(), microphone=(), camera=()" always;
     add_header X-XSS-Protection "0" always;
-    add_header Content-Security-Policy "default-src 'self'; img-src 'self' data: blob:; script-src 'self' 'sha256-gPjlli1HEdLlR0AZTY971/wQVOdSkl9mEinLnxrPpJw='; style-src 'self' 'unsafe-inline'; connect-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'" always;
+    add_header Content-Security-Policy "default-src 'self'; img-src 'self' data: blob:; script-src 'self' 'sha256-gPjlli1HEdLlR0AZTY971/wQVOdSkl9mEinLnxrPpJw='; style-src 'self' 'unsafe-inline'; connect-src 'self'; base-uri 'self'; form-action 'self'; frame-src ${PERSON_SCENE_VIDEO_ORIGIN}; frame-ancestors 'none'" always;
   }
 
   # Health probes are proxied same-origin to the session-service.
@@ -114,6 +116,24 @@ server {
     proxy_read_timeout 3600s;
     proxy_send_timeout 3600s;
     proxy_buffering off;
+  }
+
+  # 「人物场景视频」视图的运行时配置脚本（.env → 容器环境变量 → envsubst 渲染）：
+  # 前端 index.html 同步引入（<script src="/design_agent/runtime-config.js">，经
+  # 网关剥离前缀后命中本 location），提供 window.__APP_CONFIG__.personSceneVideoUrl
+  # （读取见前端 src/utils/runtimeConfig.ts）。return 200 直接输出，不落盘、
+  # 不写宿主 dist；no-store 防缓存。安全头与 /assets/ 保持同一套（location 自带
+  # add_header 后不再继承 server 级头）。
+  location = /runtime-config.js {
+    default_type application/javascript;
+    add_header Cache-Control "no-store";
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Frame-Options "DENY" always;
+    add_header Referrer-Policy "no-referrer" always;
+    add_header Permissions-Policy "geolocation=(), microphone=(), camera=()" always;
+    add_header X-XSS-Protection "0" always;
+    add_header Content-Security-Policy "default-src 'self'; img-src 'self' data: blob:; script-src 'self' 'sha256-gPjlli1HEdLlR0AZTY971/wQVOdSkl9mEinLnxrPpJw='; style-src 'self' 'unsafe-inline'; connect-src 'self'; base-uri 'self'; form-action 'self'; frame-src ${PERSON_SCENE_VIDEO_ORIGIN}; frame-ancestors 'none'" always;
+    return 200 'window.__APP_CONFIG__={"personSceneVideoUrl":"${PERSON_SCENE_VIDEO_URL}"};';
   }
 
   # SPA fallback: unknown paths serve index.html.

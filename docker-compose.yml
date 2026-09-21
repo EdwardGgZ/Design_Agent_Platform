@@ -173,6 +173,11 @@ services:
       # (video capability domain only; demo domains run fully client-side).
       SESSION_HOST: backend
       SESSION_PORT: "8001"
+      # 「人物场景视频」视图内嵌链接（.env 配置）：容器启动时由 entrypoint 用
+      # envsubst 渲染为 nginx 运行时配置（window.__APP_CONFIG__）与 CSP frame-src
+      # 放行来源（见 frontend/docker-entrypoint.sh 与 nginx.conf.template）。
+      # 改链接只需改 .env 后重建/重启本容器，无需重建镜像、无需重新构建前端产物。
+      PERSON_SCENE_VIDEO_URL: ${PERSON_SCENE_VIDEO_URL:-}
     volumes:
       # 开发调试：dist 在容器外构建（npm run build），挂载后改代码即生效，无需重建镜像
       - ./frontend/dist:/usr/share/nginx/html
@@ -181,6 +186,9 @@ services:
       # 只需 restart 容器即可生效，无需重新 build 镜像（此前容器里跑的是镜像内
       # 的旧模板，改仓库文件不生效，导致上传大小限制等配置迟迟不变）。
       - ./frontend/nginx.conf.template:/etc/nginx/templates/app.conf.template:ro
+      # entrypoint 脚本直接映射（与模板同理）：改脚本（如新增 envsubst 变量）
+      # 只需重建/重启本容器即可生效，无需重新 build 镜像。
+      - ./frontend/docker-entrypoint.sh:/usr/local/bin/docker-entrypoint.sh:ro
     depends_on:
       - backend
     ports:
