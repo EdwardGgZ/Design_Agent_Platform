@@ -208,7 +208,8 @@
   50% { box-shadow: 0 0 0 4px transparent; }
 }
 
-/* ── 关闭按钮：悬停/选中时浮现，避免列表常年一排 × ──────────────────── */
+/* ── 行内操作按钮（重命名 / 关闭）：悬停/选中时浮现，避免列表常年一排图标 ── */
+.history-item-rename,
 .history-item-close {
   border: none;
   background: transparent;
@@ -221,8 +222,15 @@
   opacity: 0;
   transition: opacity 0.15s ease, background 0.15s ease, color 0.15s ease;
 }
+.history-item:hover .history-item-rename,
+.history-item.active .history-item-rename,
 .history-item:hover .history-item-close,
 .history-item.active .history-item-close { opacity: 1; }
+/* 乐观占位（创建中）不可重命名 / 关闭：仅改光标，可见性与可点性交给上方守卫 */
+.history-item-rename:disabled,
+.history-item-close:disabled { cursor: not-allowed; }
+/* 重命名：悬停转主色，与「危险」的关闭按钮形成语义区分 */
+.history-item-rename:hover { background: var(--app-surface-alt); color: var(--app-accent); }
 /* .history-item-close:hover { background: color-mix(in srgb, var(--app-error) 12%, transparent); color: var(--app-error); } */
 
 /* ── 空态 / 加载更多 ────────────────────────────────────────────────── */

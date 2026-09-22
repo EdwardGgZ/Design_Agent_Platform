@@ -17,6 +17,7 @@ import {
   listMinioSessions,
   listSessions,
   listTurns,
+  renameSession,
 } from '../api/sessions';
 import { useAuthStore } from '../store/authStore';
 import type { ServerFrame, WsStatus } from '../types/ws';
@@ -258,6 +259,10 @@ class RealSessionProvider implements SessionProvider {
 
   async close(sessionId: string): Promise<void> {
     await closeSession(sessionId);
+  }
+
+  async rename(sessionId: string, title: string): Promise<SessionSummary> {
+    return renameSession(sessionId, title);
   }
 
   async activate(sessionId: string): Promise<SessionSummary> {

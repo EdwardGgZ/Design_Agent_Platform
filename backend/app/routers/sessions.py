@@ -3,6 +3,7 @@
 - ``POST /v1/sessions`` — 创建会话（带速率限制、配额检查）。
 - ``GET /v1/sessions`` — 租户会话列表（分页，含业务字段）。
 - ``GET /v1/sessions/{sid}`` — 会话详情。
+- ``PATCH /v1/sessions/{sid}`` — 重命名（写入用户自定义标题，仅本人可改）。
 - ``DELETE /v1/sessions/{sid}`` — 软删除（标记 deleted，保留对话记录；清理 MinIO 产物与容器资源）。
 - ``POST /v1/sessions/{sid}/turns`` — 非 WS 对话轮次回退（忙碌时返回 409）。
 - ``GET /v1/sessions/{sid}/turns`` — 历史对话轮次（游标分页，只读模式可用）。
@@ -59,6 +60,7 @@ from app.schemas import (
     ModelTypeInfo,
     SessionCreateRequest,
     SessionListResponse,
+    SessionRenameRequest,
     SessionResponse,
     SessionSummary,
     SkillTypeInfo,
@@ -180,6 +182,7 @@ def _to_response(conv: Conversation, request: Request) -> SessionResponse:
         status=conv.status,
         session_type=conv.session_type,
         permission_policy=conv.permission_policy,
+        title=conv.title,
         model=_session_model(conv),
         turn_count=conv.turn_count,
         # REST 客户端可路由的会话 ID = 主键（uuid4）；`conv.session_id` 是
@@ -265,16 +268,23 @@ async def list_sessions(
         .limit(limit)
         .offset(offset)
     )).scalars().all()
-    # 标题来源：整页的首轮 prompt 在一次查询中获取（无 N+1），截断至 80 字符。
-    titles: dict[uuid.UUID, str] = {}
-    if convs:
+    # 标题来源：优先用户自定义标题（conversations.title，随会话行一并取回）；
+    # 未重命名的会话回退首轮 prompt 截断 80 字符 —— 仅对缺失标题的会话做一次
+    # 批量查询（无 N+1），已重命名的会话不再为其白查 prompt。
+    prompt_titles: dict[uuid.UUID, str] = {}
+    need_prompt = [c.id for c in convs if not c.title]
+    if need_prompt:
         rows = (await db.execute(
             select(ConversationTurn.conversation_id, ConversationTurn.prompt).where(
-                ConversationTurn.conversation_id.in_([c.id for c in convs]),
+                ConversationTurn.conversation_id.in_(need_prompt),
                 ConversationTurn.turn_index == 0,
             )
         )).all()
-        titles = {cid: prompt[:80] for cid, prompt in rows}
+        prompt_titles = {cid: prompt[:80] for cid, prompt in rows}
+    titles: dict[uuid.UUID, str] = {
+        **prompt_titles,
+        **{c.id: c.title for c in convs if c.title},
+    }
     items = []
     for conv in convs:
         resumable, read_only = await _business_fields(conv)
@@ -446,6 +456,30 @@ async def get_session(
     db: AsyncSession = Depends(get_db),
 ) -> SessionResponse:
     conv = await _load_owned(sid, db, user.login_name)
+    return _to_response(conv, request)
+
+
+@router.patch("/{sid}", response_model=SessionResponse)
+async def rename_session(
+    sid: uuid.UUID,
+    body: SessionRenameRequest,
+    request: Request,
+    user: GuipUserInfo = Depends(get_guip_user_info),
+    db: AsyncSession = Depends(get_db),
+) -> SessionResponse:
+    """重命名会话：写入用户自定义标题（纯展示名，不影响对话内容）。
+
+    - 归属校验复用 ``_load_owned``（他人会话 404，不泄露会话存在性）；
+    - 标题已在 Schema 层去除前后空白，空串 = 清除自定义标题，列表 / 详情
+      回退首轮 prompt（等价于「恢复默认」）；
+    - 只更新元数据：不触碰容器资源、WS 通道与生命周期状态，因此**不校验**
+      会话是否 live —— 只读（closed）会话同样可重命名，否则历史列表无法
+      整理（与 DELETE 的语义边界不同）；
+    - 响应返回更新后的会话详情（前端据此校正本地乐观更新）。
+    """
+    conv = await _load_owned(sid, db, user.login_name)
+    conv.title = body.title or None
+    await db.commit()
     return _to_response(conv, request)
 
 

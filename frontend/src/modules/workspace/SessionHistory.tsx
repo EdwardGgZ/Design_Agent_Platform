@@ -1,9 +1,10 @@
 // 历史会话面板（通用工作台）：服务端权威分页 + 新建会话按钮。
 // 呈现层不暴露会话 id / 内部状态：列表项仅展示标题（title ?? 新会话）、
 // 相对时间与轮次数 + 状态圆点（live 呼吸绿 / cold 空心灰），
-// 关闭操作经确认对话框（文案不携带 sid），悬停时才显示。
+// 重命名 / 关闭作为行内操作（文案不携带 sid），悬停时才显示：
+// 重命名经输入对话框（纯元数据，随改随存），关闭经确认对话框。
 
-import { Loader2, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, X } from 'lucide-react';
+import { Loader2, Pencil, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
@@ -11,6 +12,8 @@ import { ConfirmDialog } from '../../components/Common/ConfirmDialog';
 import { SessionLeaveConfirm } from '../../components/Common/SessionLeaveConfirm';
 import { loadMoreSessions, refreshSessionList } from '../../hooks/useSessionList';
 import { useCloseSession } from '../../hooks/useCloseSession';
+import { useRenameSession } from '../../hooks/useRenameSession';
+import { RenameSessionDialog } from './RenameSessionDialog';
 import { useAuthStore } from '../../store/authStore';
 import { useConversationStore } from '../../store/conversationStore';
 import { getAgentByRoute } from '../../platform/registry';
@@ -92,6 +95,12 @@ export function SessionHistory({
   // 身份栏渲染「中文名|所属部门」；机构缺失只显中文名（不展示 loginName）
   const displayName = linkedOrgName ? `${userName}|${linkedOrgName}` : userName;
   const { pendingSid, requestClose, confirmClose, cancelClose } = useCloseSession();
+  const {
+    pendingSid: renameSid,
+    requestRename,
+    confirmRename,
+    cancelRename,
+  } = useRenameSession();
   // 接入/释放判定数据源：WS 状态表 + 交接闸门的释放中会话表
   const wsStatuses = useWsStore((s) => s.status);
   const pendingReleases = useSessionHandoffStore((s) => s.pending);
@@ -322,6 +331,19 @@ export function SessionHistory({
                   </div>
                   <button
                     type="button"
+                    className="history-item-rename"
+                    aria-label="重命名会话"
+                    title="重命名会话"
+                    disabled={session.optimistic}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (!session.optimistic) requestRename(sid);
+                    }}
+                  >
+                    <Pencil size={12} />
+                  </button>
+                  <button
+                    type="button"
                     className="history-item-close"
                     aria-label="关闭会话"
                     title="关闭会话"
@@ -384,6 +406,14 @@ export function SessionHistory({
           confirmLabel="关闭会话"
           onConfirm={confirmClose}
           onCancel={cancelClose}
+        />
+        {/* 重命名输入对话框：初值取会话持久化的自定义标题（未重命名则为空串，
+            不预填展示用的首轮 prompt —— 避免误把派生标题「钉」成自定义标题）。 */}
+        <RenameSessionDialog
+          open={renameSid !== null}
+          initialTitle={(renameSid ? sessions[renameSid]?.title : '') ?? ''}
+          onConfirm={confirmRename}
+          onCancel={cancelRename}
         />
         {/* live 会话切换 / 新建前的「中止会话」确认（UI 照搬原型） */}
         <SessionLeaveConfirm

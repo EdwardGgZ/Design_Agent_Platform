@@ -43,6 +43,23 @@ class SessionCreateRequest(BaseModel):
             raise ValueError(str(exc)) from exc
 
 
+class SessionRenameRequest(BaseModel):
+    """重命名会话（PATCH /v1/sessions/{sid}）。
+
+    标题为用户可见的展示名，仅本人可改（按 login_name 校验归属）。
+    - 前后空白自动去除；去除后为空串 → 视为「清除自定义标题」，
+      列表回退展示首轮 prompt（等价于恢复默认）；
+    - 上限 100 字符，与前端输入框 maxLength 对齐。
+    """
+
+    title: str = Field(max_length=100, description="新的会话标题（空白=恢复默认）")
+
+    @field_validator("title")
+    @classmethod
+    def _strip_title(cls, v: str) -> str:
+        return v.strip()
+
+
 class ModelTypeInfo(BaseModel):
     """模型下拉项（GET /v1/sessions/model-types）。
 
@@ -97,6 +114,9 @@ class SessionResponse(BaseModel):
     status: SessionStatus
     session_type: SessionType
     permission_policy: str
+    # 用户自定义会话标题（PATCH 重命名写入）；None=未重命名，前端回退展示
+    # 首轮 prompt 或「新会话」占位。列表接口 SessionSummary.title 同源。
+    title: str | None = None
     # 会话当前使用的模型（``extra_args`` 中的 ``--model`` 取值；None=后端默认）。
     # 运行时 ``/model`` 切换后该值随之变化 —— 前端据此在「切换会话」时回显
     # 该会话实际在用的模型，而不是沿用平台级默认偏好（避免显示态漂移）。
@@ -173,7 +193,8 @@ class SessionSummary(BaseModel):
     session_id: uuid.UUID
     status: SessionStatus
     session_type: SessionType
-    # 首轮对话的 prompt，截断至 80 字符；0-turn 会话为 None。
+    # 展示标题：优先用户自定义标题（PATCH 重命名），否则回退首轮对话的
+    # prompt 截断至 80 字符；两者皆无（0-turn 且未重命名）时为 None。
     title: str | None = None
     turn_count: int
     # 会话当前使用的模型（同 SessionResponse.model）：列表页直接携带，

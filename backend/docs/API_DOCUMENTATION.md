@@ -161,6 +161,7 @@ Router 前缀：`/v1/sessions`，tag：`sessions`。**所有端点需要 `X-User
 | `status` | SessionStatus | 会话状态（创建成功为 `live`） |
 | `session_type` | SessionType | 技能类型 |
 | `permission_policy` | string | 权限策略 |
+| `title` | string \| null | 用户自定义会话标题（`PATCH /v1/sessions/{sid}` 写入）；`null` = 未重命名，前端回退首轮 prompt / 「新会话」占位 |
 | `model` | string \| null | 会话当前使用的模型（`extra_args` 中的 `--model`；`null` 表示未指定，容器回退默认模型）。运行时 `/model` 切换后随之变化 |
 | `turn_count` | integer | 已完成轮次数 |
 | `session_id` | string \| null | OpenHarness 原生快照 ID（内部 resume/MinIO 存档用，**不能**作为路由参数） |
@@ -215,7 +216,7 @@ Router 前缀：`/v1/sessions`，tag：`sessions`。**所有端点需要 `X-User
 | `session_id` | UUID | 会话 ID |
 | `status` | SessionStatus | 内部状态（仅供展示；**前端决策请只用 `resumable`/`read_only`**） |
 | `session_type` | SessionType | 技能类型 |
-| `title` | string \| null | 首轮 prompt 截断 80 字符（页内一次批量查询）；0 轮会话为 `null` |
+| `title` | string \| null | 展示标题：优先用户自定义标题（`PATCH` 重命名），否则回退首轮 prompt 截断 80 字符（页内一次批量查询）；两者皆无（0 轮且未重命名）为 `null` |
 | `turn_count` | integer | 已完成轮次数 |
 | `model` | string \| null | 会话当前使用的模型（同 `SessionResponse.model`），供切换会话时回显下拉 |
 | `resumable` | boolean | 是否可通过 activate / 连 WS resume 继续对话（非只读即 true） |
@@ -433,6 +434,37 @@ Router 前缀：`/v1/sessions`，tag：`sessions`。**所有端点需要 `X-User
 
 - **说明**：直接从 MinIO 列出当前用户的所有已归档会话（绕过数据库），用于发现已归档但未记录在本地 DB 的会话。MinIO 未配置时返回 `[]`。
 - **响应体**：`SessionStore.list_sessions(login_name)` 结果（对象数组，结构见 `/openapi.json` 运行时为准）。
+
+---
+
+### 2.11 重命名会话
+
+- **请求路径**：`PATCH /v1/sessions/{sid}`
+- **成功状态码**：`200 OK`
+- **说明**：写入用户自定义会话标题（纯展示名，不影响对话内容 / 容器资源 / WS 通道 / 生命周期状态）。归属校验复用会话归属规则（他人会话 404，不泄露存在性）；只读（`closed` / 已软删除）会话同样可重命名，便于整理历史存档列表。标题去除前后空白后为空串时，视为**清除自定义标题**（列表 / 详情回退首轮 prompt，等价于恢复默认）。
+
+#### 请求体结构（`SessionRenameRequest`）
+
+| 字段 | 类型 | 是否必填 | 约束 | 说明 |
+| --- | --- | --- | --- | --- |
+| `title` | string | 是 | 长度 ≤ 100（前后空白自动去除） | 新标题；去空白后为空串 = 恢复默认标题 |
+
+请求示例：
+
+```json
+{ "title": "首页改版方案 v2" }
+```
+
+#### 响应体结构
+
+同 `SessionResponse`（见 2.2），`title` 为写入后（或清除后为 `null`）的值。
+
+| 状态码 | 含义 |
+| --- | --- |
+| `200` | 重命名成功 |
+| `401` | 身份头缺失/为空 |
+| `404` | 会话不存在或不属于当前用户（`{"detail": "会话未找到"}`） |
+| `422` | `sid` 非合法 UUID 或请求体校验失败（`title` 缺省 / 超 100 字符） |
 
 ---
 
@@ -735,24 +767,25 @@ Tag：`health`。**均豁免身份校验**（中间件直接放行）。
 | 3 | POST | `/v1/sessions` | 创建会话 | 是 | 201 |
 | 4 | GET | `/v1/sessions` | 会话列表（分页/过滤） | 是 | 200 |
 | 5 | GET | `/v1/sessions/{sid}` | 会话详情 | 是 | 200 |
-| 6 | DELETE | `/v1/sessions/{sid}` | 关闭（软删除）会话 | 是 | 200 |
-| 7 | POST | `/v1/sessions/{sid}/turns` | 提交一轮对话（REST 兜底，阻塞式） | 是 | 200 |
-| 8 | GET | `/v1/sessions/{sid}/turns` | 轮次历史（游标分页回显） | 是 | 200 |
-| 9 | GET | `/v1/sessions/{sid}/turns/{idx}/artifact` | 下载/预览轮次产物（Range/源码） | 是* | 200/206 |
-| 10 | POST | `/v1/sessions/{sid}/activate` | 激活 COLD 会话（预暖池） | 是 | 200 |
-| 11 | POST | `/v1/sessions/{sid}/deactivate` | 停用 LIVE 会话（转 COLD） | 是 | 200/500 |
-| 12 | GET | `/v1/sessions/{sid}/minio-history` | MinIO 归档信息 | 是 | 200 |
-| 13 | GET | `/v1/sessions/minio-sessions` | 从 MinIO 直接列归档会话 | 是 | 200 |
-| 14 | WS | `/v1/sessions/{sid}/ws` | 实时流式对话（submit/approve/retry/ping） | 是** | — |
-| 15 | POST | `/v1/artifacts/{artifact_id}/save` | 收藏作品（幂等） | 是 | 201 |
-| 16 | DELETE | `/v1/artifacts/{artifact_id}/save` | 取消收藏（幂等） | 是 | 200 |
-| 17 | GET | `/v1/users/me/saved-artifacts` | 个人空间收藏列表 | 是 | 200 |
-| 18 | GET | `/v1/users/me/stats` | 个人任务统计 | 是 | 200 |
-| 19 | GET | `/v1/users/me/artifact-counts` | 个人空间各能力域产物计数 + 收藏数 | 是 | 200 |
-| 20 | GET | `/v1/stats/all` | 全站统计（按用户/技能下钻） | 是（管理员，见 §4.6） | 200/403 |
-| 21 | GET | `/healthz` | 存活探针 | 否（豁免） | 200 |
-| 22 | GET | `/readyz` | 就绪探针 | 否（豁免） | 200/503 |
-| 23 | GET | `/metrics` | Prometheus 指标 | 否（豁免） | 200 |
+| 6 | PATCH | `/v1/sessions/{sid}` | 重命名会话（自定义标题） | 是 | 200 |
+| 7 | DELETE | `/v1/sessions/{sid}` | 关闭（软删除）会话 | 是 | 200 |
+| 8 | POST | `/v1/sessions/{sid}/turns` | 提交一轮对话（REST 兜底，阻塞式） | 是 | 200 |
+| 9 | GET | `/v1/sessions/{sid}/turns` | 轮次历史（游标分页回显） | 是 | 200 |
+| 10 | GET | `/v1/sessions/{sid}/turns/{idx}/artifact` | 下载/预览轮次产物（Range/源码） | 是* | 200/206 |
+| 11 | POST | `/v1/sessions/{sid}/activate` | 激活 COLD 会话（预暖池） | 是 | 200 |
+| 12 | POST | `/v1/sessions/{sid}/deactivate` | 停用 LIVE 会话（转 COLD） | 是 | 200/500 |
+| 13 | GET | `/v1/sessions/{sid}/minio-history` | MinIO 归档信息 | 是 | 200 |
+| 14 | GET | `/v1/sessions/minio-sessions` | 从 MinIO 直接列归档会话 | 是 | 200 |
+| 15 | WS | `/v1/sessions/{sid}/ws` | 实时流式对话（submit/approve/retry/ping） | 是** | — |
+| 16 | POST | `/v1/artifacts/{artifact_id}/save` | 收藏作品（幂等） | 是 | 201 |
+| 17 | DELETE | `/v1/artifacts/{artifact_id}/save` | 取消收藏（幂等） | 是 | 200 |
+| 18 | GET | `/v1/users/me/saved-artifacts` | 个人空间收藏列表 | 是 | 200 |
+| 19 | GET | `/v1/users/me/stats` | 个人任务统计 | 是 | 200 |
+| 20 | GET | `/v1/users/me/artifact-counts` | 个人空间各能力域产物计数 + 收藏数 | 是 | 200 |
+| 21 | GET | `/v1/stats/all` | 全站统计（按用户/技能下钻） | 是（管理员，见 §4.6） | 200/403 |
+| 22 | GET | `/healthz` | 存活探针 | 否（豁免） | 200 |
+| 23 | GET | `/readyz` | 就绪探针 | 否（豁免） | 200/503 |
+| 24 | GET | `/metrics` | Prometheus 指标 | 否（豁免） | 200 |
 
 > \* 浏览器导航加载（`<iframe>`/`<video>`/`<a download>`）无法携带自定义头时可用 `?user_login=` 查询参数回退（**仅限 GET**；POST / DELETE 必须走 `X-User-Login-Name` 头）。
 > \*\* WS 身份走 `?user_login=` 查询参数（握手无法自定义头），缺失 → 422。

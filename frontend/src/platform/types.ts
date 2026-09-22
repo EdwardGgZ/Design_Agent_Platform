@@ -55,13 +55,15 @@ export interface TurnPage {
   total: number;
 }
 
-/** 会话域 provider：list/create/get/close/activate/deactivate/listTurns/openChannel。 */
+/** 会话域 provider：list/create/get/rename/close/activate/deactivate/listTurns/openChannel。 */
 export interface SessionProvider {
   /** session_type 过滤：能力域只返回本域会话（如页面设计域只返回 design-taste-frontend）。 */
   list(params?: { limit?: number; offset?: number; session_type?: string }): Promise<SessionPage>;
   create(opts?: CreateSessionOptions): Promise<SessionSummary>;
   get(sessionId: string): Promise<SessionSummary>;
   close(sessionId: string): Promise<void>;
+  /** 重命名会话（自定义展示标题）；传空串恢复默认标题（回退首轮 prompt）。 */
+  rename(sessionId: string, title: string): Promise<SessionSummary>;
   /** Activate a COLD session: load from MinIO + assign warm pool container. */
   activate(sessionId: string): Promise<SessionSummary>;
   /** Deactivate a LIVE session: save to MinIO + release container. */

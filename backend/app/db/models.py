@@ -115,6 +115,10 @@ class Conversation(Base):
         String(32), nullable=False, default="full_auto"
     )
     extra_args: Mapped[str | None] = mapped_column(Text, nullable=True)  # JSON 列表
+    # 用户自定义会话标题（PATCH /v1/sessions/{sid} 重命名）。NULL = 未重命名，
+    # 列表 / 详情展示回退首轮 prompt 截断值（派生逻辑见 routers/sessions.py）；
+    # 上限 100 字符与前端输入框 maxLength 对齐。
+    title: Mapped[str | None] = mapped_column(String(100), nullable=True)
     # 会话所属设计技能类型（单会话单技能，创建后不可变更）
     session_type: Mapped[SessionType] = mapped_column(
         Enum(SessionType, values_callable=lambda e: [m.value for m in e]),

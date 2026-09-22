@@ -22,6 +22,11 @@ export interface TurnSubmitRequest {
   text: string;
 }
 
+/** 重命名会话请求体（PATCH /v1/sessions/{sid}）：空串 = 清除自定义标题（回退首轮 prompt）。 */
+export interface SessionRenameRequest {
+  title: string;
+}
+
 export type SessionResponse = Session;
 
 /** 会话摘要（GET /v1/sessions 列表项，§2.6）：不含 permission_policy/ws_url 等 detail 独有字段。 */

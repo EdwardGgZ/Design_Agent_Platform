@@ -11,6 +11,7 @@ import type {
   SavedArtifactListResponse,
   SessionCreateRequest,
   SessionListResponse,
+  SessionRenameRequest,
   SessionResponse,
   SiteStats,
   TurnListResponse,
@@ -63,6 +64,20 @@ export async function listTurns(
 
 export async function closeSession(sid: string): Promise<DeleteResponse> {
   return api.delete(`${API_BASE_PATH}/v1/sessions/${sid}`).json<DeleteResponse>();
+}
+
+/**
+ * 重命名会话（PATCH /v1/sessions/{sid}）：写入自定义展示标题。
+ *
+ * 纯元数据更新，不触碰容器 / WS 通道，故只读（已关闭 / 已删除）会话同样可改。
+ * 传空串（去空白后）表示清除自定义标题，列表回退首轮 prompt。
+ * 返回更新后的会话详情（`title` 为落库后的值），供前端校正乐观更新。
+ */
+export async function renameSession(sid: string, title: string): Promise<SessionResponse> {
+  const body: SessionRenameRequest = { title };
+  return api
+    .patch(`${API_BASE_PATH}/v1/sessions/${sid}`, { json: body })
+    .json<SessionResponse>();
 }
 
 /** Activate a COLD session — load from MinIO + assign warm pool container. */
