@@ -369,6 +369,9 @@ class ModuleStatsItem(BaseModel):
     access_count: int
     session_count: int
     turn_count: int
+    # 成果数：有产物的轮次行数（一轮一个产物）。视频模块由保留策略
+    # （hyperframes retain_artifact_turns=1）天然只计最新一轮。
+    artifact_count: int
     active_user_count: int
     actual_user_count: int
 
@@ -399,6 +402,8 @@ class StatsTotals(BaseModel):
     access_count: int
     session_count: int
     turn_count: int
+    # 成果数：有产物的轮次行数（口径见 ModuleStatsItem.artifact_count）。
+    artifact_count: int
     # 活跃量：区间为逐日之和（人天口径，可加）。
     active_user_count: int
     # 实际量：区间整体跨天去重，非每日值求和（不可加）。

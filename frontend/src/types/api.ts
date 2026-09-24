@@ -206,6 +206,8 @@ export interface ModuleStatsItem {
   session_count: number;
   /** 对话轮数：累计产生的对话轮数（软删除不扣除）。 */
   turn_count: number;
+  /** 成果数：有产物的轮次行数（一轮一个产物；视频只计最新一轮）。 */
+  artifact_count: number;
   /** 活跃量：进入过模块的去重用户数（点击侧，跨模块/跨天可加）。 */
   active_user_count: number;
   /** 实际量：产生过会话的去重用户数（会话侧，不可加）。 */
@@ -215,5 +217,10 @@ export interface ModuleStatsItem {
 /** 分模块使用统计：三模块明细 + 合计。 */
 export interface ModuleStatsOverview {
   modules: ModuleStatsItem[];
-  totals: { access_count: number; session_count: number; turn_count: number };
+  totals: {
+    access_count: number;
+    session_count: number;
+    turn_count: number;
+    artifact_count: number;
+  };
 }

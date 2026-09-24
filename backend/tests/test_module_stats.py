@@ -17,6 +17,8 @@
 - `days` 默认 7 与上限 1000；
 - 活跃量**可加**（区间为逐日之和，人天口径）；
 - **同一用户多天实际使用时区间 actual_user_count 为 1（不可加）**；
+- 按日 `artifact_count`（成果数）数有产物的轮次：UI 每轮都计、
+  视频（retain=1）只计最新一轮、JSON null（裁剪置空）不计；
 - 数据实时可见（新增数据后无需任何刷新即反映）；
 - 身份头缺失 401；刷新端点不属于本接口面（404）。
 """
@@ -122,12 +124,18 @@ async def test_overview_initial_zero(client):
     assert len(data["modules"]) == 3
     for key in ("ui", "drawio", "video"):
         item = _by_key(data, key)
-        assert (item["access_count"], item["session_count"], item["turn_count"]) == (0, 0, 0)
+        assert (
+            item["access_count"],
+            item["session_count"],
+            item["turn_count"],
+            item["artifact_count"],
+        ) == (0, 0, 0, 0)
         assert (item["active_user_count"], item["actual_user_count"]) == (0, 0)
     assert data["totals"] == {
         "access_count": 0,
         "session_count": 0,
         "turn_count": 0,
+        "artifact_count": 0,
         "active_user_count": 0,
         "actual_user_count": 0,
     }
@@ -188,6 +196,7 @@ async def test_soft_deleted_not_deducted(client, db_session):
         "access_count": 0,
         "session_count": 2,
         "turn_count": 5,
+        "artifact_count": 0,
         "active_user_count": 0,
         "actual_user_count": 0,
     }
@@ -215,6 +224,7 @@ async def test_modules_isolated(client, db_session):
         "access_count": 4,
         "session_count": 2,
         "turn_count": 7,
+        "artifact_count": 0,
         "active_user_count": 1,
         "actual_user_count": 0,
     }
@@ -308,6 +318,10 @@ async def _daily(client, **params) -> dict:
     return resp.json()
 
 
+def _daily_by_key(day_data: dict, key: str) -> dict:
+    return next(m for m in day_data["by_module"] if m["key"] == key)
+
+
 async def test_daily_turn_count_counts_turn_rows(client, db_session):
     """按日 turn_count 数 conversation_turns 行数，而非累计 SUM(turn_count)。
 
@@ -335,9 +349,11 @@ async def test_daily_turn_count_counts_turn_rows(client, db_session):
     await db_session.commit()
 
     data = await _daily(client, days=1)
-    video = next(m for m in data["daily"][-1]["by_module"] if m["key"] == "video")
+    video = _daily_by_key(data["daily"][-1], "video")
     assert video["turn_count"] == 1
     assert video["session_count"] == 1
+    # 该轮无产物 → 成果数为 0
+    assert video["artifact_count"] == 0
     # 实际量来自会话侧；无点击记录 → 活跃量为 0
     assert video["actual_user_count"] == 1
     assert video["active_user_count"] == 0
@@ -397,6 +413,7 @@ async def test_daily_ascending_and_zero_filled(client, db_session):
         assert item["totals"]["access_count"] == 0
         assert item["totals"]["session_count"] == 0
         assert item["totals"]["turn_count"] == 0
+        assert item["totals"]["artifact_count"] == 0
         assert item["totals"]["active_user_count"] == 0
         assert item["totals"]["actual_user_count"] == 0
         assert len(item["by_module"]) == 3
@@ -406,7 +423,7 @@ async def test_daily_totals_carries_no_by_module(client, db_session):
     """回归：逐日条目的三模块明细只出现一次，MUST NOT 在 ``totals`` 内重复下发。
 
     约定结构（见 README「按日读取」）：区间明细为 ``totals.by_module``，
-    逐日明细为 ``daily[].by_module``；``daily[].totals`` 只含 5 项计数。
+    逐日明细为 ``daily[].by_module``；``daily[].totals`` 只含 6 项计数。
     """
     await _record_access(db_session, "hyperframes", count=2)
 
@@ -416,6 +433,7 @@ async def test_daily_totals_carries_no_by_module(client, db_session):
         "access_count",
         "session_count",
         "turn_count",
+        "artifact_count",
         "active_user_count",
         "actual_user_count",
         "by_module",
@@ -426,6 +444,7 @@ async def test_daily_totals_carries_no_by_module(client, db_session):
         "access_count",
         "session_count",
         "turn_count",
+        "artifact_count",
         "active_user_count",
         "actual_user_count",
     }
@@ -450,14 +469,14 @@ async def test_daily_is_realtime_without_refresh(client, db_session):
     await _record_access_at(db_session, "hyperframes", "bob", _at(today), count=2)
 
     first = await _daily(client, days=1)
-    video = next(m for m in first["daily"][-1]["by_module"] if m["key"] == "video")
+    video = _daily_by_key(first["daily"][-1], "video")
     assert video["access_count"] == 2
 
     # 再产生 3 次访问，不做任何刷新操作
     await _record_access_at(db_session, "hyperframes", "bob", _at(today), count=3)
 
     second = await _daily(client, days=1)
-    video = next(m for m in second["daily"][-1]["by_module"] if m["key"] == "video")
+    video = _daily_by_key(second["daily"][-1], "video")
     assert video["access_count"] == 5        # 2 + 3，实时
     # 同一用户当天进入 5 次，活跃量仍为 1（每天每人只去重一次）
     assert video["active_user_count"] == 1
@@ -473,3 +492,162 @@ async def test_refresh_endpoint_removed(client):
     """刷新端点不属于当前接口面：POST 恒返回 404（守护接口面不回归）。"""
     resp = await client.post("/v1/stats/daily/refresh", headers=HEADERS)
     assert resp.status_code == 404
+
+
+# ── 按日成果数 artifact_count（并入 /daily 与 /overview 的模块条目）──
+
+
+_ARTIFACT = {
+    "storage_kind": "s3",
+    "storage_key": "design-workspace/sid/0/index.html",
+    "filename": "index.html",
+    "file_size_bytes": 1024,
+}
+
+
+async def _add_conv_with_turns(
+    db,
+    session_type: SessionType,
+    turns: list[dict],
+    *,
+    started_at: datetime | None = None,
+) -> None:
+    """建一个会话及若干轮次；turns 元素形如 ``{"turn_index", "artifacts"}``。
+
+    ``artifacts`` 为 None 表示该轮产物已被保留策略裁剪 / 从未生成
+    （生产语义见 supervisor._prune_artifact_turns / _register_artifacts）。
+    """
+    conv = Conversation(id=uuid.uuid4(), session_type=session_type)
+    db.add(conv)
+    await db.flush()
+    for t in turns:
+        db.add(
+            ConversationTurn(
+                id=uuid.uuid4(),
+                conversation_id=conv.id,
+                turn_index=t["turn_index"],
+                prompt="生成一个成果",
+                started_at=started_at or _at(today_in_tz()),
+                artifacts=t["artifacts"],
+            )
+        )
+    await db.commit()
+
+
+async def test_daily_artifact_ui_counts_every_round(client, db_session):
+    """UI（retain=10）每轮产物都保留：当天 3 轮产物 → artifact_count 计 3。"""
+    await _add_conv_with_turns(
+        db_session,
+        SessionType.DESIGN_TASTE_FRONTEND,
+        [
+            {"turn_index": i, "artifacts": {**_ARTIFACT, "storage_key": f"k{i}"}}
+            for i in range(3)
+        ],
+    )
+    data = await _daily(client, days=1)
+    assert _daily_by_key(data["daily"][-1], "ui")["artifact_count"] == 3
+    assert _daily_by_key(data["daily"][-1], "video")["artifact_count"] == 0
+    assert data["daily"][-1]["totals"]["artifact_count"] == 3
+    # 区间总数 = 逐日之和（成果数可加）
+    assert next(
+        m for m in data["totals"]["by_module"] if m["key"] == "ui"
+    )["artifact_count"] == 3
+
+
+async def test_daily_artifact_video_only_latest_turn(client, db_session):
+    """视频（retain=1）：旧轮 artifacts 已被保留策略裁剪置空，只计最新一轮。"""
+    # 会话 A：turn 0 被裁剪（None），turn 1 是最新产物 → 计 1
+    await _add_conv_with_turns(
+        db_session,
+        SessionType.HYPERFRAMES,
+        [
+            {"turn_index": 0, "artifacts": None},
+            {"turn_index": 1, "artifacts": {**_ARTIFACT, "storage_key": "ka1"}},
+        ],
+    )
+    # 会话 B：仅一轮产物 → 计 1
+    await _add_conv_with_turns(
+        db_session,
+        SessionType.HYPERFRAMES,
+        [{"turn_index": 0, "artifacts": {**_ARTIFACT, "storage_key": "kb0"}}],
+    )
+    data = await _daily(client, days=1)
+    assert _daily_by_key(data["daily"][-1], "video")["artifact_count"] == 2
+    assert data["daily"][-1]["totals"]["artifact_count"] == 2
+
+
+async def test_daily_artifact_no_artifact_turn_not_counted(client, db_session):
+    """无产物的轮次（生成失败 / 未登记 / 已裁剪）不计入成果数。
+
+    ⚠️ 裁剪写入的 Python None 在 JSON 列落库为 JSON ``null``（非 SQL NULL），
+    本用例恰好固化该语义：artifacts 为 JSON null 的行 MUST NOT 被计数。
+    """
+    await _add_conv_with_turns(
+        db_session,
+        SessionType.DESIGN_TASTE_FRONTEND,
+        [{"turn_index": 0, "artifacts": None}],
+    )
+    data = await _daily(client, days=1)
+    assert _daily_by_key(data["daily"][-1], "ui")["artifact_count"] == 0
+    assert data["daily"][-1]["totals"]["artifact_count"] == 0
+
+
+async def test_daily_artifact_counts_by_day(client, db_session):
+    """成果按轮次 ``started_at`` 归日：昨天与今天的产物各归各日。"""
+    today = today_in_tz()
+    yesterday = today - timedelta(days=1)
+    await _add_conv_with_turns(
+        db_session,
+        SessionType.DESIGN_TASTE_FRONTEND,
+        [{"turn_index": 0, "artifacts": _ARTIFACT}],
+        started_at=_at(yesterday),
+    )
+    await _add_conv_with_turns(
+        db_session,
+        SessionType.HYPERFRAMES,
+        [{"turn_index": 0, "artifacts": _ARTIFACT}],
+        started_at=_at(today),
+    )
+
+    data = await _daily(client, days=2)
+    day1, day2 = data["daily"]  # 升序：昨天、今天
+    assert day1["date"] == yesterday.isoformat()
+    assert _daily_by_key(day1, "ui")["artifact_count"] == 1
+    assert _daily_by_key(day1, "video")["artifact_count"] == 0
+    assert day2["date"] == today.isoformat()
+    assert _daily_by_key(day2, "ui")["artifact_count"] == 0
+    assert _daily_by_key(day2, "video")["artifact_count"] == 1
+    # 区间汇总为跨天累计（可加）
+    assert next(
+        m for m in data["totals"]["by_module"] if m["key"] == "ui"
+    )["artifact_count"] == 1
+    assert next(
+        m for m in data["totals"]["by_module"] if m["key"] == "video"
+    )["artifact_count"] == 1
+
+
+async def test_overview_artifact_counts_accumulated(client, db_session):
+    """/overview 的 artifact_count 为累计口径：与 /daily 同数据源、不同窗口。"""
+    today = today_in_tz()
+    await _add_conv_with_turns(
+        db_session,
+        SessionType.DESIGN_TASTE_FRONTEND,
+        [
+            {"turn_index": i, "artifacts": {**_ARTIFACT, "storage_key": f"k{i}"}}
+            for i in range(2)
+        ],
+    )
+    await _add_conv_with_turns(
+        db_session,
+        SessionType.HYPERFRAMES,
+        [
+            {"turn_index": 0, "artifacts": None},  # 视频旧轮已被裁剪
+            {"turn_index": 1, "artifacts": _ARTIFACT},
+        ],
+        started_at=_at(today - timedelta(days=1)),
+    )
+
+    data = await _overview(client)
+    assert _by_key(data, "ui")["artifact_count"] == 2
+    assert _by_key(data, "video")["artifact_count"] == 1
+    assert data["totals"]["artifact_count"] == 3

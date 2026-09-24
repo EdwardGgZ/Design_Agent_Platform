@@ -191,11 +191,11 @@ curl -s -H "X-User-Login-Name: <login>" http://localhost:8848/design_agent/v1/st
 ```json
 {
   "modules": [
-    {"key": "ui",     "session_type": "design-taste-frontend", "access_count": 12, "session_count": 5, "turn_count": 30, "active_user_count": 8, "actual_user_count": 5},
-    {"key": "drawio", "session_type": "drawio-skill",          "access_count": 8,  "session_count": 3, "turn_count": 17, "active_user_count": 5, "actual_user_count": 3},
-    {"key": "video",  "session_type": "hyperframes",           "access_count": 4,  "session_count": 2, "turn_count": 9,  "active_user_count": 4, "actual_user_count": 2}
+    {"key": "ui",     "session_type": "design-taste-frontend", "access_count": 12, "session_count": 5, "turn_count": 30, "artifact_count": 26, "active_user_count": 8, "actual_user_count": 5},
+    {"key": "drawio", "session_type": "drawio-skill",          "access_count": 8,  "session_count": 3, "turn_count": 17, "artifact_count": 15, "active_user_count": 5, "actual_user_count": 3},
+    {"key": "video",  "session_type": "hyperframes",           "access_count": 4,  "session_count": 2, "turn_count": 9,  "artifact_count": 2,  "active_user_count": 4, "actual_user_count": 2}
   ],
-  "totals": {"access_count": 24, "session_count": 10, "turn_count": 56, "active_user_count": 12, "actual_user_count": 8}
+  "totals": {"access_count": 24, "session_count": 10, "turn_count": 56, "artifact_count": 43, "active_user_count": 12, "actual_user_count": 8}
 }
 ```
 
@@ -243,18 +243,18 @@ curl -s -H "X-User-Login-Name: <login>" \
 {
   "range": {"days": 7, "start_date": "2026-08-26", "end_date": "2026-09-01"},
   "totals": {
-    "access_count": 100, "session_count": 40, "turn_count": 250,
+    "access_count": 100, "session_count": 40, "turn_count": 250, "artifact_count": 180,
     "active_user_count": 80, "actual_user_count": 12,
     "by_module": [
-      {"key": "ui", "session_type": "design-taste-frontend", "access_count": 50, "session_count": 20, "turn_count": 130, "active_user_count": 40, "actual_user_count": 8}
+      {"key": "ui", "session_type": "design-taste-frontend", "access_count": 50, "session_count": 20, "turn_count": 130, "artifact_count": 120, "active_user_count": 40, "actual_user_count": 8}
     ]
   },
   "daily": [
     {
       "date": "2026-08-26",
-      "totals": {"access_count": 10, "session_count": 4, "turn_count": 25, "active_user_count": 8, "actual_user_count": 3},
+      "totals": {"access_count": 10, "session_count": 4, "turn_count": 25, "artifact_count": 18, "active_user_count": 8, "actual_user_count": 3},
       "by_module": [
-        {"key": "ui", "session_type": "design-taste-frontend", "access_count": 5, "session_count": 2, "turn_count": 12, "active_user_count": 4, "actual_user_count": 2}
+        {"key": "ui", "session_type": "design-taste-frontend", "access_count": 5, "session_count": 2, "turn_count": 12, "artifact_count": 9, "active_user_count": 4, "actual_user_count": 2}
       ]
     }
   ]
@@ -262,6 +262,7 @@ curl -s -H "X-User-Login-Name: <login>" \
 ```
 
 - `days` 默认 7、上限 1000（超过按 1000 处理，不报错）；`daily` 恰好含 n 天，无数据的日期各项为 0。
+- **`artifact_count`（成果数）**：有产物的轮次行数（一轮恰好一个产物，数据源 `conversation_turns.artifacts`，按 `started_at` 归日）。UI / drawio（保留 10 轮）每轮产物都保留，计数即"当天生成的产物数"；**视频（hyperframes，保留 1 轮）只计最新一轮**——旧轮 `artifacts` 已被 `supervisor._prune_artifact_turns` 置空，由保留策略天然保证。代价：新轮次裁剪旧轮后，旧轮所在日期的计数会随之减少。⚠️ 裁剪写入的 Python `None` 在 JSON 列落库为 JSON `null`（非 SQL NULL），过滤用 `json_typeof(artifacts) != 'null'` 同时排除两种 null。
 - **实时聚合，无快照表**：每次请求直接从 `module_access_daily` / `module_access_user_mark` / `conversations` / `conversation_turns` 聚合 —— **没有刷新端点、没有定时任务**，数据永远与原始表一致（新增数据无需任何操作即刻可见）。
 - **查询量与天数无关**：窗口内一次性取数（访问 / 会话 / 轮次各 1 条查询）后在应用侧按「日期 × 模块」分桶，而非一天一天查。访问侧按 `day` 主键范围扫描，代价与点击次数无关。
 - 归日时区固定 `Asia/Shanghai`；窗口边界与时间戳折算都在 **Python 侧**完成，不使用数据库特有日期函数（生产与单测均为 PostgreSQL，语义一致）。
