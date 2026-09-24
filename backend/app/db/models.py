@@ -77,10 +77,15 @@ class SessionType(str, enum.Enum):
     """会话加载的设计技能类型。
 
     一个会话只能使用一种设计技能；创建时选定，存储后不可切换。
+
+    注意：本枚举映射为 PostgreSQL 原生枚举类型 ``sessiontype``（非字符串列），
+    新增成员必须同步走 ``app/db/init.py`` 的 ``ALTER TYPE ... ADD VALUE IF NOT
+    EXISTS`` 幂等迁移，否则存量库插入新值会报 invalid input value。
     """
     DESIGN_TASTE_FRONTEND = "design-taste-frontend"
     DRAWIO_SKILL = "drawio-skill"
     HYPERFRAMES = "hyperframes"
+    MINIMAX_H3_PROMPT_WRITING = "minimax-h3-prompt-writing"
 
 
 class TurnStatus(str, enum.Enum):
@@ -225,6 +230,8 @@ def artifact_kind_from_session_type(session_type: "SessionType | str") -> str:
         SessionType.DESIGN_TASTE_FRONTEND.value: "html",
         SessionType.HYPERFRAMES.value: "video",
         SessionType.DRAWIO_SKILL.value: "drawio",
+        # H3 提示词为纯文本产物，落 other（当前该类型无 TurnArtifact，仅占位显式声明）
+        SessionType.MINIMAX_H3_PROMPT_WRITING.value: "other",
     }
     return mapping.get(value, "other")
 

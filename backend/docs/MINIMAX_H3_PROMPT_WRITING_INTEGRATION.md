@@ -70,6 +70,12 @@
 | `depends_on` | 空 | 仅注入 `read-document`、`icons`、`h3-prompt-writing` 三个技能目录 |
 | `extra_args` | `["--append-system-prompt", SYSTEM_PROMPT]` | 经池容器启动参数注入 agent |
 
+> ⚠️ **新增 session_type 的 DB 迁移**：`session_type` 列是 PostgreSQL **原生枚举类型**
+> `sessiontype`（`app/db/models.py::SessionType`），不是普通字符串列 —— 新增技能时除
+> 枚举成员外，还依赖 `app/db/init.py::init_db()` 的 `ALTER TYPE ... ADD VALUE IF NOT
+> EXISTS` 幂等补齐存量库（PG 原生枚举不随 `create_all` 更新）。本模块上线时已走该
+> 路径；后续新增技能沿用同一机制即可。
+
 ---
 
 ## 3. 接入方式（其他前端 / 后端）
