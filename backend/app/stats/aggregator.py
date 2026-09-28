@@ -13,12 +13,14 @@
 - ``session_count`` / ``turn_count`` **不过滤软删除**（沿用累计口径）。
 - 按日 ``turn_count`` 数 ``conversation_turns`` 行数（按 ``started_at`` 归日），
   **不是** ``SUM(conversations.turn_count)`` —— 后者是每会话累计值，无法归日。
-- 按日 ``artifact_count``（成果数）数 **有产物的轮次**（``json_typeof(artifacts)
-  != 'null'``，一轮恰好一个产物）：UI / drawio（保留 10 轮）每轮产物都保留，
-  计数即"当天生成的产物数"；视频（hyperframes 保留 1 轮）旧轮 ``artifacts``
-  已被 ``supervisor._prune_artifact_turns`` 置空，**只计最新一轮**由保留策略
-  天然保证。代价：新轮次裁剪旧轮后，旧轮所在日期的计数随之减少。
-  ⚠️ JSON 列默认 ``none_as_null=False``，裁剪写入的 Python ``None`` 落库为
+- 按日 ``artifact_count``（成果数）数 **artifacts 有值的轮次**
+  （``json_typeof(artifacts) != 'null'``，一轮恰好一个产物）。UI / drawio /
+  视频**每个轮次都计数**：产物裁剪（``supervisor._prune_artifact_turns``）
+  只删存储对象并把 ``storage_key`` 置 None，**其余元数据保留**（artifacts
+  仍非空，"该轮曾生成产物"可考）；轮次历史 / 下载按 ``storage_key`` 判定
+  现役产物，前端仍只展示最新一轮。软删除 / 会话终结整体清空 artifacts，
+  该会话轮次不再计入（与"成果已删"的自然语义一致）。
+  ⚠️ JSON 列默认 ``none_as_null=False``，Python ``None`` 落库为
   **JSON ``null``** 而非 SQL ``NULL``，故用 ``json_typeof`` 统一排除两种 null
   （SQL NULL 时 ``json_typeof`` 返回 SQL NULL，比较为未知，行同样被过滤）。
 - 用户维度拆成两个指标，各有单一数据源，互不求并集：
@@ -202,7 +204,8 @@ async def aggregate_window(
                 Conversation.session_type,
                 Conversation.login_name,
                 ConversationTurn.started_at,
-                # 是否有产物：SQL NULL 与 JSON "null"（裁剪置空）均返回 NULL/假。
+                # 是否有产物元数据：SQL NULL 与 JSON "null" 均返回 NULL/假；
+                # 被裁剪轮（stub，storage_key=None）为真 —— 成果按每轮计数。
                 func.json_typeof(ConversationTurn.artifacts) != "null",
             )
             .select_from(ConversationTurn)
@@ -302,11 +305,10 @@ async def aggregate_window(
 async def cumulative_artifact_counts(db: AsyncSession) -> dict[str, int]:
     """累计口径的各模块成果数（artifacts 有值的轮次数，供 ``/overview`` 使用）。
 
-    数据源与口径同 ``aggregate_window`` 的 ``artifact_count``：数**有产物的
-    轮次**（``json_typeof(artifacts) != 'null'``，同时排除 SQL NULL 与 JSON
-    "null" —— 裁剪写入的 Python ``None`` 落库为 JSON "null"，见模块 docstring）；
-    JOIN ``conversations`` 取 ``session_type`` 分组。视频只保留最新一轮产物，
-    由保留策略天然保证。
+    数据源与口径同 ``aggregate_window`` 的 ``artifact_count``：数 artifacts
+    有值的轮次（``json_typeof(artifacts) != 'null'``，同时排除 SQL NULL 与
+    JSON "null"；被裁剪轮的 stub 元数据仍计数），JOIN ``conversations`` 取
+    ``session_type`` 分组。三模块均按每轮计数。
     """
     rows = (
         await db.execute(

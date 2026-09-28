@@ -6,8 +6,8 @@
   ``session_type`` 分组，**不过滤 ``deleted``**——Session 被软删除也不扣除）。
 - ``turn_count``：累计对话轮数（``SUM(conversations.turn_count)``，**同样
   不过滤 ``deleted``**——软删除不影响历史统计）。
-- ``artifact_count``：成果数，有产物的轮次行数（一轮一个产物；视频由保留
-  策略天然只计最新一轮，口径见 ``app/stats/aggregator`` 模块 docstring）。
+- ``artifact_count``：成果数，artifacts 有值的轮次行数（一轮一个产物；
+  三模块均按每轮计数，口径见 ``app/stats/aggregator`` 模块 docstring）。
 - 用户维度拆成两个指标，各有单一数据源，**互不求并集**：
   - ``active_user_count``（活跃量）：进入过模块的去重用户（点击侧）。累计值
     来自恒定大小的 ``module_access_user_mark``；按日值来自 ``module_access_daily``
@@ -117,8 +117,8 @@ async def stats_overview(
         session_map[st] = int(r[1])
         turn_map[st] = int(r[2])
 
-    # 3) artifact_count（成果数）：有产物的轮次行数（累计口径）。
-    #    视频由保留策略天然只计最新一轮，口径见 aggregator.cumulative_artifact_counts。
+    # 3) artifact_count（成果数）：artifacts 有值的轮次行数（累计口径）。
+    #    三模块均按每轮计数，口径见 aggregator.cumulative_artifact_counts。
     artifact_map = await cumulative_artifact_counts(db)
 
     modules: list[ModuleStatsItem] = []

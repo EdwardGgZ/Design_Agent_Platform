@@ -1122,9 +1122,13 @@ class SessionSupervisor(TurnHandler):
                     storage.delete(key)
                 except Exception:
                     pass
-            # 仅置空产物列。收藏（saved_at / 收藏桶副本）不受产物裁剪影响
-            # —— 收藏文件在专用桶独立存活，预览/下载走收藏桶路径。
-            t.artifacts = None
+            # 产物裁剪：删存储对象 + **storage_key 置 None**，其余元数据
+            # （filename / 大小 / 时长等）保留 —— "该轮曾生成产物"可考，
+            # 成果数（artifact_count）按每轮计数；而轮次历史 / 下载按
+            # storage_key 判定现役产物，前端仍只展示最新一轮。
+            # 收藏（saved_at / 收藏桶副本）不受产物裁剪影响 —— 收藏文件
+            # 在专用桶独立存活，预览/下载走收藏桶路径。
+            t.artifacts = {**art, "storage_key": None}
         log.info(
             "会话 %s 按保留策略裁剪 %d 个旧轮次产物（retain=%d）",
             live.sid, len(stale), retain,

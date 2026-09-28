@@ -262,7 +262,7 @@ curl -s -H "X-User-Login-Name: <login>" \
 ```
 
 - `days` 默认 7、上限 1000（超过按 1000 处理，不报错）；`daily` 恰好含 n 天，无数据的日期各项为 0。
-- **`artifact_count`（成果数）**：有产物的轮次行数（一轮恰好一个产物，数据源 `conversation_turns.artifacts`，按 `started_at` 归日）。UI / drawio（保留 10 轮）每轮产物都保留，计数即"当天生成的产物数"；**视频（hyperframes，保留 1 轮）只计最新一轮**——旧轮 `artifacts` 已被 `supervisor._prune_artifact_turns` 置空，由保留策略天然保证。代价：新轮次裁剪旧轮后，旧轮所在日期的计数会随之减少。⚠️ 裁剪写入的 Python `None` 在 JSON 列落库为 JSON `null`（非 SQL NULL），过滤用 `json_typeof(artifacts) != 'null'` 同时排除两种 null。
+- **`artifact_count`（成果数）**：`conversation_turns.artifacts` 有值的轮次行数（一轮恰好一个产物，按 `started_at` 归日）。**三模块均按每轮计数**：产物裁剪（视频 retain=1）只删存储对象并把 `storage_key` 置 None，其余元数据保留（"该轮曾生成产物"可考，artifacts 仍非空）；轮次历史 / 下载按 `storage_key` 判定现役产物，前端仍只展示最新一轮。软删除 / 会话终结整体清空 artifacts，该会话不再计入（成果已删的自然语义）。⚠️ Python `None` 在 JSON 列落库为 JSON `null`（非 SQL NULL），统计用 `json_typeof(artifacts) != 'null'` 统一排除两种 null。
 - **实时聚合，无快照表**：每次请求直接从 `module_access_daily` / `module_access_user_mark` / `conversations` / `conversation_turns` 聚合 —— **没有刷新端点、没有定时任务**，数据永远与原始表一致（新增数据无需任何操作即刻可见）。
 - **查询量与天数无关**：窗口内一次性取数（访问 / 会话 / 轮次各 1 条查询）后在应用侧按「日期 × 模块」分桶，而非一天一天查。访问侧按 `day` 主键范围扫描，代价与点击次数无关。
 - 归日时区固定 `Asia/Shanghai`；窗口边界与时间戳折算都在 **Python 侧**完成，不使用数据库特有日期函数（生产与单测均为 PostgreSQL，语义一致）。

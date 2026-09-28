@@ -184,8 +184,13 @@ class ConversationTurn(Base):
     # 定位）。结构与原 turn_artifacts 行一致：
     #   {storage_kind, storage_key, filename, file_size_bytes,
     #    duration_seconds, resolution, fps}
-    # 产物与轮次同生共死：裁剪（retain_artifact_turns）= 置空本列 + 删存储
-    # 对象，不再需要独立表。统计「完成数」= artifacts 非空的轮次数。
+    # 裁剪（retain_artifact_turns）= 删存储对象 + **storage_key 置 None**
+    # （其余元数据保留，供成果数统计与审计——"该轮曾生成产物"可考），
+    # 软删除 / 会话终结则整体清空本列。两个状态按 storage_key 区分：
+    #   - storage_key 有值  → 现役产物（可预览 / 下载 / 收藏）
+    #   - storage_key 为 None → 已裁剪（不可预览，但 artifacts 非空 → 计入成果数）
+    # 注意 JSON 列默认 none_as_null=False：Python None 落库为 JSON "null"
+    # （非 SQL NULL），判"artifacts 是否有值"用 json_typeof。
     artifacts: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     # 收藏标记（个人空间）：null=未收藏；非 null=收藏时刻。收藏产物文件
     # 深拷贝到**收藏专用桶**（storage_for_saved：不设 ILM，长期保存，独立于

@@ -17,8 +17,8 @@
 - `days` 默认 7 与上限 1000；
 - 活跃量**可加**（区间为逐日之和，人天口径）；
 - **同一用户多天实际使用时区间 actual_user_count 为 1（不可加）**；
-- 按日 `artifact_count`（成果数）数有产物的轮次：UI 每轮都计、
-  视频（retain=1）只计最新一轮、JSON null（裁剪置空）不计；
+- 按日 `artifact_count`（成果数）数 artifacts 有值的轮次：三模块均按每轮
+  计数，视频旧轮被裁剪（stub，仅清 storage_key）仍计数；
 - 数据实时可见（新增数据后无需任何刷新即反映）；
 - 身份头缺失 401；刷新端点不属于本接口面（404）。
 """
@@ -514,8 +514,11 @@ async def _add_conv_with_turns(
 ) -> None:
     """建一个会话及若干轮次；turns 元素形如 ``{"turn_index", "artifacts"}``。
 
-    ``artifacts`` 为 None 表示该轮产物已被保留策略裁剪 / 从未生成
-    （生产语义见 supervisor._prune_artifact_turns / _register_artifacts）。
+    ``artifacts`` 形态（生产语义见 supervisor._prune_artifact_turns /
+    _register_artifacts）：
+    - dict 且 storage_key 有值 → 现役产物（可预览/下载）；
+    - dict 且 storage_key 为 None → 已裁剪 stub（元数据保留，计入成果数）；
+    - None → 从未生成（落库为 JSON "null"，不计入成果数）。
     """
     conv = Conversation(id=uuid.uuid4(), session_type=session_type)
     db.add(conv)
@@ -554,14 +557,15 @@ async def test_daily_artifact_ui_counts_every_round(client, db_session):
     )["artifact_count"] == 3
 
 
-async def test_daily_artifact_video_only_latest_turn(client, db_session):
-    """视频（retain=1）：旧轮 artifacts 已被保留策略裁剪置空，只计最新一轮。"""
-    # 会话 A：turn 0 被裁剪（None），turn 1 是最新产物 → 计 1
+async def test_daily_artifact_video_counts_every_round(client, db_session):
+    """视频（retain=1）：旧轮产物被裁剪为 stub（仅清 storage_key、元数据
+    保留），artifacts 仍非空 —— 每个曾生成产物的轮次都计数。"""
+    # 会话 A：turn 0 已被裁剪（stub）→ 计 1；turn 1 是现役产物 → 计 1
     await _add_conv_with_turns(
         db_session,
         SessionType.HYPERFRAMES,
         [
-            {"turn_index": 0, "artifacts": None},
+            {"turn_index": 0, "artifacts": {**_ARTIFACT, "storage_key": None}},
             {"turn_index": 1, "artifacts": {**_ARTIFACT, "storage_key": "ka1"}},
         ],
     )
@@ -572,15 +576,15 @@ async def test_daily_artifact_video_only_latest_turn(client, db_session):
         [{"turn_index": 0, "artifacts": {**_ARTIFACT, "storage_key": "kb0"}}],
     )
     data = await _daily(client, days=1)
-    assert _daily_by_key(data["daily"][-1], "video")["artifact_count"] == 2
-    assert data["daily"][-1]["totals"]["artifact_count"] == 2
+    assert _daily_by_key(data["daily"][-1], "video")["artifact_count"] == 3
+    assert data["daily"][-1]["totals"]["artifact_count"] == 3
 
 
 async def test_daily_artifact_no_artifact_turn_not_counted(client, db_session):
-    """无产物的轮次（生成失败 / 未登记 / 已裁剪）不计入成果数。
+    """从未生成过产物的轮次（生成失败 / 未登记）不计入成果数。
 
-    ⚠️ 裁剪写入的 Python None 在 JSON 列落库为 JSON ``null``（非 SQL NULL），
-    本用例恰好固化该语义：artifacts 为 JSON null 的行 MUST NOT 被计数。
+    ⚠️ 未登记的 artifacts=None 落库为 JSON ``null``（非 SQL NULL），
+    本用例恰好固化该语义：JSON null 行 MUST NOT 被计数。
     """
     await _add_conv_with_turns(
         db_session,
@@ -641,7 +645,8 @@ async def test_overview_artifact_counts_accumulated(client, db_session):
         db_session,
         SessionType.HYPERFRAMES,
         [
-            {"turn_index": 0, "artifacts": None},  # 视频旧轮已被裁剪
+            # 视频旧轮已被裁剪为 stub（仅清 storage_key）→ 仍计数
+            {"turn_index": 0, "artifacts": {**_ARTIFACT, "storage_key": None}},
             {"turn_index": 1, "artifacts": _ARTIFACT},
         ],
         started_at=_at(today - timedelta(days=1)),
@@ -649,5 +654,5 @@ async def test_overview_artifact_counts_accumulated(client, db_session):
 
     data = await _overview(client)
     assert _by_key(data, "ui")["artifact_count"] == 2
-    assert _by_key(data, "video")["artifact_count"] == 1
-    assert data["totals"]["artifact_count"] == 3
+    assert _by_key(data, "video")["artifact_count"] == 2
+    assert data["totals"]["artifact_count"] == 4
