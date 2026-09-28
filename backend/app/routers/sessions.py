@@ -312,10 +312,32 @@ async def list_sessions(
 
 @router.get("/skill-types", response_model=list[SkillTypeInfo])
 async def list_skill_types() -> list[SkillTypeInfo]:
-    """返回所有可用的设计技能类型（供前端技能选择下拉框使用）。"""
-    from app.plugins.registry import list_skill_types
+    """返回所有可用的设计技能类型（供前端技能选择下拉框使用）。
 
-    return [SkillTypeInfo(**vars(item)) for item in list_skill_types()]
+    SkillInfo（展示元信息）与 SkillTypeInfo（接口契约）字段并不一致：
+    前者为 type_name/display_name/description/icon，后者要求
+    type/display_name/description/default_permission_policy。其中
+    default_permission_policy 来自 SkillConfig（按 skill_name 索引，
+    内置技能 type_name 与 skill_name 同值），故显式映射而非 **vars 展开。
+    """
+    from app.plugins.registry import SKILL_REGISTRY, list_skill_types
+
+    result: list[SkillTypeInfo] = []
+    for item in list_skill_types():
+        config = SKILL_REGISTRY.get(item.type_name)
+        result.append(
+            SkillTypeInfo(
+                type=item.type_name,
+                display_name=item.display_name,
+                description=item.description,
+                default_permission_policy=(
+                    config.default_permission_policy
+                    if config is not None
+                    else "full_auto"
+                ),
+            )
+        )
+    return result
 
 
 @router.get("/model-types", response_model=list[ModelTypeInfo])
