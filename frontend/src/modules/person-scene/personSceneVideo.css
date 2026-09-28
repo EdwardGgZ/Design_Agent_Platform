@@ -1,0 +1,46 @@
+/* ===========================================================
+ * 「人物场景视频」视图（文生视频模块内嵌视图）：
+ * 顶栏以下全部内容区被本视图占满 —— iframe 铺满；
+ * 未配置链接时提示居中展示（不渲染空 iframe）。
+ * =========================================================== */
+
+.person-scene-page {
+  height: 100%;
+  width: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.person-scene-frame {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  display: block;
+  border: 0;
+  background: #FFFFFF;
+}
+
+.person-scene-empty {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px;
+  text-align: center;
+}
+
+.person-scene-empty-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: #1A1F36;
+}
+
+.person-scene-empty-hint {
+  max-width: 560px;
+  font-size: 13px;
+  line-height: 1.8;
+  color: #6B7280;
+}

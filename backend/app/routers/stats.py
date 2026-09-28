@@ -6,6 +6,8 @@
   ``session_type`` 分组，**不过滤 ``deleted``**——Session 被软删除也不扣除）。
 - ``turn_count``：累计对话轮数（``SUM(conversations.turn_count)``，**同样
   不过滤 ``deleted``**——软删除不影响历史统计）。
+- ``artifact_count``：成果数，artifacts 有值的轮次行数（一轮一个产物；
+  三模块均按每轮计数，口径见 ``app/stats/aggregator`` 模块 docstring）。
 - 用户维度拆成两个指标，各有单一数据源，**互不求并集**：
   - ``active_user_count``（活跃量）：进入过模块的去重用户（点击侧）。累计值
     来自恒定大小的 ``module_access_user_mark``；按日值来自 ``module_access_daily``
@@ -45,6 +47,7 @@ from app.stats.aggregator import (
     active_users,
     actual_users,
     aggregate_window,
+    cumulative_artifact_counts,
     today_in_tz,
 )
 from app.stats.recorder import record_access
@@ -114,6 +117,10 @@ async def stats_overview(
         session_map[st] = int(r[1])
         turn_map[st] = int(r[2])
 
+    # 3) artifact_count（成果数）：artifacts 有值的轮次行数（累计口径）。
+    #    三模块均按每轮计数，口径见 aggregator.cumulative_artifact_counts。
+    artifact_map = await cumulative_artifact_counts(db)
+
     modules: list[ModuleStatsItem] = []
     for session_type, key in _MODULE_KEYS.items():
         modules.append(
@@ -123,7 +130,8 @@ async def stats_overview(
                 access_count=access_map.get(session_type, 0),
                 session_count=session_map.get(session_type, 0),
                 turn_count=turn_map.get(session_type, 0),
-                # 3) 活跃量（点击侧）/ 实际量（会话侧），各自独立统计不做并集。
+                artifact_count=artifact_map.get(session_type, 0),
+                # 4) 活跃量（点击侧）/ 实际量（会话侧），各自独立统计不做并集。
                 active_user_count=await active_users(db, session_type=session_type),
                 actual_user_count=await actual_users(db, session_type=session_type),
             )
@@ -133,6 +141,7 @@ async def stats_overview(
         "access_count": sum(m.access_count for m in modules),
         "session_count": sum(m.session_count for m in modules),
         "turn_count": sum(m.turn_count for m in modules),
+        "artifact_count": sum(m.artifact_count for m in modules),
         # 两个用户指标均为跨模块整体去重，MUST NOT 由三模块求和得到。
         "active_user_count": await active_users(db),
         "actual_user_count": await actual_users(db),
@@ -182,6 +191,7 @@ async def stats_daily(
                     access_count=platform["access_count"],
                     session_count=platform["session_count"],
                     turn_count=platform["turn_count"],
+                    artifact_count=platform["artifact_count"],
                     active_user_count=platform["active_user_count"],
                     # 当天跨模块去重值（非三模块之和）
                     actual_user_count=platform["actual_user_count"],
@@ -203,6 +213,7 @@ async def stats_daily(
         access_count=window[PLATFORM_KEY]["access_count"],
         session_count=window[PLATFORM_KEY]["session_count"],
         turn_count=window[PLATFORM_KEY]["turn_count"],
+        artifact_count=window[PLATFORM_KEY]["artifact_count"],
         active_user_count=window[PLATFORM_KEY]["active_user_count"],
         # 区间整体跨天去重值（非每日之和）
         actual_user_count=window[PLATFORM_KEY]["actual_user_count"],

@@ -6,13 +6,14 @@
 // 点击「返回首页」或「个人空间」会中止会话 —— 先弹「确认中止会话」确认框
 // （UI 照搬「确认弹窗中止会话.html」），确认后才跳转。
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { releaseSessionWithGate } from '../platform/sessionRelease';
 import { getAgentByRoute, stripBasePath } from '../platform/registry';
 import { SessionLeaveConfirm } from '../components/Common/SessionLeaveConfirm';
 import { useConversationStore } from '../store/conversationStore';
 import { useSessionStore } from '../store/sessionStore';
+import { useUiStore } from '../store/uiStore';
 import { HomeIcon } from './icons';
 import './AppHeader.css';
 
@@ -33,6 +34,33 @@ function LibraryIcon() {
   );
 }
 
+/** 文生视频模块内视图切换（「个人空间」左侧，仅该模块渲染）：
+ *  「文字图表视频」= 默认，现有三栏工作台；「人物场景视频」= 内嵌配置链接的新视图。 */
+function VideoViewSwitch() {
+  const videoViewMode = useUiStore((s) => s.videoViewMode);
+  const setVideoViewMode = useUiStore((s) => s.setVideoViewMode);
+  return (
+    <div className="header-view-switch" role="group" aria-label="文生视频模块视图切换">
+      <button
+        type="button"
+        className={`header-view-switch-btn${videoViewMode === 'text-chart' ? ' active' : ''}`}
+        aria-pressed={videoViewMode === 'text-chart'}
+        onClick={() => setVideoViewMode('text-chart')}
+      >
+        文字图表视频
+      </button>
+      <button
+        type="button"
+        className={`header-view-switch-btn${videoViewMode === 'person-scene' ? ' active' : ''}`}
+        aria-pressed={videoViewMode === 'person-scene'}
+        onClick={() => setVideoViewMode('person-scene')}
+      >
+        人物场景视频
+      </button>
+    </div>
+  );
+}
+
 export function AppHeader() {
   const navigate = useNavigate();
   const { pathname: rawPathname } = useLocation();
@@ -41,6 +69,8 @@ export function AppHeader() {
   const isHome = pathname === '/';
   const agentHere = getAgentByRoute(pathname);
   const moduleName = agentHere?.title ?? PLATFORM_PAGE_NAMES[pathname];
+  // 文生视频模块内视图切换仅在该模块展示；其他模块 / 平台页面不渲染
+  const isVideoModule = agentHere?.id === 'video-generation';
 
   // 当前会话正在生成（轮次执行中）且正处于能力域工作台时，离开需确认「中止会话」；
   // 空闲会话直接跳转不打扰
@@ -49,6 +79,12 @@ export function AppHeader() {
     currentId ? (s.conversations[currentId]?.turnActive ?? false) : false,
   );
   const needLeaveConfirm = !!agentHere && isGenerating;
+
+  // 离开文生视频模块即复位为默认视图「文字图表视频」：视图选择不跨模块残留，
+  // 刷新 / 再次进入模块都从默认视图开始（与「会话栏 UI 状态不持久化」同一口径）。
+  useEffect(() => {
+    if (!isVideoModule) useUiStore.getState().setVideoViewMode('text-chart');
+  }, [isVideoModule]);
 
   // 待跳转目标（确认后执行）
   const [pendingNav, setPendingNav] = useState<string | null>(null);
@@ -86,15 +122,18 @@ export function AppHeader() {
           <span>{moduleName}</span>
         </div>
       </div>
-      <button
-        type="button"
-        className="header-library-btn"
-        aria-label="打开个人空间"
-        onClick={() => go('/space')}
-      >
-        <LibraryIcon />
-        <span>个人空间</span>
-      </button>
+      <div className="header-right">
+        {isVideoModule && <VideoViewSwitch />}
+        <button
+          type="button"
+          className="header-library-btn"
+          aria-label="打开个人空间"
+          onClick={() => go('/space')}
+        >
+          <LibraryIcon />
+          <span>个人空间</span>
+        </button>
+      </div>
 
       {/* live 会话离开确认（返回首页 / 个人空间）：确认后执行跳转 */}
       <SessionLeaveConfirm

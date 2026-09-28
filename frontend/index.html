@@ -11,6 +11,10 @@
     <!-- GUIP 统一身份平台 SDK（内网环境由平台自动注入真实实现）；
          src 的入口前缀由 vite 的 base 按构建模式注入（见 vite.config.ts） -->
     <script src="%BASE_URL%GuipAPI.xc2.js"></script>
+    <!-- 运行时配置（前端容器 nginx 的 location = /runtime-config.js 渲染下发）：
+         提供 window.__APP_CONFIG__.personSceneVideoUrl（「人物场景视频」视图内嵌链接，
+         由 .env 的 PERSON_SCENE_VIDEO_URL 注入）；脚本缺失时前端回退为空值。 -->
+    <script src="%BASE_URL%runtime-config.js"></script>
   </head>
   <body>
     <div id="root"></div>

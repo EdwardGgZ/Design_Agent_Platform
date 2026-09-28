@@ -204,6 +204,53 @@
   flex-shrink: 0;
 }
 
+/* ===== 右侧操作区（模块内视图切换 + 个人空间按钮） ===== */
+.header-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 0;
+}
+
+/* 文生视频模块内视图切换（分段控件；仅该模块渲染）：
+   选中态品牌蓝底白字，未选中白底灰字 */
+.header-view-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  background: #FFFFFF;
+  border: 1.5px solid #E5E1D8;
+  border-radius: 8px;
+  flex-shrink: 0;
+}
+.header-view-switch-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  padding: 6px 14px;
+  border-radius: 6px;
+  font-size: 14px;
+  font-weight: 500;
+  color: #6B7280;
+  font-family: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.2s ease;
+}
+.header-view-switch-btn:hover {
+  color: #1B5BA8;
+  background: #F3F6FB;
+}
+.header-view-switch-btn.active {
+  background: #1B5BA8;
+  color: #FFFFFF;
+}
+.header-view-switch-btn.active:hover {
+  background: #1B5BA8;
+  color: #FFFFFF;
+}
+
 /* ===== 响应式 ===== */
 @media (max-width: 640px) {
   .header-logo-ename {
@@ -212,5 +259,9 @@
   .header-library-btn {
     padding: 8px 14px;
     font-size: 13px;
+  }
+  .header-view-switch-btn {
+    padding: 6px 10px;
+    font-size: 12.5px;
   }
 }

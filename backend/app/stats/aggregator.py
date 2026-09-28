@@ -13,6 +13,16 @@
 - ``session_count`` / ``turn_count`` **不过滤软删除**（沿用累计口径）。
 - 按日 ``turn_count`` 数 ``conversation_turns`` 行数（按 ``started_at`` 归日），
   **不是** ``SUM(conversations.turn_count)`` —— 后者是每会话累计值，无法归日。
+- 按日 ``artifact_count``（成果数）数 **artifacts 有值的轮次**
+  （``json_typeof(artifacts) != 'null'``，一轮恰好一个产物）。UI / drawio /
+  视频**每个轮次都计数**：产物裁剪（``supervisor._prune_artifact_turns``）
+  只删存储对象并把 ``storage_key`` 置 None，**其余元数据保留**（artifacts
+  仍非空，"该轮曾生成产物"可考）；轮次历史 / 下载按 ``storage_key`` 判定
+  现役产物，前端仍只展示最新一轮。软删除 / 会话终结整体清空 artifacts，
+  该会话轮次不再计入（与"成果已删"的自然语义一致）。
+  ⚠️ JSON 列默认 ``none_as_null=False``，Python ``None`` 落库为
+  **JSON ``null``** 而非 SQL ``NULL``，故用 ``json_typeof`` 统一排除两种 null
+  （SQL NULL 时 ``json_typeof`` 返回 SQL NULL，比较为未知，行同样被过滤）。
 - 用户维度拆成两个指标，各有单一数据源，互不求并集：
   - ``active_user_count``（活跃量）来自点击侧的按日聚合，最小粒度内去重、
     **向上可加**（跨模块 / 跨天求和，属人次口径）；
@@ -24,7 +34,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, time, timedelta, timezone
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import (
@@ -48,7 +58,14 @@ MODULE_SESSION_TYPES: tuple[str, ...] = (
 # 汇总键：承载跨模块去重后的 actual_user_count（非三模块之和）。
 PLATFORM_KEY = "__platform__"
 
-_COUNT_FIELDS = ("access_count", "active_user_count", "session_count", "turn_count")
+# 五项可加计数：访问 / 活跃（人次口径）/ 会话 / 轮次 / 成果（有产物的轮次）。
+_COUNT_FIELDS = (
+    "access_count",
+    "active_user_count",
+    "session_count",
+    "turn_count",
+    "artifact_count",
+)
 
 
 def _st(value: object) -> str:
@@ -107,7 +124,7 @@ async def actual_users(db: AsyncSession, *, session_type: str | None = None) -> 
 
 
 def _new_bucket() -> dict:
-    """分桶初值：四项可加计数 + 一个实际用户去重集合。
+    """分桶初值：五项可加计数 + 一个实际用户去重集合。
 
     ``users`` **只**由会话 / 轮次侧填充（这两侧本就有 ``login_name``）；
     活跃量是点击侧聚合好的数字，直接进 ``active_user_count``，不进集合 ——
@@ -118,6 +135,7 @@ def _new_bucket() -> dict:
         "active_user_count": 0,
         "session_count": 0,
         "turn_count": 0,
+        "artifact_count": 0,
         "users": set(),
     }
 
@@ -139,7 +157,7 @@ async def aggregate_window(
         }
 
     其中 ``counts`` = ``{"access_count", "active_user_count", "session_count",
-    "turn_count", "actual_user_count"}``。
+    "turn_count", "artifact_count", "actual_user_count"}``。
 
     口径：
     - 会话 / 轮次：按各自时间戳归日（会话用 ``created_at``，轮次用 ``started_at``），
@@ -186,6 +204,9 @@ async def aggregate_window(
                 Conversation.session_type,
                 Conversation.login_name,
                 ConversationTurn.started_at,
+                # 是否有产物元数据：SQL NULL 与 JSON "null" 均返回 NULL/假；
+                # 被裁剪轮（stub，storage_key=None）为真 —— 成果按每轮计数。
+                func.json_typeof(ConversationTurn.artifacts) != "null",
             )
             .select_from(ConversationTurn)
             .join(Conversation, ConversationTurn.conversation_id == Conversation.id)
@@ -201,13 +222,26 @@ async def aggregate_window(
         day: {st: _new_bucket() for st in keys} for day in days
     }
 
-    def bump(day: date, session_type: str, field: str, login_name: str) -> None:
-        """累加一次会话 / 轮次事件，并把用户并入该模块与当日平台两个去重集合。"""
+    def bump(
+        day: date,
+        session_type: str,
+        field: str,
+        login_name: str,
+        *,
+        has_artifact: bool = False,
+    ) -> None:
+        """累加一次会话 / 轮次事件，并把用户并入该模块与当日平台两个去重集合。
+
+        ``has_artifact`` 仅轮次侧传入：为真时同时累加 ``artifact_count``
+        （成果数，口径见模块 docstring）。
+        """
         day_bucket = buckets.get(day)
         if day_bucket is None or session_type not in day_bucket:
             return  # 窗口外的脏数据（如时区折算后越界），直接忽略
         target = day_bucket[session_type]
         target[field] += 1
+        if has_artifact:
+            target["artifact_count"] += 1
         if login_name:
             target["users"].add(login_name)
             day_bucket[PLATFORM_KEY]["users"].add(login_name)
@@ -224,8 +258,14 @@ async def aggregate_window(
 
     for session_type, login_name, ts in conv_rows:
         bump(_to_local_date(ts), _st(session_type), "session_count", login_name)
-    for session_type, login_name, ts in turn_rows:
-        bump(_to_local_date(ts), _st(session_type), "turn_count", login_name)
+    for session_type, login_name, ts, has_artifact in turn_rows:
+        bump(
+            _to_local_date(ts),
+            _st(session_type),
+            "turn_count",
+            login_name,
+            has_artifact=bool(has_artifact),
+        )
 
     # 每日平台汇总：四项计数可加（活跃量为人次口径）；实际量走去重集合（不求和）
     for day in days:
@@ -250,6 +290,7 @@ async def aggregate_window(
             "active_user_count": bucket["active_user_count"],
             "session_count": bucket["session_count"],
             "turn_count": bucket["turn_count"],
+            "artifact_count": bucket["artifact_count"],
             "actual_user_count": len(bucket["users"]),
         }
 
@@ -259,3 +300,26 @@ async def aggregate_window(
         },
         "window": {st: _out(window[st]) for st in keys},
     }
+
+
+async def cumulative_artifact_counts(db: AsyncSession) -> dict[str, int]:
+    """累计口径的各模块成果数（artifacts 有值的轮次数，供 ``/overview`` 使用）。
+
+    数据源与口径同 ``aggregate_window`` 的 ``artifact_count``：数 artifacts
+    有值的轮次（``json_typeof(artifacts) != 'null'``，同时排除 SQL NULL 与
+    JSON "null"；被裁剪轮的 stub 元数据仍计数），JOIN ``conversations`` 取
+    ``session_type`` 分组。三模块均按每轮计数。
+    """
+    rows = (
+        await db.execute(
+            select(
+                Conversation.session_type,
+                func.count(ConversationTurn.id),
+            )
+            .select_from(ConversationTurn)
+            .join(Conversation, ConversationTurn.conversation_id == Conversation.id)
+            .where(func.json_typeof(ConversationTurn.artifacts) != "null")
+            .group_by(Conversation.session_type)
+        )
+    ).all()
+    return {_st(r[0]): int(r[1]) for r in rows}

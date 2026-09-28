@@ -36,6 +36,7 @@ import {
   WAKEUP_SLOW_HINT_MS,
 } from '../../utils/constants';
 import { modelSwitchCommand } from '../../utils/model';
+import { PersonSceneVideoView } from '../person-scene/PersonSceneVideoView';
 import { ArtifactPreview } from './ArtifactPreview';
 import { DocChip, UploadButton, removeUploadedDoc } from './DocChips';
 import { ModelSelector } from './ModelSelector';
@@ -193,6 +194,8 @@ export function ModuleWorkspacePage() {
   // 后者在会话内等于该会话的实际模型，不能拿来建新会话。
   const defaultModel = useUiStore((s) => s.defaultModel);
   const executionPolicy = useUiStore((s) => s.executionPolicy);
+  // 文生视频模块内视图（「人物场景视频」仅该模块有，见下方条件早返回）
+  const videoViewMode = useUiStore((s) => s.videoViewMode);
   const location = useLocation();
   const navigate = useNavigate();
   const agent = getAgentByRoute(location.pathname) as AgentDescriptor | undefined;
@@ -788,6 +791,15 @@ export function ModuleWorkspacePage() {
 
   // 仅在「网页原型界面生成助手」模块的对话框下方展示提示横幅
   const showBanner = agent?.id === 'ui-prototype';
+
+  // ── 「人物场景视频」视图（仅文生视频模块）──
+  // 顶栏以下的全部内容（会话区 / 历史会话区 / 对话区 / 产物预览）整体替换为
+  // 内嵌 .env 配置链接的视图（见 modules/person-scene）。此处只替换渲染内容：
+  // 组件保持挂载（keep-alive）—— WS 连接、会话与进行中轮次全部保留，切回即恢复；
+  // 离开模块仍由上方卸载逻辑按既有语义释放会话。
+  if (agent?.id === 'video-generation' && videoViewMode === 'person-scene') {
+    return <PersonSceneVideoView />;
+  }
 
   return (
     <section

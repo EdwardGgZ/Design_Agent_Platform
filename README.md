@@ -1,10 +1,10 @@
-<!-- 最后更新：2026-08-18 -->
+<!-- 最后更新：2026-09-24 -->
 
 # Design Agent Platform（设计智能体平台）
 
-基于 [OpenHarness](https://github.com/Open-Harness) 的对话式设计智能体平台：通过自然语言对话驱动 AI 完成三类设计任务——**UI 原型设计**、**DrawIO 架构图设计**、**文本生成宣传视频**。三大能力域均为 GA，统一走真实的会话通道（REST + WebSocket 流式）。
+基于 [OpenHarness](https://github.com/Open-Harness) 的对话式设计智能体平台：通过自然语言对话驱动 AI 完成四类设计任务——**UI 原型设计**、**DrawIO 架构图设计**、**文本生成宣传视频**、**MiniMax H3 视频提示词改写**。前三者能力域均为 GA，H3 提示词改写为新接入能力域（暂无前端路由，供其他前端/后端经 API 调用），统一走真实的会话通道（REST + WebSocket 流式）。
 
-单体仓库（monorepo）结构：`backend/`（FastAPI 会话网关 + 预暖容器池）、`frontend/`（React 平台）、`skills/`（三套设计技能）。
+单体仓库（monorepo）结构：`backend/`（FastAPI 会话网关 + 预暖容器池）、`frontend/`（React 平台）、`skills/`（四套设计技能）。
 
 ## 能力域总览
 
@@ -13,6 +13,7 @@
 | 网页原型界面生成助手 | `/ui` | `design-taste-frontend` | HTML / React 工程（tar.gz） | GA |
 | Drawio 设计 | `/drawio` | `drawio-skill` | `.drawio` / PNG / SVG | GA |
 | 文本生成视频 | `/video` | `hyperframes` | 视频工程 + MP4 | GA |
+| MiniMax H3 提示词改写 | —（API 接入） | `minimax-h3-prompt-writing` | H3 提示词文本（`h3-prompt.txt`） | 新接入 |
 
 ## 技术架构
 
@@ -38,8 +39,8 @@
 
 - **会话隔离**：每个会话运行在一个独立的预暖容器（`warm_pool` 默认）或子进程（`process`）中，崩溃/超时只影响该会话自身。
 - **持久化**：会话工作区/记忆以 `{login_name}/{module}/{session_id}/` 前缀增量归档到 MinIO（`module` 为技能模块，模块隔离；归档时机为 turn 完成/驱逐/关闭），容器与本地磁盘均可随时重建。
-- **模块隔离**：三大能力域按 `SkillConfig.workspace_base_name` 划分独立模块（`design-workspace` / `drawio-workspace` / `video-workspace`），工作区目录（`{WORKSPACE_ROOT}/{module}/{sid}`）与 MinIO 存档 key（`{login_name}/{module}/{sid}/`）均按模块分层，互不串扰。
-- **产物轮次保留**：每技能按 `retain_artifact_turns` 保留最近 N 轮产物（页面设计 / 流程图保留 10 轮，视频渲染产物体积大仅保留当前轮 + 上一轮，即 2 轮）；超出部分在轮次完成时自动裁剪（TurnArtifact 元数据行 + 对应存储对象），前端轮次切换条同步收敛。
+- **模块隔离**：各能力域按 `SkillConfig.workspace_base_name` 划分独立模块（`design-workspace` / `drawio-workspace` / `video-workspace` / `h3-prompt-workspace`），工作区目录（`{WORKSPACE_ROOT}/{module}/{sid}`）与 MinIO 存档 key（`{login_name}/{module}/{sid}/`）均按模块分层，互不串扰。
+- **产物轮次保留**：每技能按 `retain_artifact_turns` 保留最近 N 轮产物（页面设计 / 流程图 / H3 提示词保留 10 轮，视频渲染产物体积大仅保留当前轮 + 上一轮，即 2 轮）；超出部分在轮次完成时自动裁剪（TurnArtifact 元数据行 + 对应存储对象），前端轮次切换条同步收敛。
 - **恢复**：会话状态机 `creating → live ⇄ idle → cold → resume → live`；`cold` 会话经 WS 重连自动 `--resume` 复活，多轮上下文不丢。
 - **模型网关**：统一经 OpenAI 兼容网关出模型（默认 DeepSeek 官方 API）。模型由 `MODELS` 注册表配置（JSON 数组）：`name` 支持逗号分隔多个模型名（同网关多模型写一个条目，自动展开并进入 oh 的 `allowed_models`），也可逐条配置独立 URL/Key 指向不同提供商，前端可随时切换。
 
@@ -53,7 +54,7 @@ Design_Agent_Platform/
 │   │   ├── session/            # 会话编排（supervisor / lifecycle / recovery / logs）
 │   │   ├── pool/               # 预暖容器池（admission / manager / agent / bridge）
 │   │   ├── runtime/            # 后端运行时抽象（process / container / factory）
-│   │   ├── plugins/            # 技能插件（frontend / drawio / hyperframes：archiver + prompts + router）
+│   │   ├── plugins/            # 技能插件（frontend / drawio / hyperframes / minimax_h3_prompt_writing：archiver + prompts + router）
 │   │   ├── routers/            # /v1/sessions / ws / health / saved_artifacts
 │   │   ├── storage/            # 产物存储（local / s3）
 │   │   ├── store/              # 会话归档（MinIO）
@@ -70,7 +71,8 @@ Design_Agent_Platform/
 ├── skills/                     # 设计技能（不 bake，运行时挂载 /skills，热更新）
 │   ├── design-taste-frontend/  # UI 原型设计技能（含 Vite 前端模板）
 │   ├── drawio-skill/           # DrawIO 图表设计技能
-│   └── hyperframes/            # 视频生成技能（含 21 个子技能：slideshow / faceless-explainer / qwen3-tts 等）
+│   ├── hyperframes/            # 视频生成技能（含 21 个子技能：slideshow / faceless-explainer / qwen3-tts 等）
+│   └── h3-prompt-writing/      # MiniMax H3 视频提示词改写技能（SKILL.md + references/base-en.txt / ref-en.txt）
 ├── docker/                     # chrome（构建辅助资源）
 ├── nginx/gateway.conf          # 平台网关（/design_agent/ → :5175、/design_ui/ → :5176）
 ├── Dockerfile                  # 主镜像（多阶段：whisper.cpp / Kokoro TTS / drawio CLI / Chrome）
@@ -223,11 +225,11 @@ curl -s -H "X-User-Login-Name: <login>" http://localhost:8848/design_agent/v1/st
 ```json
 {
   "modules": [
-    {"key": "ui",     "session_type": "design-taste-frontend", "access_count": 12, "session_count": 5, "turn_count": 30, "active_user_count": 8, "actual_user_count": 5},
-    {"key": "drawio", "session_type": "drawio-skill",          "access_count": 8,  "session_count": 3, "turn_count": 17, "active_user_count": 5, "actual_user_count": 3},
-    {"key": "video",  "session_type": "hyperframes",           "access_count": 4,  "session_count": 2, "turn_count": 9,  "active_user_count": 4, "actual_user_count": 2}
+    {"key": "ui",     "session_type": "design-taste-frontend", "access_count": 12, "session_count": 5, "turn_count": 30, "artifact_count": 26, "active_user_count": 8, "actual_user_count": 5},
+    {"key": "drawio", "session_type": "drawio-skill",          "access_count": 8,  "session_count": 3, "turn_count": 17, "artifact_count": 15, "active_user_count": 5, "actual_user_count": 3},
+    {"key": "video",  "session_type": "hyperframes",           "access_count": 4,  "session_count": 2, "turn_count": 9,  "artifact_count": 2,  "active_user_count": 4, "actual_user_count": 2}
   ],
-  "totals": {"access_count": 24, "session_count": 10, "turn_count": 56, "active_user_count": 12, "actual_user_count": 8}
+  "totals": {"access_count": 24, "session_count": 10, "turn_count": 56, "artifact_count": 43, "active_user_count": 12, "actual_user_count": 8}
 }
 ```
 
@@ -275,18 +277,18 @@ curl -s -H "X-User-Login-Name: <login>" \
 {
   "range": {"days": 7, "start_date": "2026-08-26", "end_date": "2026-09-01"},
   "totals": {
-    "access_count": 100, "session_count": 40, "turn_count": 250,
+    "access_count": 100, "session_count": 40, "turn_count": 250, "artifact_count": 180,
     "active_user_count": 80, "actual_user_count": 12,
     "by_module": [
-      {"key": "ui", "session_type": "design-taste-frontend", "access_count": 50, "session_count": 20, "turn_count": 130, "active_user_count": 40, "actual_user_count": 8}
+      {"key": "ui", "session_type": "design-taste-frontend", "access_count": 50, "session_count": 20, "turn_count": 130, "artifact_count": 120, "active_user_count": 40, "actual_user_count": 8}
     ]
   },
   "daily": [
     {
       "date": "2026-08-26",
-      "totals": {"access_count": 10, "session_count": 4, "turn_count": 25, "active_user_count": 8, "actual_user_count": 3},
+      "totals": {"access_count": 10, "session_count": 4, "turn_count": 25, "artifact_count": 18, "active_user_count": 8, "actual_user_count": 3},
       "by_module": [
-        {"key": "ui", "session_type": "design-taste-frontend", "access_count": 5, "session_count": 2, "turn_count": 12, "active_user_count": 4, "actual_user_count": 2}
+        {"key": "ui", "session_type": "design-taste-frontend", "access_count": 5, "session_count": 2, "turn_count": 12, "artifact_count": 9, "active_user_count": 4, "actual_user_count": 2}
       ]
     }
   ]
@@ -294,6 +296,7 @@ curl -s -H "X-User-Login-Name: <login>" \
 ```
 
 - `days` 默认 7、上限 1000（超过按 1000 处理，不报错）；`daily` 恰好含 n 天，无数据的日期各项为 0。
+- **`artifact_count`（成果数）**：`conversation_turns.artifacts` 有值的轮次行数（一轮恰好一个产物，按 `started_at` 归日）。**三模块均按每轮计数**：产物裁剪（视频 retain=1）只删存储对象并把 `storage_key` 置 None，其余元数据保留（"该轮曾生成产物"可考，artifacts 仍非空）；轮次历史 / 下载按 `storage_key` 判定现役产物，前端仍只展示最新一轮。软删除 / 会话终结整体清空 artifacts，该会话不再计入（成果已删的自然语义）。⚠️ Python `None` 在 JSON 列落库为 JSON `null`（非 SQL NULL），统计用 `json_typeof(artifacts) != 'null'` 统一排除两种 null。
 - **实时聚合，无快照表**：每次请求直接从 `module_access_daily` / `module_access_user_mark` / `conversations` / `conversation_turns` 聚合 —— **没有刷新端点、没有定时任务**，数据永远与原始表一致（新增数据无需任何操作即刻可见）。
 - **查询量与天数无关**：窗口内一次性取数（访问 / 会话 / 轮次各 1 条查询）后在应用侧按「日期 × 模块」分桶，而非一天一天查。访问侧按 `day` 主键范围扫描，代价与点击次数无关。
 - 归日时区固定 `Asia/Shanghai`；窗口边界与时间戳折算都在 **Python 侧**完成，不使用数据库特有日期函数（生产与单测均为 PostgreSQL，语义一致）。

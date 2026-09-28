@@ -624,7 +624,10 @@ async def list_turns(
     prev_sig = None
     for t in turns:
         art = t.artifacts or {}
-        has_artifact = bool(art)
+        # 现役产物按 storage_key 判定：被裁剪轮（stub）保留其余元数据
+        # （供成果数统计），但文件已删、不可预览/下载 —— 不作为产物展示，
+        # 前端轮次切换条仍只显示最新一轮（与裁剪前的展示行为一致）。
+        has_artifact = bool(art.get("storage_key"))
         filename = art.get("filename")
         if has_artifact:
             sig = (filename, art.get("file_size_bytes"))
@@ -897,9 +900,10 @@ async def download_artifact(
             ConversationTurn.turn_index == idx,
         ).limit(1)
     )).scalars().first()
-    # 产物元数据内嵌于轮次行（artifacts 列）；None = 本轮无产物或已被裁剪。
+    # 产物元数据内嵌于轮次行（artifacts 列）。storage_key 为空 = 本轮无产物
+    # 或已被裁剪（裁剪保留其余元数据、仅清 storage_key，供成果数统计）。
     art = turn.artifacts if turn is not None else None
-    if not art:
+    if not art or not art.get("storage_key"):
         raise HTTPException(status_code=404, detail="产物未找到")
 
     return stream_artifact_response(
