@@ -1,10 +1,10 @@
-<!-- 最后更新：2026-09-24 -->
+<!-- 最后更新：2026-09-28 -->
 
 # Design Agent Platform（设计智能体平台）
 
-基于 [OpenHarness](https://github.com/Open-Harness) 的对话式设计智能体平台：通过自然语言对话驱动 AI 完成四类设计任务——**UI 原型设计**、**DrawIO 架构图设计**、**文本生成宣传视频**、**MiniMax H3 视频提示词改写**。前三者能力域均为 GA，H3 提示词改写为新接入能力域（暂无前端路由，供其他前端/后端经 API 调用），统一走真实的会话通道（REST + WebSocket 流式）。
+基于 [OpenHarness](https://github.com/Open-Harness) 的对话式设计智能体平台：通过自然语言对话驱动 AI 完成三类设计任务——**UI 原型设计**、**DrawIO 架构图设计**、**文本生成宣传视频**。三大能力域均为 GA，统一走真实的会话通道（REST + WebSocket 流式）。
 
-单体仓库（monorepo）结构：`backend/`（FastAPI 会话网关 + 预暖容器池）、`frontend/`（React 平台）、`skills/`（四套设计技能）。
+单体仓库（monorepo）结构：`backend/`（FastAPI 会话网关 + 预暖容器池）、`frontend/`（React 平台）、`skills/`（三套设计技能）。
 
 ## 能力域总览
 
@@ -13,7 +13,6 @@
 | 网页原型界面生成助手 | `/ui` | `design-taste-frontend` | HTML / React 工程（tar.gz） | GA |
 | Drawio 设计 | `/drawio` | `drawio-skill` | `.drawio` / PNG / SVG | GA |
 | 文本生成视频 | `/video` | `hyperframes` | 视频工程 + MP4 | GA |
-| MiniMax H3 提示词改写 | —（API 接入） | `minimax-h3-prompt-writing` | H3 提示词文本（`h3-prompt.txt`） | 新接入 |
 
 ## 技术架构
 
@@ -39,8 +38,8 @@
 
 - **会话隔离**：每个会话运行在一个独立的预暖容器（`warm_pool` 默认）或子进程（`process`）中，崩溃/超时只影响该会话自身。
 - **持久化**：会话工作区/记忆以 `{login_name}/{module}/{session_id}/` 前缀增量归档到 MinIO（`module` 为技能模块，模块隔离；归档时机为 turn 完成/驱逐/关闭），容器与本地磁盘均可随时重建。
-- **模块隔离**：各能力域按 `SkillConfig.workspace_base_name` 划分独立模块（`design-workspace` / `drawio-workspace` / `video-workspace` / `h3-prompt-workspace`），工作区目录（`{WORKSPACE_ROOT}/{module}/{sid}`）与 MinIO 存档 key（`{login_name}/{module}/{sid}/`）均按模块分层，互不串扰。
-- **产物轮次保留**：每技能按 `retain_artifact_turns` 保留最近 N 轮产物（页面设计 / 流程图 / H3 提示词保留 10 轮，视频渲染产物体积大仅保留当前轮 + 上一轮，即 2 轮）；超出部分在轮次完成时自动裁剪（TurnArtifact 元数据行 + 对应存储对象），前端轮次切换条同步收敛。
+- **模块隔离**：各能力域按 `SkillConfig.workspace_base_name` 划分独立模块（`design-workspace` / `drawio-workspace` / `video-workspace`），工作区目录（`{WORKSPACE_ROOT}/{module}/{sid}`）与 MinIO 存档 key（`{login_name}/{module}/{sid}/`）均按模块分层，互不串扰。
+- **产物轮次保留**：每技能按 `retain_artifact_turns` 保留最近 N 轮产物（页面设计 / 流程图保留 10 轮，视频渲染产物体积大仅保留当前轮 + 上一轮，即 2 轮）；超出部分在轮次完成时自动裁剪（TurnArtifact 元数据行 + 对应存储对象），前端轮次切换条同步收敛。
 - **恢复**：会话状态机 `creating → live ⇄ idle → cold → resume → live`；`cold` 会话经 WS 重连自动 `--resume` 复活，多轮上下文不丢。
 - **模型网关**：统一经 OpenAI 兼容网关出模型（默认 DeepSeek 官方 API）。模型由 `MODELS` 注册表配置（JSON 数组）：`name` 支持逗号分隔多个模型名（同网关多模型写一个条目，自动展开并进入 oh 的 `allowed_models`），也可逐条配置独立 URL/Key 指向不同提供商，前端可随时切换。
 
@@ -54,7 +53,7 @@ Design_Agent_Platform/
 │   │   ├── session/            # 会话编排（supervisor / lifecycle / recovery / logs）
 │   │   ├── pool/               # 预暖容器池（admission / manager / agent / bridge）
 │   │   ├── runtime/            # 后端运行时抽象（process / container / factory）
-│   │   ├── plugins/            # 技能插件（frontend / drawio / hyperframes / minimax_h3_prompt_writing：archiver + prompts + router）
+│   │   ├── plugins/            # 技能插件（frontend / drawio / hyperframes：archiver + prompts + router）
 │   │   ├── routers/            # /v1/sessions / ws / health / saved_artifacts
 │   │   ├── storage/            # 产物存储（local / s3）
 │   │   ├── store/              # 会话归档（MinIO）
@@ -71,8 +70,7 @@ Design_Agent_Platform/
 ├── skills/                     # 设计技能（不 bake，运行时挂载 /skills，热更新）
 │   ├── design-taste-frontend/  # UI 原型设计技能（含 Vite 前端模板）
 │   ├── drawio-skill/           # DrawIO 图表设计技能
-│   ├── hyperframes/            # 视频生成技能（含 21 个子技能：slideshow / faceless-explainer / qwen3-tts 等）
-│   └── h3-prompt-writing/      # MiniMax H3 视频提示词改写技能（SKILL.md + references/base-en.txt / ref-en.txt）
+│   └── hyperframes/            # 视频生成技能（含 21 个子技能：slideshow / faceless-explainer / qwen3-tts 等）
 ├── docker/                     # chrome（构建辅助资源）
 ├── nginx/gateway.conf          # 平台网关（/design_agent/ → :5175、/design_ui/ → :5176）
 ├── Dockerfile                  # 主镜像（多阶段：whisper.cpp / Kokoro TTS / drawio CLI / Chrome）

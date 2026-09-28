@@ -22,6 +22,20 @@ MAX_TURN_TEXT_LEN = 32000
 
 class SessionCreateRequest(BaseModel):
     session_type: SessionType = Field(..., description="会话对应的设计技能类型")
+
+    @field_validator("session_type")
+    @classmethod
+    def _reject_deprecated_session_type(cls, v: SessionType) -> SessionType:
+        # minimax-h3-prompt-writing：能力已剥离至 VideoClaw（内嵌 OpenHarness 自建），
+        # 枚举成员仅为可读存量会话保留；创建会话在此显式拒绝（422），
+        # 避免落到 registry 缺项处变成 500。
+        if v is SessionType.MINIMAX_H3_PROMPT_WRITING:
+            raise ValueError(
+                "session_type 'minimax-h3-prompt-writing' 已废弃："
+                "该能力已剥离，请调用方自建 OpenHarness 服务"
+            )
+        return v
+
     # 前端 ExecutionPolicy 的两个值：full_auto（无值守）/ default（审批需客户端回复）。
     permission_policy: str = Field(default="full_auto", pattern="^(full_auto|default)$")
     extra_args: list[str] = Field(default_factory=list, max_length=50)
