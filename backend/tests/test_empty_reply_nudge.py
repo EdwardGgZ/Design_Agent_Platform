@@ -37,6 +37,8 @@ from app.session.recovery_context import (
 )
 from app.session.turn import (
     EMPTY_REPLY_LABEL,
+    RESUME_EXHAUSTED_MSG,
+    RESUME_RETRY_HINT,
     TurnHandler,
     _is_empty_reply,
     _oh_error_zh,
@@ -202,3 +204,20 @@ async def test_load_recovery_context_pure_chat_failed_turn(db_session) -> None:
 def test_empty_reply_retry_config_defaults() -> None:
     assert settings.empty_reply_retry_limit >= 0
     assert settings.empty_reply_retry_timeout_seconds > 0
+
+
+# ── 重建失败升级：引导开新会话 ──────────────────────────────────
+
+
+def test_resume_exhaustion_messages_guide_new_session() -> None:
+    """重建失败升级文案均明确引导「开启新会话」，避免只说重连导致死循环。"""
+    assert "开启新会话" in RESUME_EXHAUSTED_MSG
+    assert "开启新会话" in RESUME_RETRY_HINT
+
+
+def test_live_session_resume_failures_counter_starts_at_zero() -> None:
+    assert _live()._resume_failures == 0
+
+
+def test_resume_failure_limit_config() -> None:
+    assert settings.resume_failure_limit >= 1

@@ -119,6 +119,10 @@ class LiveSession:
         # 继续对话会把不完整历史发给 LLM API → 400。下次提交前据此
         # 杀掉进程并 --resume 从磁盘快照重启，丢弃运行时内存脏状态。
         self._interrupt_reset_pending: bool = False
+        # 轮内「中断后进程重建」连续失败计数（stream_turn._interrupt_reset_pending
+        # 分支）：重建成功清零、失败自增；达 settings.resume_failure_limit 即短路
+        # 不再重试并引导开新会话。仅在 live 存活期累积，会话被驱逐/重建后自然归零。
+        self._resume_failures: int = 0
 
     @property
     def busy(self) -> bool:

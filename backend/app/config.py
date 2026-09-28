@@ -120,6 +120,11 @@ class Settings(BaseSettings):
     recovery_max_retries: int = 3
     # 会话恢复重试间隔（秒）
     recovery_retry_delay_seconds: float = 2.0
+    # 轮内「中断后进程重建」（stream_turn 的 _interrupt_reset_pending 分支）连续
+    # 失败上限：达到即判定快照不可恢复，不再反复重建，直接引导用户开启新会话
+    # （打破 提交→重建失败→重连→再失败 的死循环）。区别于 recovery_max_retries
+    # （单次 WS 重连时 create_session_from_existing 的带间隔重试，属连接层）。
+    resume_failure_limit: int = 2
     # 全站统计（GET /v1/stats/all）的管理员登录名白名单（逗号分隔）。
     # 该端点返回全站用户的 login_name / 姓名 / 作品数，属管理视角数据；
     # **默认为空 = 无人可读**（默认拒绝），避免任一登录用户枚举全站产量。

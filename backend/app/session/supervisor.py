@@ -1000,6 +1000,10 @@ class SessionSupervisor(TurnHandler):
         await self._spawn(
             live, resume=decision is recovery.ResumeDecision.RESUME
         )
+        # 重建成功：清零「轮内中断后重建连续失败」计数（stream_turn 早退守卫据此
+        # 判定是否短路引导开新会话）。此处是轮内重建与重连 re-arm 两条路径的汇聚点，
+        # 单一清零口避免两处重复。
+        live._resume_failures = 0
 
     # --- turn 执行 -----------------------------------------------------------
 

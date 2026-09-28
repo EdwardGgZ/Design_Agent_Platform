@@ -73,6 +73,17 @@ EMPTY_REPLY_NUDGE = (
     "不要把它当作新问题，不要重复已完成的工具调用，直接给出回复。"
 )
 
+# 中断后进程重建（--resume）失败的引导文案。首次给「重连重试」（oh --resume
+# 偶发失败靠重连即可恢复，不轻易丢弃用户想保留的上下文）；连续失败达
+# settings.resume_failure_limit 后升级为明确引导开新会话（快照多半已损坏，
+# 继续重试只会死循环；历史与产物仍保留）。RESUME_EXHAUSTED_MSG 兼作短路
+# 后重复提交的回执。
+RESUME_RETRY_HINT = "刷新页面重连后重试；若反复失败请开启新会话"
+RESUME_EXHAUSTED_MSG = (
+    "会话上下文多次重建失败，快照可能已损坏，请开启新会话继续"
+    "（本会话的历史与已生成产物仍会保留）。"
+)
+
 # 网关鉴权 / 模型开通 / 网络类错误的特征串 → 面向用户的**一句话**提示。
 # 判据来自真实网关响应：模型名不存在时返回 404 model_not_found，403
 # AccessDenied.Unpurchased 则是「模型名有效但该密钥未开通」。技术细节（原始英文
@@ -499,6 +510,22 @@ class TurnHandler:
             # 因中断未回写）。复用该进程继续对话会把不完整历史发给 LLM API → 400。
             # 此处杀掉该进程并 --resume 从磁盘快照重启，丢弃运行时内存脏状态。
             # 重建成功继续正常提交流程；失败则终结本轮并提示重连。
+            # 早退守卫：同一 live 上中断后重建已连续失败达上限 → 判定快照不可
+            # 恢复，任何提交都直接引导开新会话，不再尝试重建/使用已损坏进程（打破
+            # 提交→重建失败→重连→再失败 的死循环）。计数在 rehydrate 成功时清零
+            # （见 supervisor.rehydrate），会话被重建为新 live 时自然从 0 起。
+            if live._resume_failures >= settings.resume_failure_limit:
+                await log_stream.log_event(
+                    str(live.sid), "error",
+                    f"[turn] 上下文重建已连续失败 {live._resume_failures} 次"
+                    f"（上限 {settings.resume_failure_limit}），短路并引导开新会话",
+                )
+                yield {
+                    "type": "turn_error",
+                    "message": RESUME_EXHAUSTED_MSG,
+                    "turn_index": live._turn_index,
+                }
+                return
             if live._interrupt_reset_pending:
                 live._interrupt_reset_pending = False
                 try:
@@ -517,15 +544,31 @@ class TurnHandler:
                         "[turn] 中断后已重建后端（干净上下文）",
                     )
                 except Exception as exc:
+                    live._resume_failures += 1
                     log.exception("中断上下文重建失败 (sid=%s)", live.sid)
-                    yield {
-                        "type": "turn_error",
-                        "message": f"会话上下文重建失败（{exc}）。请刷新页面重连后重试。",
-                    }
+                    # 真实异常详情只落日志，绝不把 Python repr 透传给用户。
+                    await log_stream.log_event(
+                        str(live.sid), "error",
+                        f"[turn] 中断上下文重建失败（第 {live._resume_failures} 次，"
+                        f"上限 {settings.resume_failure_limit}）: {exc}",
+                    )
+                    if live._resume_failures >= settings.resume_failure_limit:
+                        yield {
+                            "type": "turn_error",
+                            "message": RESUME_EXHAUSTED_MSG,
+                        }
+                    else:
+                        yield {
+                            "type": "turn_error",
+                            "message": f"会话上下文重建失败，请{RESUME_RETRY_HINT}。",
+                        }
                     return
     
             if live._turn_index >= settings.max_turns_per_session:
-                yield {"type": "turn_error", "message": "单会话最大轮次已超出"}
+                yield {
+                    "type": "turn_error",
+                    "message": "已达单会话最大轮次上限，请开启新会话继续",
+                }
                 return
     
             live._busy = True
