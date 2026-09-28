@@ -91,16 +91,6 @@ export interface ContextRecoveredFrame extends BaseServerFrame {
   message: string;
 }
 
-/** turn_retrying —— 模型空回复等可重试错误，后端自动催答重试中。
- *  轮次尚未终态，前端展示一条「正在自动重试」提示，不当作失败。 */
-export interface TurnRetryingFrame extends BaseServerFrame {
-  type: 'turn_retrying';
-  reason?: string;
-  attempt?: number;
-  message: string;
-  turn_index?: number;
-}
-
 export type ServerFrame =
   | AssistantDeltaFrame
   | ToolStartedFrame
@@ -113,7 +103,6 @@ export type ServerFrame =
   | BackendStartFailedFrame
   | StateSnapshotFrame
   | ContextRecoveredFrame
-  | TurnRetryingFrame
   | BaseServerFrame; // 未知类型原样转发
 
 // ── 产物 ──

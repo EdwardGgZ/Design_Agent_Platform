@@ -1,0 +1,130 @@
+// 平台顶栏（依据「饺小创 Dumpling Work」HTML 顶部导航栏视觉）。
+// 本工程是单能力域的独立前端：左上角 logo 是**纯展示标识**，不渲染「返回首页」
+// 图标、也不绑定任何跳转（没有主前端的那个主页可回）；模块名面包屑由路由派生。
+// 右侧只有一个动作按钮，在个人空间页会切换成「返回工作台」—— 见下方
+// isPlatformPage 处的说明，那是该页唯一的出口。
+// 样式从 styles/demo.css 迁出至本文件同级 AppHeader.css，便于维护。
+//
+// 离开守卫：在能力域工作台且当前会话 live 时，点击「个人空间」会中止会话 ——
+// 先弹「确认中止会话」确认框（UI 照搬「确认弹窗中止会话.html」），确认后才跳转。
+
+import { useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { releaseSessionWithGate } from '../platform/sessionRelease';
+import { getAgentByRoute, stripBasePath } from '../platform/registry';
+import { SessionLeaveConfirm } from '../components/Common/SessionLeaveConfirm';
+import { useConversationStore } from '../store/conversationStore';
+import { useSessionStore } from '../store/sessionStore';
+import { BackIcon } from './icons';
+import './AppHeader.css';
+
+/** 平台级页面（非能力域）的面包屑名。 */
+const PLATFORM_PAGE_NAMES: Record<string, string> = {
+  '/space': '个人空间',
+};
+
+/** 本应用的根路由 = 唯一能力域的 route（见 src/router.tsx 里 "/" 的重定向）。 */
+const HOME_ROUTE = '/ui';
+
+/** 个人空间按钮内嵌 SVG（参考 HTML .library-btn 的图标）。 */
+function LibraryIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round">
+      <path d="M20 7H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2z" />
+      <polyline points="16 21 16 13 8 13 8 21" />
+      <line x1="4" y1="7" x2="8" y2="3" />
+      <line x1="16" y1="3" x2="20" y2="7" />
+    </svg>
+  );
+}
+
+export function AppHeader() {
+  const navigate = useNavigate();
+  const { pathname: rawPathname } = useLocation();
+  // 剥离 basename（/design_ui）前缀后再做路由判定，避免 basename 只影响匹配、pathname 仍含前缀
+  const pathname = stripBasePath(rawPathname);
+  const agentHere = getAgentByRoute(pathname);
+  const moduleName = agentHere?.title ?? PLATFORM_PAGE_NAMES[pathname];
+
+  // 当前会话正在生成（轮次执行中）且正处于能力域工作台时，离开需确认「中止会话」；
+  // 空闲会话直接跳转不打扰
+  const currentId = useSessionStore((s) => s.currentId);
+  const isGenerating = useConversationStore((s) =>
+    currentId ? (s.conversations[currentId]?.turnActive ?? false) : false,
+  );
+  const needLeaveConfirm = !!agentHere && isGenerating;
+
+  // 平台级页面（个人空间）判定，驱动右侧按钮的形态切换。工作台（/ui）是本应用
+  // 的根，没有上一层可回；而移除「返回我的主页」后 logo 成了纯展示 ——
+  // 不给这个出口的话，进了个人空间就只能按浏览器后退键。
+  const isPlatformPage = pathname === '/space';
+
+  // 待跳转目标（确认后执行）
+  const [pendingNav, setPendingNav] = useState<string | null>(null);
+  const go = (path: string) => {
+    if (needLeaveConfirm) {
+      setPendingNav(path);
+      return;
+    }
+    navigate(path);
+  };
+
+  return (
+    <header className="app-header">
+      <div className="header-left">
+
+        {/* 纯展示标识：单能力域独立前端没有主页可返回，故不渲染
+            「返回首页」图标、也不绑定 onClick —— 与主前端（frontend/）的
+            可点 logo 是有意为之的差异。 */}
+        <div className="header-logo">
+          <div className="header-logo-icon is-home">
+            <img src={`${import.meta.env.BASE_URL}jtyh.png`} className="header-logo-img" alt="AI设计" />
+          </div>
+          <div className="header-logo-text">
+            <span className="header-logo-name">AI设计</span>
+            <span className="header-logo-ename">AI Design</span>
+          </div>
+        </div>
+        <div className={`header-title-current${moduleName ? ' visible' : ''}`}>
+          <span>|</span>
+          <span>{moduleName}</span>
+        </div>
+      </div>
+      {/* 右侧唯一动作按钮：在工作台是「个人空间」入口，在个人空间页则**变成**
+          「返回工作台」—— 后者是本应用唯一能离开个人空间的路（logo 是纯展示、
+          工作台没有上一层）。不并排放两个按钮：那会在每个页面上留一个死控件
+          （在个人空间上「个人空间」本身就是死控件）。 */}
+      <button
+        type="button"
+        className="header-library-btn"
+        aria-label={isPlatformPage ? '返回工作台' : '打开个人空间'}
+        onClick={() => go(isPlatformPage ? HOME_ROUTE : '/space')}
+      >
+        {isPlatformPage ? <BackIcon /> : <LibraryIcon />}
+        <span>{isPlatformPage ? '返回工作台' : '个人空间'}</span>
+      </button>
+
+      {/* live 会话离开确认（个人空间）：确认后执行跳转 */}
+      <SessionLeaveConfirm
+        open={pendingNav !== null}
+        onCancel={() => setPendingNav(null)}
+        onConfirm={() => {
+          const target = pendingNav;
+          setPendingNav(null);
+          // 本地收尾无条件执行（弹窗能弹出即说明本地 turnActive=true，
+          // 与后端状态无关；条件挂在这个状态上会导致中断提示不插入、
+          // 需刷新后才从后端回显）；deactivate 仅在容器仍 live 时调用
+          if (currentId) {
+            useConversationStore.getState().abortActiveTurn(currentId);
+            if (agentHere) {
+              // 释放必须走统一入口（闸门 + 串行确认 + in-flight 去重）：
+              // 裸调 deactivate 会让跳转后页面的 WS 抢跑并撞并发准入
+              void releaseSessionWithGate(currentId, agentHere.providers.session);
+            }
+          }
+          if (target) navigate(target);
+        }}
+      />
+    </header>
+  );
+}

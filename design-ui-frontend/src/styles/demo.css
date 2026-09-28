@@ -1,0 +1,1509 @@
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+:root {
+  /* ====== 颜色 token：派生自 --app-*（定义于 src/index.css :root） ====== */
+  --bg-page: var(--app-bg);
+  --bg-module: var(--app-surface);
+  --bg-input: var(--app-surface-alt);
+  --bg-hover: #edeeef;
+  --border-light: var(--app-border);
+  --border-focus: var(--app-accent);
+  --accent: var(--app-accent);
+  --accent-light: #e9effe;
+  --accent-hover: #416dd9;
+  --text-primary: var(--app-text);
+  --text-secondary: var(--app-text-muted);
+  --text-tertiary: #9298a3;
+  /* ↑ 四个派生色原为 color-mix()（in srgb 按 --app-* 静态基础值预计算）：
+   *   bg-hover  = surface 92% + text 8%   → #edeeef
+   *   accent-light = accent 12% + surface → #e9effe
+   *   accent-hover = accent 88% + #000 12% → #416dd9
+   *   text-tertiary = text-muted 70% + bg 30% → #9298a3
+   *   改静态值：color-mix 需 Chrome 111+，内网老内核浏览器不支持时
+   *   这组变量整体失效，导致大面积文字/背景不可见。基础 token
+   *   （--app-accent 等）调整时需同步重算。 */
+  --text-on-accent: var(--app-accent-fg);
+  /* ====== 静态令牌（与主题无关） ====== */
+  --shadow-card: 0 2px 8px rgba(0,0,0,0.06), 0 0 1px rgba(0,0,0,0.04);
+  --shadow-elevated: 0 4px 16px rgba(0,0,0,0.08), 0 1px 4px rgba(0,0,0,0.04);
+  --shadow-header: 0 1px 4px rgba(0,0,0,0.04);
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-card: 16px;
+  --font-stack: "PingFang SC", "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif;
+  --transition-base: 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  --transition-panel: 0.35s cubic-bezier(0.16, 1, 0.3, 1);
+  /* 间距与行高令牌（change: design-frontend-modal-layout）：供原生 CSS 类与内联场景全局调参 */
+  --space-xs: 4px;
+  --space-sm: 8px;
+  --space-md: 12px;
+  --space-lg: 16px;
+  --space-xl: 24px;
+  --space-2xl: 32px;
+  --leading-body: 1.6;
+  --leading-tight: 1.45;
+  /* ====== 恒深语义令牌（设计意图，不随主题变；D6） ====== */
+  --player-bg: #0d0d12;
+  --player-gradient: linear-gradient(135deg, #1a1a2e 0%, #16213e 50%, #0f3460 100%);
+  --player-wrapper-bg: #000;
+  --code-bg: #1e1e2e;
+  --code-bar-bg: #2d2d3f;
+  /* ====== 布局令牌（change: design-frontend-theme-unify-and-layout-tokens D4） ====== */
+  --header-height: 56px;
+  --z-header: 100;
+  --z-dropdown: 50;
+  --z-modal: 200;
+  --z-toast: 300;
+  --container-page: 1200px;
+}
+html { font-size: 14px; }
+body { font-family: var(--font-stack); background: var(--bg-page); color: var(--text-primary); line-height: 1.6; min-height: 100vh; overflow-x: hidden; }
+
+/* 顶栏 / 主页样式已迁移至同级目录组件 CSS：
+ * - frontend/src/shared/AppHeader.css
+ * - frontend/src/modules/home/HomePage.css
+ * （变更说明：依据「饺小创 Dumpling Work」HTML 顶部导航栏 + 主内容区重写视觉） */
+
+/* 各模块主题色：渐变终点 = 主色 70% + #fff 30%，逐通道预计算为静态色
+ * （原先写 color-mix，但渐变里的 color-mix 在构建时无法降级 → 老内核整条
+ * background 失效、图标无底色；即便能降级也只是退化为实心主色）。 */
+.icon-ui { background: linear-gradient(135deg, var(--app-accent) 0%, rgb(128, 163, 249) 100%); }
+.icon-drawio { background: linear-gradient(135deg, var(--app-success) 0%, rgb(148, 219, 184) 100%); }
+.icon-video { background: linear-gradient(135deg, var(--app-warning) 0%, rgb(228, 160, 81) 100%); }
+.icon-space { background: linear-gradient(135deg, var(--app-text-muted) 0%, rgb(151, 156, 166) 100%); }
+
+/* ========== 网页原型界面生成助手详情页 ========== */
+.page-detail { display: none; height: 100%; min-height: 0; }
+.page-detail.visible { display: flex; }
+
+/* Drawio设计详情页布局：界面预览(中,始终可见) | 对话区(右)；会话栏样式已迁至 modules/workspace/sessionHistory.css */
+.page-detail.drawio-layout .panel-preview {
+  order: 1;
+  width: auto;
+  min-width: 300px;
+  flex: 1 1 0%;
+  border-left: none;
+  border-right: 1px solid var(--border-light);
+  transition: none;
+}
+.page-detail.drawio-layout .panel-chat {
+  order: 2;
+  flex: 1 1 0%;
+}
+.page-detail.drawio-layout .btn-preview-toggle { display: none; }
+.page-detail.drawio-layout .preview-header { display: none; }
+.page-detail.drawio-layout .preview-body { display: none; }
+.page-detail.drawio-layout .drawio-preview { display: flex; flex-direction: column; flex: 1; overflow: hidden; }
+
+/* 会话栏样式已迁出至 modules/workspace/sessionHistory.css（白底 + 放大字号）。 */
+
+/* 空工作区引导：进入模块默认态（不自动建/选会话） */
+.empty-workspace {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  padding: 32px 16px;
+  min-height: 0;
+}
+.empty-hero { text-align: center; }
+.empty-title {
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  margin: 0 0 6px;
+}
+.empty-subtitle {
+  font-size: 13px;
+  margin: 0;
+}
+/* .empty-composer / .chat-textarea（StartView 输入框）已迁移至
+   modules/workspace/startView.css（StartView 是唯一使用者） */
+
+/* 中间：对话区 */
+.panel-chat {
+  flex: 1; min-width: 0;
+  background: var(--bg-page);
+  display: flex; flex-direction: column;
+}
+
+/* 网页原型界面生成助手 & 文本生成视频：历史面板加宽规则已迁出至 modules/workspace/sessionHistory.css */
+
+/* 网页原型界面生成助手 & 文本生成视频：对话区内容占比 80%，左右各留 10% 间隙，比例恒定 */
+.page-detail:not(.drawio-layout) .panel-chat {
+  background: var(--bg-page);
+  border-left: 1px solid var(--border-light);
+  border-right: 1px solid var(--border-light);
+  box-shadow: 0 0 20px rgba(0,0,0,0.04), 0 2px 8px rgba(0,0,0,0.04);
+}
+/* 旧「白板内缩 10%」边距（2026-08 已废弃，仅余 header/messages 两条）：
+   注意不可再把 .chat-input-area 加回 —— 组件重构后它是 .chat-input-dock 的
+   内层，dock 已用 padding 限宽 860，再叠加 margin 10% 会把输入框压到 ~640，
+   造成与消息列左右错位（2026-09 修复）。 */
+.page-detail:not(.drawio-layout) .chat-header,
+.page-detail:not(.drawio-layout) .chat-messages {
+  margin-left: 10%;
+  margin-right: 10%;
+}
+.page-detail:not(.drawio-layout) .chat-messages {
+  background: var(--bg-module);
+}
+
+/* 预览展开时：三栏无留白，margin 归零 */
+.page-detail.preview-open .chat-header,
+.page-detail.preview-open .chat-messages {
+  margin-left: 0;
+  margin-right: 0;
+}
+
+.chat-header {
+  background: var(--bg-module);
+  border-bottom: 1px solid var(--border-light);
+  padding: var(--space-md) var(--space-lg);
+  display: flex; align-items: center; justify-content: space-between;
+}
+.chat-header-title {
+  font-size: 15px; font-weight: 500; color: var(--text-primary);
+}
+.chat-header-right { display: flex; align-items: center; gap: 10px; }
+.btn-preview-toggle {
+  height: 34px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-md);
+  background: var(--bg-module);
+  color: var(--text-secondary);
+  font-size: 13px; font-family: var(--font-stack);
+  padding: 0 14px;
+  cursor: pointer;
+  display: flex; align-items: center; gap: 6px;
+  transition: all var(--transition-base);
+}
+.btn-preview-toggle:hover { background: var(--bg-hover); color: var(--text-primary); }
+.btn-preview-toggle.active {
+  background: var(--accent-light); color: var(--accent); border-color: var(--accent);
+}
+.btn-preview-toggle svg { width: 16px; height: 16px; }
+
+.chat-messages {
+  flex: 1; overflow-y: auto;
+  padding: var(--space-xl) var(--space-lg);
+  display: flex; flex-direction: column; gap: var(--space-lg);
+  scrollbar-width: thin; scrollbar-color: var(--border-light) transparent;
+}
+.chat-messages::-webkit-scrollbar { width: 4px; }
+.chat-messages::-webkit-scrollbar-thumb { background: var(--border-light); border-radius: 2px; }
+
+.msg-system {
+  max-width: 80%;
+  background: var(--accent-light);
+  border-radius: var(--radius-lg);
+  padding: 14px 18px;
+  font-size: 14px; color: var(--text-primary);
+  line-height: 1.6;
+  align-self: flex-start;
+}
+.msg-system-label {
+  font-size: 11px; color: var(--accent);
+  font-weight: 500; margin-bottom: 6px;
+}
+.msg-user {
+  max-width: 80%;
+  background: var(--bg-input);
+  border-radius: var(--radius-lg);
+  padding: 14px 18px;
+  font-size: 14px; color: var(--text-primary);
+  line-height: 1.6;
+  align-self: flex-end;
+  border: 1px solid var(--border-light);
+}
+.msg-user-label {
+  font-size: 11px; color: var(--text-tertiary);
+  font-weight: 400; margin-bottom: 6px;
+  text-align: right;
+}
+.msg-ai {
+  max-width: 80%;
+  background: var(--bg-module);
+  border-radius: var(--radius-lg);
+  padding: 14px 18px;
+  font-size: 14px; color: var(--text-primary);
+  line-height: 1.6;
+  align-self: flex-start;
+  box-shadow: var(--shadow-card);
+}
+.msg-ai-label {
+  font-size: 11px; color: var(--app-success);
+  font-weight: 500; margin-bottom: 6px;
+  display: flex; align-items: center; gap: 4px;
+}
+.msg-ai-label-dot {
+  width: 6px; height: 6px;
+  background: var(--app-success);
+  border-radius: 50%;
+}
+
+/* 输入区内层组件：现嵌于 .chat-input-dock 内（悬浮卡设计，2026-08）。
+   不再有自身背景/边距/padding —— dock 负责留白（限宽 860），chat-input-box
+   负责卡片视觉。此处的旧 padding var(--space-lg) 会在 dock 的 860 内再缩
+   48px，同样是输入框窄于消息列的元凶之一（2026-09 修复）。 */
+.chat-input-area {
+  padding: 0;
+}
+.chat-input-box {
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-lg);
+  background: var(--bg-input);
+  display: flex; flex-direction: column;
+  min-height: 120px;
+  transition: border-color var(--transition-base), box-shadow var(--transition-base);
+}
+.chat-input-box:focus-within {
+  border-color: var(--border-focus);
+  box-shadow: 0 0 0 2px var(--accent-light);
+}
+.chat-input-text {
+  flex: 1;
+  min-height: 64px;
+  padding: 14px 16px 8px;
+  font-size: 14px; color: var(--text-primary);
+  font-family: var(--font-stack);
+  line-height: 1.6;
+  background: transparent;
+  border: none; outline: none;
+  resize: none;
+}
+.chat-input-text::placeholder { color: var(--text-tertiary); }
+.chat-input-bottom {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 6px 10px 10px 14px;
+}
+.chat-input-tools {
+  display: flex; align-items: center; gap: 6px;
+}
+.btn-toolbar {
+  height: 30px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-tertiary);
+  font-size: 13px; font-family: var(--font-stack);
+  padding: 0 10px;
+  cursor: pointer;
+  display: inline-flex; align-items: center; gap: 5px;
+  transition: all var(--transition-base);
+  white-space: nowrap;
+}
+.btn-toolbar:hover { background: var(--bg-hover); color: var(--text-secondary); }
+.btn-toolbar.active { background: var(--accent-light); color: var(--accent); }
+.btn-toolbar svg { width: 14px; height: 14px; }
+/* ===== 模型 / 执行策略统一紧凑下拉（参考 ppt_agent page-select 风格） ===== */
+.select-trigger {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 13.5px;
+  font-weight: 500;
+  font-family: var(--font-stack);
+  cursor: pointer;
+  transition: all var(--transition-base);
+  white-space: nowrap;
+}
+.select-trigger:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.select-trigger.active {
+  background: var(--accent-light);
+  color: var(--accent);
+}
+.select-trigger:disabled { opacity: 0.5; cursor: not-allowed; }
+.select-trigger svg { width: 14px; height: 14px; }
+.select-trigger-icon { opacity: 0.75; }
+.select-caret { opacity: 0.6; transition: transform var(--transition-base); }
+.select-trigger.active .select-caret { transform: rotate(180deg); opacity: 1; }
+.select-trigger .model-dropdown {
+  display: none;
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 0;
+  min-width: 200px;
+  background: var(--bg-module);
+  border: 1px solid var(--border-light);
+  border-radius: 12px;
+  box-shadow: var(--shadow-elevated);
+  padding: 6px;
+  z-index: var(--z-dropdown);
+}
+.select-trigger .model-dropdown.show { display: block; }
+
+/* Portal 浮层：样式与 .model-dropdown 完全一致，但为独立类 ——
+   浮层通过 createPortal 渲染到 body，不再处于 .select-trigger 子树内，
+   「.select-trigger .model-dropdown」后代选择器无法命中。定位（position/
+   left/top/transform）由组件内联提供，此处只声明视觉。
+   宽度自适应：width:max-content 使浮层收缩到最长选项的宽度（此前 min-width
+   200px 令所有下拉等宽偏宽），由 max-width 防止超长选项撑出视口。 */
+.select-popup {
+  background: var(--bg-module);
+  border: 1px solid var(--border-light);
+  border-radius: 12px;
+  box-shadow: var(--shadow-elevated);
+  padding: 6px;
+  width: max-content;
+  min-width: 120px;
+  max-width: min(320px, calc(100vw - 32px));
+  z-index: var(--z-dropdown);
+}
+.model-option {
+  padding: 7px 10px;
+  font-size: 13px;
+  line-height: var(--leading-tight);
+  /* 选项单行展示：max-content 容器下若换行会把宽度撑到最大行，视觉不佳 */
+  white-space: nowrap;
+  color: var(--text-secondary);
+  cursor: pointer;
+  border-radius: 8px;
+  transition: all var(--transition-base);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.model-option:hover { background: var(--bg-hover); color: var(--text-primary); }
+.model-option.active { background: var(--accent-light); color: var(--accent); font-weight: 500; }
+.model-option-dot {
+  width: 6px; height: 6px;
+  border-radius: 50%;
+  background: var(--border-light);
+  flex-shrink: 0;
+}
+.model-option.active .model-option-dot { background: var(--accent); }
+.model-option-label { flex-shrink: 0; }
+.model-option-desc {
+  margin-left: auto;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-tertiary);
+}
+/* accent 72% + transparent */
+.model-option.active .model-option-desc {
+  color: rgba(74, 124, 247, 0.72);
+}
+/* 视频预览 Modal 关闭按钮（change: design-frontend-modal-layout）：暗主题覆盖钩子 */
+.preview-modal-close {
+  background: transparent;
+  cursor: pointer;
+}
+/* 底色/边框/文字一律用静态预计算值，禁用 color-mix：
+ * Tailwind 构建（Lightning CSS）会为每条 color-mix 声明额外生成一条「取首个颜色」
+ * 的降级声明，且位置在本条之后 —— 老内核（Chrome 108）拿到的正是这层实心色
+ * （如 background: var(--app-success) 实心绿）。hover/active 下文字与底色同为绿色，
+ * 表现为「颜色太深、看不见字」。改 --app-success 时需同步重算。 */
+.btn-upload {
+  position: relative;
+  /* success 8% + transparent */
+  background: rgba(102, 204, 153, 0.08);
+  /* 文字加深一档提升对比（原 var(--app-success) #66cc99 在 8% 绿底上几乎不可见） */
+  color: #3d8b63;
+  /* success 15% + transparent */
+  border: 1px solid rgba(102, 204, 153, 0.15);
+  border-radius: 14px;
+  font-weight: 500;
+  font-size: 12px;
+  padding: 0 10px;
+}
+/* success 14% / 18% + transparent；文字 = success 88% + #000 12% */
+.btn-upload:hover { background: rgba(102, 204, 153, 0.14); color: rgb(90, 180, 135); border-color: rgba(102, 204, 153, 0.25); }
+.btn-upload.active { background: rgba(102, 204, 153, 0.18); color: rgb(90, 180, 135); border-color: rgba(102, 204, 153, 0.30); }
+.btn-upload input[type="file"] {
+  display: none;
+}
+.upload-tag {
+  display: none;
+  font-size: 11px;
+  color: var(--app-success);
+  /* success 8% / 15% + transparent（静态化，理由同 .btn-upload） */
+  background: rgba(102, 204, 153, 0.08);
+  border: 1px solid rgba(102, 204, 153, 0.15);
+  border-radius: 4px;
+  padding: 2px 8px;
+  font-family: var(--font-stack);
+}
+.upload-tag.show { display: inline-flex; align-items: center; gap: 4px; }
+.upload-tag .upload-tag-close {
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+  color: var(--app-success);
+  opacity: 0.6;
+}
+.upload-tag .upload-tag-close:hover { opacity: 1; }
+/* 需求文档上传（read-document 解析）：隐藏原生 input，chips 展示已上传文档 */
+.upload-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  overflow: hidden;
+}
+.upload-input-hidden { display: none; }
+.btn-upload:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.upload-chips {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.upload-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 160px;
+  padding: 2px 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  background: var(--bg-hover);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  white-space: nowrap;
+  cursor: default;
+}
+.upload-chip svg { flex-shrink: 0; color: var(--app-success); }
+.upload-chip-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.upload-chip-x {
+  flex-shrink: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1;
+  padding: 0 2px;
+}
+.upload-chip-x:hover { color: var(--text-primary); }
+.btn-send {
+  width: 36px; height: 36px;
+  border: none; border-radius: var(--radius-sm);
+  background: var(--accent);
+  color: var(--text-on-accent);
+  cursor: pointer;
+  display: flex; align-items: center; justify-content: center;
+  transition: background var(--transition-base);
+}
+.btn-send:hover { background: var(--accent-hover); }
+.btn-send svg { width: 16px; height: 16px; }
+
+/* 右侧：预览面板 */
+.panel-preview {
+  width: 0; min-width: 0;
+  background: var(--bg-module);
+  border-left: 1px solid var(--border-light);
+  display: flex; flex-direction: column;
+  overflow: hidden;
+  transition: width var(--transition-panel), min-width var(--transition-panel);
+}
+.panel-preview.expanded {
+  width: 50%;
+  min-width: 360px;
+}
+/* html 产物（网页原型界面生成助手）：原为 58% 加宽，但右栏 58% → 对话区仅剩 42%，
+   视觉上分割线明显偏左。现与主规则对齐为各 50%，分割线居中（左右等宽）。
+   代价：网页按 1440 基准等比缩放时面板略窄、缩放比稍低；若日后需要重新
+   加宽预览，在此单独调整 width 即可（对话区会自动取剩余比例）。
+   wide 类本身保留，供按能力域区分时使用。 */
+.panel-preview.expanded.wide {
+  width: 50%;
+  min-width: 360px;
+}
+.preview-header {
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border-light);
+  display: flex; align-items: center; justify-content: space-between;
+}
+.preview-title {
+  font-size: 14px; font-weight: 500; color: var(--text-primary);
+}
+.preview-devices {
+  display: flex; align-items: center; gap: 8px;
+}
+.btn-device {
+  height: 30px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-sm);
+  background: var(--bg-module);
+  color: var(--text-secondary);
+  font-size: 12px; font-family: var(--font-stack);
+  padding: 0 10px;
+  cursor: pointer;
+  display: flex; align-items: center; gap: 4px;
+  transition: all var(--transition-base);
+}
+.btn-device:hover { background: var(--bg-hover); }
+.btn-device.active { background: var(--accent-light); color: var(--accent); border-color: var(--accent); }
+.btn-device svg { width: 12px; height: 12px; }
+.preview-body {
+  flex: 1;
+  background: var(--bg-page);
+  display: flex; align-items: center; justify-content: center;
+  padding: 20px;
+  overflow: hidden;
+}
+.preview-frame {
+  background: var(--bg-module);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-elevated);
+  overflow: hidden;
+  transition: all var(--transition-panel);
+}
+.preview-frame.device-web { width: 100%; max-width: 960px; height: 100%; max-height: 540px; border-radius: var(--radius-md); }
+.preview-frame.device-phone { width: 375px; height: 667px; border-radius: 24px; }
+.preview-frame.device-tablet { width: 768px; height: 500px; border-radius: 18px; }
+.preview-frame-bar {
+  height: 32px;
+  background: var(--app-surface-alt);
+  border-bottom: 1px solid var(--border-light);
+  display: flex; align-items: center; padding: 0 12px; gap: 6px;
+}
+.preview-frame-dot {
+  width: 8px; height: 8px; border-radius: 50%;
+  background: var(--border-light);
+}
+.preview-frame-url {
+  flex: 1; margin-left: 8px;
+  height: 20px;
+  background: var(--bg-input);
+  border-radius: 4px;
+  font-size: 11px; color: var(--text-tertiary);
+  padding: 0 8px;
+  display: flex; align-items: center;
+}
+.preview-frame-content {
+  padding: 24px;
+  min-height: 200px;
+}
+.preview-placeholder-title {
+  font-size: 18px; font-weight: 600; color: var(--text-primary);
+  margin-bottom: 8px;
+}
+.preview-placeholder-text {
+  font-size: 13px; color: var(--text-secondary);
+  line-height: 1.6;
+}
+.preview-frame-phone-bar {
+  height: 44px;
+  background: var(--app-surface-alt);
+  border-bottom: 1px solid var(--border-light);
+  display: flex; align-items: center; justify-content: center;
+}
+.preview-frame-phone-notch {
+  width: 120px; height: 20px;
+  background: var(--bg-module);
+  border-radius: 0 0 12px 12px;
+}
+.preview-code {
+  display: none;
+  width: 100%; height: 100%;
+  background: var(--code-bg);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-elevated);
+  overflow: hidden;
+  flex-direction: column;
+}
+.preview-code.visible { display: flex; }
+.preview-code-bar {
+  height: 32px;
+  background: var(--code-bar-bg);
+  display: flex; align-items: center;
+  padding: 0 12px; gap: 8px;
+}
+.preview-code-tab {
+  font-size: 12px; font-family: var(--font-stack);
+  color: #a0a0b8; background: transparent;
+  border: none; cursor: pointer;
+  padding: 4px 8px; border-radius: 4px;
+  transition: all var(--transition-base);
+}
+.preview-code-tab.active { color: #e0e0f0; background: rgba(255,255,255,0.08); }
+.preview-code-tab:hover { color: #c0c0d0; }
+.preview-code-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 16px;
+  font-family: "Consolas", "Courier New", monospace;
+  font-size: 13px;
+  line-height: 1.7;
+  color: #cdd6f4;
+  scrollbar-width: thin; scrollbar-color: #45475a transparent;
+}
+.preview-code-body::-webkit-scrollbar { width: 6px; }
+.preview-code-body::-webkit-scrollbar-thumb { background: #45475a; border-radius: 3px; }
+.preview-code-body::-webkit-scrollbar-track { background: transparent; }
+/* 代码语法高亮：Catppuccin Mocha 恒深配色（设计意图，不随主题变；D6/任务 2.4） */
+.code-tag { color: #89b4fa; }
+.code-attr { color: #f9e2af; }
+.code-val { color: #a6e3a1; }
+.code-comment { color: #6c7086; font-style: italic; }
+.code-key { color: #cba6f7; }
+.code-str { color: #a6e3a1; }
+.code-num { color: #fab387; }
+.code-line-num {
+  display: inline-block;
+  width: 32px;
+  color: #45475a;
+  text-align: right;
+  margin-right: 16px;
+  font-size: 11px;
+  user-select: none;
+}
+
+/* Drawio图表预览 */
+.drawio-preview { display: none; }
+.drawio-preview-header {
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border-light);
+  display: flex; align-items: center; justify-content: space-between;
+  background: var(--bg-module);
+}
+.drawio-preview-title {
+  font-size: 14px; font-weight: 600; color: var(--text-primary);
+  display: flex; align-items: center; gap: 8px;
+}
+.drawio-preview-title svg { width: 18px; height: 18px; color: var(--app-success); }
+.drawio-preview-toolbar {
+  display: flex; align-items: center; gap: 8px;
+}
+.drawio-toolbar-group {
+  display: flex; align-items: center;
+  background: var(--bg-input);
+  border-radius: var(--radius-sm);
+  padding: 2px 4px;
+  gap: 0;
+}
+.btn-zoom {
+  width: 28px; height: 28px;
+  border: none; border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  display: flex; align-items: center; justify-content: center;
+  transition: all var(--transition-base);
+  font-size: 15px; font-weight: 600; font-family: var(--font-stack);
+}
+.btn-zoom:hover { background: var(--bg-hover); color: var(--text-primary); }
+.btn-zoom svg { width: 14px; height: 14px; }
+.zoom-level {
+  font-size: 12px; color: var(--text-secondary);
+  padding: 0 6px; min-width: 42px; text-align: center;
+  font-weight: 500; font-family: var(--font-stack);
+  user-select: none;
+}
+.btn-drawio-action {
+  height: 28px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-sm);
+  background: var(--bg-module);
+  color: var(--text-secondary);
+  font-size: 12px; font-family: var(--font-stack);
+  padding: 0 10px;
+  cursor: pointer;
+  display: flex; align-items: center; gap: 5px;
+  transition: all var(--transition-base);
+  white-space: nowrap;
+}
+.btn-drawio-action:hover { background: var(--bg-hover); color: var(--text-primary); }
+.btn-drawio-action svg { width: 14px; height: 14px; }
+.drawio-preview-body {
+  flex: 1;
+  background: var(--bg-page);
+  display: flex; align-items: center; justify-content: center;
+  padding: 16px;
+  overflow: hidden;
+}
+.drawio-canvas-wrapper {
+  width: 100%; height: 100%;
+  background: var(--bg-module);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-elevated);
+  overflow: hidden;
+  position: relative;
+  display: flex; flex-direction: column;
+}
+.drawio-canvas-grid {
+  position: absolute;
+  top: 0; left: 0; right: 0; bottom: 0;
+  background-image: radial-gradient(circle, var(--app-border) 0.8px, transparent 0.8px);
+  background-size: 20px 20px;
+  opacity: 0.4;
+  pointer-events: none;
+  z-index: 0;
+}
+.drawio-canvas-content {
+  flex: 1;
+  display: flex; align-items: center; justify-content: center;
+  padding: 24px;
+  overflow: auto;
+  position: relative;
+  z-index: 1;
+}
+.drawio-canvas-content svg {
+  transition: transform var(--transition-base);
+}
+.drawio-status-bar {
+  height: 26px;
+  background: var(--app-surface-alt);
+  border-top: 1px solid var(--border-light);
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 0 12px;
+  font-size: 11px; color: var(--text-tertiary);
+  font-family: var(--font-stack);
+}
+
+/* 视频预览 */
+.video-preview { display: none; }
+.video-preview-header {
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border-light);
+  display: flex; align-items: center; justify-content: space-between;
+  background: var(--bg-module);
+}
+.video-preview-title {
+  font-size: 14px; font-weight: 600; color: var(--text-primary);
+  display: flex; align-items: center; gap: 8px;
+}
+.video-preview-title svg { width: 18px; height: 18px; color: var(--app-warning); }
+.video-preview-toolbar {
+  display: flex; align-items: center; gap: 8px;
+}
+.btn-video-action {
+  height: 28px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-sm);
+  background: var(--bg-module);
+  color: var(--text-secondary);
+  font-size: 12px; font-family: var(--font-stack);
+  padding: 0 10px;
+  cursor: pointer;
+  display: flex; align-items: center; gap: 5px;
+  transition: all var(--transition-base);
+  white-space: nowrap;
+}
+.btn-video-action:hover { background: var(--bg-hover); color: var(--text-primary); }
+.btn-video-action svg { width: 14px; height: 14px; }
+
+.video-preview-body {
+  flex: 1;
+  background: var(--player-bg);
+  display: flex; align-items: center; justify-content: center;
+  /* 收窄留白，把宽度让给预览卡片本身 */
+  padding: 12px;
+  /* 网页预览卡片按内容等比伸缩，超高时需在面板内滚动；
+     safe center 在溢出时退化为 flex-start，避免 flex 居中裁剪顶部内容。 */
+  align-items: safe center;
+  justify-content: safe center;
+  overflow: auto;
+  /* 预留滚动条槽位：避免滚动条出现/消失导致画布宽度抖动、缩放比反复重算 */
+  scrollbar-gutter: stable;
+}
+
+.video-player-wrapper {
+  width: 100%; height: 100%;
+  background: var(--player-wrapper-bg);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  position: relative;
+  display: flex; flex-direction: column;
+}
+
+.video-placeholder {
+  width: 100%; height: 100%;
+  display: flex; flex-direction: column;
+  align-items: center; justify-content: center;
+  background: var(--player-gradient);
+  color: #fff;
+  gap: 16px;
+  border-radius: var(--radius-md);
+}
+.video-placeholder-icon {
+  width: 72px; height: 72px;
+  /* warning 12% / 35% + transparent（静态化：color-mix 在老内核会被降级为实心
+   * warning 底，占位圆圈变深橙块） */
+  background: rgba(217, 119, 6, 0.12);
+  border: 2px dashed rgba(217, 119, 6, 0.35);
+  border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  animation: videoPulse 2.5s ease-in-out infinite;
+}
+@keyframes videoPulse {
+  0%, 100% { transform: scale(1); opacity: 0.85; }
+  50% { transform: scale(1.06); opacity: 1; }
+}
+.video-placeholder-icon svg { width: 32px; height: 32px; color: var(--app-warning); }
+.video-placeholder-title {
+  font-size: 18px; font-weight: 600; color: rgba(255,255,255,0.92);
+}
+.video-placeholder-text {
+  font-size: 13px; color: rgba(255,255,255,0.45);
+  line-height: 1.6; text-align: center; max-width: 380px;
+}
+.video-placeholder-hint {
+  display: flex; align-items: center; gap: 6px;
+  font-size: 12px; color: rgba(255,255,255,0.3);
+  margin-top: 8px;
+}
+.video-placeholder-hint svg { width: 14px; height: 14px; }
+
+.video-player-el {
+  width: 100%; height: 100%;
+  object-fit: contain;
+  display: none;
+  background: #000;
+}
+.video-player-el.visible { display: block; }
+
+.video-controls-bar {
+  position: absolute;
+  bottom: 0; left: 0; right: 0;
+  background: linear-gradient(transparent, rgba(0,0,0,0.82));
+  padding: 14px 16px 10px;
+  display: flex; flex-direction: column; gap: 8px;
+  transition: opacity 0.3s;
+  z-index: 10;
+}
+.video-controls-bar.auto-hide { opacity: 0; pointer-events: none; }
+
+.video-progress-wrap {
+  width: 100%; height: 4px;
+  background: rgba(255,255,255,0.18);
+  border-radius: 2px;
+  cursor: pointer;
+  position: relative;
+  transition: height 0.15s;
+}
+.video-progress-wrap:hover { height: 6px; }
+.video-progress-bar {
+  height: 100%;
+  background: var(--app-warning);
+  border-radius: 2px;
+  width: 0%;
+  transition: width 0.1s linear;
+  position: relative;
+}
+.video-progress-bar::after {
+  content: '';
+  position: absolute;
+  right: -6px; top: 50%;
+  transform: translateY(-50%);
+  width: 12px; height: 12px;
+  background: var(--app-warning);
+  border-radius: 50%;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.video-progress-wrap:hover .video-progress-bar::after { opacity: 1; }
+.video-progress-buffer {
+  position: absolute; top: 0; left: 0;
+  height: 100%;
+  background: rgba(255,255,255,0.25);
+  border-radius: 2px;
+  width: 0%;
+}
+
+.video-controls-row {
+  display: flex; align-items: center; justify-content: space-between;
+}
+.video-controls-left { display: flex; align-items: center; gap: 12px; }
+.video-controls-right { display: flex; align-items: center; gap: 10px; }
+
+.btn-vc {
+  width: 32px; height: 32px;
+  border: none; border-radius: 4px;
+  background: transparent;
+  color: rgba(255,255,255,0.85);
+  cursor: pointer;
+  display: flex; align-items: center; justify-content: center;
+  transition: background 0.15s, color 0.15s;
+}
+.btn-vc:hover { background: rgba(255,255,255,0.12); color: #fff; }
+.btn-vc svg { width: 18px; height: 18px; }
+
+.video-time-display {
+  font-size: 12px; color: rgba(255,255,255,0.65);
+  font-family: var(--font-stack);
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+  min-width: 90px;
+}
+
+.video-volume-wrap {
+  display: flex; align-items: center; gap: 6px;
+}
+.video-volume-slider {
+  width: 60px; height: 4px;
+  background: rgba(255,255,255,0.18);
+  border-radius: 2px;
+  cursor: pointer;
+  -webkit-appearance: none;
+  appearance: none;
+  outline: none;
+  vertical-align: middle;
+}
+.video-volume-slider::-webkit-slider-thumb {
+  -webkit-appearance: none; appearance: none;
+  width: 10px; height: 10px;
+  background: var(--app-warning);
+  border-radius: 50%;
+  cursor: pointer;
+}
+.video-volume-slider::-moz-range-thumb {
+  width: 10px; height: 10px;
+  background: var(--app-warning);
+  border-radius: 50%;
+  cursor: pointer;
+  border: none;
+}
+.video-volume-slider::-webkit-slider-runnable-track {
+  height: 4px; border-radius: 2px;
+}
+.video-volume-slider::-moz-range-track {
+  height: 4px; border-radius: 2px; background: rgba(255,255,255,0.18);
+}
+
+.video-speed-selector {
+  height: 24px;
+  border: 1px solid rgba(255,255,255,0.2);
+  border-radius: 4px;
+  background: transparent;
+  color: rgba(255,255,255,0.7);
+  font-size: 11px; font-family: var(--font-stack);
+  padding: 0 4px;
+  cursor: pointer;
+  outline: none;
+  -webkit-appearance: none; appearance: none;
+}
+.video-speed-selector option { background: var(--code-bg); color: #fff; }
+
+/* 视频预览布局切换 */
+.page-detail.video-layout .preview-header { display: none; }
+.page-detail.video-layout .preview-body { display: none; }
+.page-detail.video-layout .drawio-preview { display: none; }
+.page-detail.video-layout .video-preview { display: flex; flex-direction: column; flex: 1; overflow: hidden; }
+
+/* ========== 响应式 ========== */
+@media (max-width: 1100px) {
+  .panel-preview.expanded { width: 40%; min-width: 280px; }
+  /* 窄屏沿用「对话优先」的 40%；wide 与主规则同值，避免 html 域比其它域
+     额外偏宽（宽屏段同理，见上方 .panel-preview.expanded.wide 注释）。 */
+  .panel-preview.expanded.wide { width: 40%; min-width: 280px; }
+  .page-detail.drawio-layout .panel-preview { min-width: 280px; }
+  .drawio-preview-header { padding: 10px 12px; }
+  .video-preview-header { padding: 10px 12px; }
+}
+@media (max-width: 900px) {
+  /* 会话栏响应式宽度已迁出至 modules/workspace/sessionHistory.css */
+  .drawio-preview-header { padding: 10px 12px; }
+  .drawio-preview-body { padding: 10px; }
+  .video-preview-header { padding: 10px 12px; }
+  .video-preview-body { padding: 10px; }
+}
+@media (max-width: 640px) {
+  /* 会话栏窄屏隐藏已迁出至 modules/workspace/sessionHistory.css */
+  .panel-preview.expanded { width: 100%; min-width: 0; position: absolute; right: 0; top: 0; bottom: 0; z-index: 10; }
+  /* 窄屏全屏兜底：取消加宽，避免与 absolute 铺满规则冲突 */
+  .panel-preview.expanded.wide { width: 100%; min-width: 0; }
+  .page-detail:not(.drawio-layout) .chat-header,
+  .page-detail:not(.drawio-layout) .chat-messages {
+    margin-left: 16px; margin-right: 16px;
+  }
+  /* chat-input-area 不参与：理由见上方 161 行注释（嵌套内层，避免双重限宽） */
+  .page-detail.drawio-layout { flex-direction: column; }
+  /* .page-detail.drawio-layout .panel-history { display: none; } —— 见 sessionHistory.css */
+  .page-detail.drawio-layout .panel-preview { min-width: 0; flex: 1 1 0%; order: 0; border-right: none; border-bottom: 1px solid var(--border-light); }
+  .page-detail.drawio-layout .panel-chat { flex: 1 1 0%; order: 1; }
+  .drawio-preview-header { padding: 8px 10px; }
+  .drawio-preview-body { padding: 8px; }
+  .drawio-canvas-content { padding: 12px; }
+  .btn-drawio-action .action-text { display: none; }
+  .btn-drawio-action { padding: 0 6px; }
+  .video-preview-header { padding: 8px 10px; }
+  .video-preview-body { padding: 8px; }
+  .btn-video-action .action-text { display: none; }
+  .btn-video-action { padding: 0 6px; }
+  .video-volume-slider { width: 40px; }
+}
+
+/* 个人空间页面样式已迁出至 src/modules/space/spacePage.css（随组件按需导入）。 */
+
+/* ========== 过渡动画 ========== */
+.view-fade-in { animation: fadeIn 0.3s ease; }
+@keyframes fadeIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+
+/* StartView（开始会话引导页）全量样式已迁移至
+   modules/workspace/startView.css（含 hero、输入框、示例 chips、选项行） */
+
+/* 「模型思考中」占位行（ChatView ThinkingBubble 外层）：与消息列表
+ * .chat-messages 的 margin/padding 精确对齐，保证思考气泡与对话气泡
+ * 左右不错位（--space-lg = 16px = 气泡外层 px-4）。
+ * - 普通布局：10% 左右留白（同 .chat-messages）+ 16px 内边距
+ * - drawio 布局 / 预览展开：仅 16px 内边距（同 margin 归零规则） */
+.thinking-row {
+  margin-left: var(--space-lg);
+  margin-right: var(--space-lg);
+}
+.page-detail:not(.drawio-layout):not(.preview-open) .thinking-row {
+  margin-left: calc(10% + var(--space-lg));
+  margin-right: calc(10% + var(--space-lg));
+}
+
+/* 「模型思考中」占位气泡（等待容器就绪 / 轮次等待首 token）。
+ * 外层布局/圆角/背景由 ChatView 的 tailwind 类（与 assistant 消息同构）控制，
+ * 此处仅保留内部元素排版与动画。 */
+.thinking-bubble {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.thinking-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.4;
+  animation: thinking-blink 1.2s infinite ease-in-out;
+}
+.thinking-dot:nth-child(2) { animation-delay: 0.15s; }
+.thinking-dot:nth-child(3) { animation-delay: 0.3s; }
+@keyframes thinking-blink {
+  0%, 80%, 100% { opacity: 0.25; transform: translateY(0); }
+  40% { opacity: 1; transform: translateY(-2px); }
+}
+.thinking-text { margin-left: 4px; }
+
+.spin { animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* ════════════════════════════════════════════════════════════════════════
+   工作台布局重写（对话头 / 预览面板）—— 2026-08 布局改版
+   会话栏相关样式已迁出至 modules/workspace/sessionHistory.css（白底 + 放大字号）。
+   ════════════════════════════════════════════════════════════════════════ */
+
+/* ── 对话头 ─────────────────────────────────────────────────────────── */
+.chat-header {
+  border-bottom: 1px solid var(--app-border);
+  background: var(--app-surface);
+}
+.chat-header-title { font-size: 14px; font-weight: 600; }
+.btn-preview-toggle {
+  border: 1px solid var(--app-border);
+  border-radius: 999px;
+  padding: 5px 12px;
+  font-size: 12px;
+  background: var(--app-surface);
+  color: var(--app-text-muted);
+  display: inline-flex; align-items: center; gap: 6px;
+  transition: all 0.15s ease;
+}
+/* hover/active 底色与边框用静态预计算值（不用 color-mix）：老内核（108）上
+ * color-mix 声明会被构建替换成「实心首色」降级，active 态因此变成
+ * background: var(--app-accent) + color: var(--app-accent) —— 蓝底蓝字看不见。
+ * accent 50% + border = #96b1f2；accent 5% + surface = #f6f8ff；
+ * accent 10% + surface = #edf2fe；accent 55% + border = #8eacf2。 */
+.btn-preview-toggle:hover {
+  border-color: rgb(150, 177, 242);
+  color: var(--app-accent);
+  background: rgb(246, 248, 255);
+}
+.btn-preview-toggle.active {
+  background: rgb(237, 242, 254);
+  border-color: rgb(142, 172, 242);
+  color: var(--app-accent);
+  font-weight: 600;
+}
+
+/* ── 产物预览面板 ───────────────────────────────────────────────────── */
+.video-preview-header {
+  border-bottom: 1px solid var(--app-border);
+  background: var(--app-surface);
+  /* 与对话区顶部栏 .chat-header 完全同尺寸：padding 12px 16px 对齐
+     （.chat-header 基础 padding 即 var(--space-md) var(--space-lg)）。
+     此前本规则无 padding（窄屏媒体查询里才有 10px 12px），右侧标题贴
+     边缘、上下留白也更薄，与左侧 header 一胖一瘦、内容起始位置不齐。
+     另补 min-height：本 header 内容（18px 图标 + 26px 小按钮）比左侧
+     header 的 34px 按钮矮约 8px，仅靠 padding 对齐顶边后底边仍会高一截，
+     故用 min-height 撑齐（旧 756 行定义已提供 display:flex + align-items:
+     center，内容在更高条内自动垂直居中）。 */
+  padding: var(--space-md) var(--space-lg);
+  min-height: 59px;
+}
+/* 窄屏：与对话区 header 的 padding 同步收敛（原 10px 12px 保留横向 12px，
+   纵向对齐 --space-sm，与 chat-header 在窄屏下的观感一致） */
+@media (max-width: 1100px) {
+  .video-preview-header { padding: var(--space-sm) 12px; }
+}
+.video-preview-title { font-size: 13px; font-weight: 600; }
+.video-preview-toolbar { display: flex; align-items: center; gap: 6px; }
+.btn-video-action {
+  border: 1px solid var(--app-border);
+  border-radius: 8px;
+  background: var(--app-surface);
+  color: var(--app-text-muted);
+  font-size: 12px;
+  padding: 4px 10px;
+  display: inline-flex; align-items: center; gap: 5px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+/* accent 50% + border */
+.btn-video-action:hover {
+  border-color: rgb(150, 177, 242);
+  color: var(--app-accent);
+}
+/* 收藏态：星星黄色实心点亮（fill 由组件按 saved 切 currentColor）；
+ * 文字保持中性色，仅星星着色；hover 不把星星染成主题蓝。
+ * 边框/星星色静态化：warning 50% + border = #deaf79；warning 85% + #000 = #b86505。 */
+.btn-video-action.saved { color: var(--app-text-muted); border-color: var(--app-border); }
+.btn-video-action.saved svg { color: var(--app-warning); }
+.btn-video-action.saved:hover {
+  border-color: rgb(222, 175, 121);
+  color: var(--app-text-muted);
+}
+.btn-video-action.saved:hover svg { color: rgb(184, 101, 5); }
+
+/* ════════════════════════════════════════════════════════════════════════
+   对话页重设计（2026-08）：居中阅读列 + 悬浮输入卡 + 消息新排版
+   ════════════════════════════════════════════════════════════════════════ */
+
+/* ── 骨架：对话主列 ─────────────────────────────────────────────────── */
+.chat-main { display: flex; flex-direction: column; min-height: 0; flex: 1; background: var(--app-bg); }
+.chat-body { display: flex; flex-direction: column; min-height: 0; flex: 1; }
+.chat-hint {
+  display: flex; align-items: center; gap: 6px; justify-content: center;
+  padding: 10px 16px; font-size: 12px; color: var(--app-text-muted);
+}
+.chat-hint.error { color: var(--app-error); }
+/* error 40% + border = #e0999d（静态化：color-mix 会被构建降级为实心红边框） */
+.chat-hint-retry {
+  border: 1px solid rgb(224, 153, 157);
+  border-radius: 6px; background: transparent; color: var(--app-error);
+  font-size: 12px; padding: 1px 10px; cursor: pointer;
+}
+
+/* 消息滚动区：内容居中限宽（阅读列）。
+   800px 为 StartView 时代的旧值，2026-08 统一段（1597 行起）已统一为 860，
+   同特异性下后者生效 —— 这里同步改为 860，消除双定义（2026-09）。 */
+.chat-messages { padding: 18px 20px 8px; }
+.chat-messages > div > div { max-width: 860px; margin-inline: auto; }
+.chat-col { max-width: 860px; margin-inline: auto; padding: 6px 0; }
+
+/* ── 用户消息：右侧紧凑气泡 + 失败轮编辑按钮 ────────────────────────── */
+.msg-user-row { display: flex; justify-content: flex-end; }
+/* max-width 从 82% 改为 100%：旧值会让用户气泡右缘永远够不到列右缘
+   （差 18%），无法与输入框右缘对齐（2026-09 修复）。flex-end 已保证
+   短气泡贴右；长气泡靠 100% 限宽在列内换行，不会溢出。 */
+/* 头像与气泡的间距由本 gap 控制（头像非 absolute，理由见 .msg-agent-row）。
+   align-items: center —— 头像与气泡垂直居中对齐（原 flex-end 使头像贴底，
+   单行文本气泡下头像明显偏下）。多行气泡时头像仍居中于整块气泡。 */
+.msg-user-wrap { display: flex; align-items: center; gap: 6px; max-width: 100%; }
+/* 底色/边框用静态预计算值（不用 color-mix）：构建（Lightning CSS）会为
+ * color-mix 额外生成「取首个颜色」的降级声明并在其后，老内核（108）取到的是
+ * background: var(--app-accent) 实心蓝 —— 气泡变深蓝底 + 深色文字不可读。
+ * accent 9% + surface = #eff3fe；accent 26% + border = #bac2ef。 */
+.msg-user-bubble {
+  background: rgb(239, 243, 254);
+  border: 1px solid rgb(186, 202, 239);
+  border-radius: 14px 14px 4px 14px;
+  padding: 9px 14px;
+  font-size: 13.5px; line-height: 1.6;
+  white-space: pre-wrap; word-break: break-word;
+}
+/* error 40% + border = #e0999d；error 6% + surface = #fdf2f2；hover 用 14% = #fae1e1 */
+.msg-edit-btn {
+  display: inline-flex; align-items: center; gap: 4px;
+  border: 1px solid rgb(224, 153, 157);
+  border-radius: 8px;
+  background: rgb(253, 242, 242);
+  color: var(--app-error);
+  font-size: 11.5px; font-weight: 600;
+  padding: 3px 9px;
+  cursor: pointer;
+  flex-shrink: 0;
+  margin-bottom: 4px;
+  transition: all 0.15s ease;
+}
+.msg-edit-btn:hover { background: rgb(250, 225, 225); }
+
+/* ── 对话头像 ── 样式对齐「对话详情优化.html」：
+     智能体：紫罗兰渐变圆角方（135° #8b5cf6→#6366f1）+ 顶部高光 + 魔方图标；
+     用户  ：青柠渐变正圆（135° #84cc16→#16a34a）+ 顶部高光 + 人物图标。
+     图片仍优先；缺失/加载失败回退为对应图标（Avatar.tsx 渲染）。
+     注：此处色值为原型专属渐变色，不随 --app-accent 主题联动（独立视觉区）。 */
+.msg-avatar {
+  width: 32px; height: 32px;
+  flex: none;
+  position: relative;
+  display: inline-flex; align-items: center; justify-content: center;
+  overflow: hidden;
+  user-select: none;
+  isolation: isolate;
+}
+/* 顶部高光（原型 .avatar::before：30%/20% 处的白色径向光晕） */
+.msg-avatar::before {
+  content: '';
+  position: absolute; inset: 0;
+  border-radius: inherit;
+  z-index: 1;
+  background: radial-gradient(circle at 30% 20%, rgba(255,255,255,.25) 0%, transparent 50%);
+  pointer-events: none;
+}
+.msg-avatar-img { width: 100%; height: 100%; object-fit: cover; position: relative; z-index: 0; }
+.msg-avatar-ico { width: 56%; height: 56%; z-index: 2; }
+.msg-avatar-agent {
+  border-radius: 11px; /* 32px 容器下近似原型 12/42 的圆角比 */
+  background: linear-gradient(135deg, #8b5cf6 0%, #6366f1 100%);
+  color: #fff;
+}
+.msg-avatar-user {
+  border-radius: 50%;
+  background: linear-gradient(135deg, #84cc16 0%, #16a34a 100%);
+  color: #fff;
+}
+.msg-avatar.thinking { animation: avatar-breathe 1.8s ease-in-out infinite; }
+@keyframes avatar-breathe { 0%, 100% { opacity: 1; } 50% { opacity: 0.55; } }
+
+/* ── 助手消息：左侧头像 + 气泡（与用户消息对称） ────────────────────── */
+/* gap 决定头像与文字/内容的间距。注意：头像不是 absolute 悬出 —— .msg-avatar
+   的 position 定义在非 @layer 的 demo.css 中，优先级恒高于 Tailwind utilities
+   层里的 .absolute，因此头像始终作为 flex 子项参与布局，间距由本 gap 控制
+   （此前误加 absolute 类 + 调偏移量均不生效，2026-09 修正为直接调 gap）。 */
+.msg-agent-row { display: flex; align-items: flex-start; gap: 6px; }
+/* max-width 82% → 100%：与「执行过程」步骤卡片同宽（步骤卡片铺满列宽）。
+   此前助手正文较窄、步骤卡片较宽，两者并排时右缘不齐。 */
+.msg-agent-wrap { min-width: 0; max-width: 100%; display: flex; flex-direction: column; gap: 4px; }
+.msg-agent-name { font-size: 12px; font-weight: 600; color: var(--app-text); }
+.msg-agent-bubble {
+  background: var(--app-surface);
+  border: 1px solid var(--app-border);
+  border-radius: 14px 14px 14px 4px;
+  padding: 10px 14px;
+  /* 字号 13.5→13px：与「执行过程」步骤卡片主文本（13px）统一 */
+  font-size: 13px; line-height: 1.75; color: var(--app-text);
+  word-break: break-word;
+}
+/* 气泡内 markdown 首尾元素去外边距，避免与气泡内边距叠加 */
+.msg-agent-bubble .markdown-body > :first-child { margin-top: 0; }
+.msg-agent-bubble .markdown-body > :last-child { margin-bottom: 0; }
+
+/* ── 执行过程折叠（连续工具调用聚合） ───────────────────────────────── */
+.msg-process {
+  border: 1px solid var(--app-border);
+  border-radius: 12px;
+  background: var(--app-surface);
+  overflow: hidden;
+}
+.msg-process-head {
+  display: flex; align-items: center; gap: 6px;
+  width: 100%;
+  padding: 7px 12px;
+  font-size: 12px; color: var(--app-text-muted);
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+/* text 5% + transparent（静态化：color-mix 在老内核会被构建降级为实心
+ * var(--app-text)，hover 直接变深色块） */
+.msg-process-head:hover { background: rgba(31, 41, 55, 0.05); }
+.msg-process-caret { transition: transform 0.15s ease; }
+.msg-process-caret.open { transform: rotate(90deg); }
+.msg-process-spin { color: var(--app-accent); animation: spin 1s linear infinite; }
+.msg-process-label { font-weight: 600; }
+.msg-process-body {
+  border-top: 1px solid var(--app-border);
+  padding: 6px 8px;
+  display: flex; flex-direction: column; gap: 2px;
+}
+
+/* ── 思考中指示 ─────────────────────────────────────────────────────── */
+.msg-thinking { display: flex; align-items: center; gap: 4px; padding: 2px 0; }
+.msg-thinking-dot {
+  width: 5px; height: 5px; border-radius: 50%;
+  background: var(--app-text-muted);
+  animation: thinking-bounce 1.2s ease-in-out infinite;
+}
+/* 延迟选择器按当前组件结构（文字 span 占第 1 个子元素，点依次为 2/3/4）
+ * 对齐：第二个点 0.15s、第三个点 0.3s 起跳 */
+.msg-thinking-dot:nth-child(3) { animation-delay: 0.15s; }
+.msg-thinking-dot:nth-child(4) { animation-delay: 0.3s; }
+@keyframes thinking-bounce {
+  0%, 60%, 100% { transform: translateY(0); opacity: 0.5; }
+  30% { transform: translateY(-4px); opacity: 1; }
+}
+.msg-thinking-text { margin-right: 8px; font-size: 12px; color: var(--app-text-muted); }
+
+/* ── 模型思考内容（回复中的 <think> 段）：灰色小字弱化展示 ──────────
+ * 独立于正文气泡之外（气泡上方的单独灰框）：左侧竖线 + 浅底 + 12px 次要色。
+ * 内容按纯文本渲染（white-space: pre-wrap 保留换行），不走 Markdown ——
+ * 思考过程不是给用户的正式输出，避免标题/列表把气泡撑变形。 */
+/* 多个思考段（多组 <think>）纵向排列，与下方气泡的间距由 group 统一给 */
+.msg-think-group { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
+.msg-think {
+  margin: 0;
+  padding: 8px 12px;
+  border-left: 2px solid var(--app-border);
+  border-radius: 0 8px 8px 0;
+  background: var(--app-surface-alt);
+  color: var(--app-text-muted);
+  font-size: 12px;
+  line-height: 1.75;
+}
+/* 折叠头（范式同 .msg-process-head：caret 收起 rotate(-90deg)） */
+.msg-think-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 0;
+  background: transparent;
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  color: inherit;
+  cursor: pointer;
+  user-select: none;
+}
+.msg-think-caret {
+  display: flex;
+  flex: none;
+  transform: rotate(-90deg);
+  transition: transform 0.2s ease;
+  opacity: 0.7;
+}
+.msg-think-caret.open { transform: none; }
+.msg-think-body {
+  margin-top: 6px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  /* 长推理不撑爆气泡：超过 240px 内部滚动（同 TodoPanel 的 max-h 思路） */
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+/* ── 系统消息：居中轻提示 ───────────────────────────────────────────── */
+.msg-system {
+  display: flex; align-items: center; justify-content: center; gap: 6px;
+  margin: 4px auto; width: fit-content; max-width: 90%;
+  border: 1px solid var(--app-border);
+  border-radius: 999px;
+  background: var(--app-surface);
+  padding: 4px 12px;
+  font-size: 12px;
+}
+
+/* ── 底部输入卡（悬浮） ─────────────────────────────────────────────── */
+.chat-input-dock {
+  padding: 8px 20px 14px;
+  background: linear-gradient(to top, var(--app-bg) 70%, transparent);
+}
+/* 输入区（对话框）下方提示横幅：与 860px 输入列对齐居中，无背景、融入整体 */
+.workspace-banner {
+  max-width: 860px;
+  margin: 10px auto 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px 16px;
+  font-size: 13px;
+  font-weight: 500;
+  color: #000;
+  letter-spacing: 0.3px;
+  text-align: center;
+}
+.workspace-banner-label {
+  font-weight: 700;
+}
+/* 输入区与消息列同宽（860px），去掉方形卡片包裹：常态无边框淡底，
+   聚焦时给出白底 + 淡边框提示输入区范围。 */
+.chat-input-dock .chat-input-box {
+  max-width: 860px; margin-inline: auto;
+  border: 1px solid transparent;
+  border-radius: 16px;
+  background: var(--app-surface-alt);
+  overflow: hidden;
+  transition: background 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.chat-input-dock .chat-input-box:focus-within {
+  background: var(--app-surface);
+  border-color: var(--app-border);
+  /* text 6% + transparent（静态化：color-mix 在老内核会被降级成实心深灰阴影） */
+  box-shadow: 0 1px 6px rgba(31, 41, 55, 0.06);
+}
+.chat-input-dock .chat-input-text { background: transparent; border: none; }
+.chat-input-dock .chat-input-bottom { border-top: none; }
+
+/* ── 预览面板内容可见性修复（2026-08）─────────────────────────────────
+   旧规则 .video-preview { display:none } 仅在 .page-detail.video-layout
+   下展开 —— 而 video-layout 类在源码中已无人挂载，导致所有模块的预览
+   面板展开后内容恒为空白（aside 空壳）。面板开合本就由 .panel-preview
+   的宽度控制，内容应恒为 flex 布局。 */
+.panel-preview .video-preview {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* ── 预览面板：设备画布与源码视图（2026-08）─────────────────────────── */
+/* 预览画布里的网页卡片（居中 + 描边投影，避免大留白读作"空白 bug"）由
+   Tailwind 描边/投影类承担；此处保留画布与源码视图的配色。 */
+.video-preview-body { background: var(--app-surface-alt); }
+/* 源码独占视图：深色代码块，占满面板 */
+.html-source-code {
+  background: #0f172a;
+  color: #cbd5e1;
+}
+
+/* ── 对话栏布局统一（2026-08）：废除旧「白板内缩 10%」，全栏灰底 +
+   头部/消息/输入对齐同一居中阅读列，消除宽屏下的死白与错位 ─────── */
+.page-detail:not(.drawio-layout) .chat-messages {
+  background: transparent;
+  margin-left: 0;
+  margin-right: 0;
+}
+.page-detail:not(.drawio-layout) .chat-header {
+  margin-left: 0;
+  margin-right: 0;
+  /* 头部铺满对话区宽度：标题需相对对话区全宽居中（见 ModuleWorkspacePage
+     的 absolute 定位），产物预览按钮需贴最右缘 —— 若沿用消息列的 860 限宽
+     内边距，标题会在 860 列内居中、按钮距右缘留白，两者都不符合。 */
+  padding-inline: 16px;
+}
+.page-detail.preview-open .chat-header,
+.page-detail.preview-open .chat-messages {
+  margin-left: 0;
+  margin-right: 0;
+}
+.chat-messages { padding: 18px max(20px, calc((100% - 860px) / 2)) 8px; }
+.chat-messages > div > div { max-width: 860px; margin-inline: auto; }
+.chat-col { max-width: 860px; margin-inline: auto; }
+.chat-input-dock { padding: 8px max(20px, calc((100% - 860px) / 2)) 14px; }
+/* 补偿消息区滚动条宽度：滚动条占据 .chat-messages 内容区（仅压缩右缘），
+   使消息列比输入框窄一个滚动条宽度（Windows thin 约 10px），用户气泡右缘
+   因此比输入框右缘靠左、看起来「与头像左缘对齐」。此处右侧内边距加同等值，
+   令输入框右缘与用户气泡右缘重新落在同一条竖线。
+   变量由 MessageList 实测写入（--chat-scrollbar-w），无滚动条时为 0。 */
+.chat-input-dock {
+  padding-right: calc(max(20px, calc((100% - 860px) / 2)) + var(--chat-scrollbar-w, 0px));
+}

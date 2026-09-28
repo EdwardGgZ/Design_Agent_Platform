@@ -1,0 +1,11 @@
+node_modules
+# dist 必须进构建上下文：它是容器外构建产物（npm run build），由 Dockerfile COPY 进镜像
+# 已构建好的交付镜像（随源码一起分发，28M）不进构建上下文
+design-agent-ui-frontend-image-*.tar.gz
+test-results
+playwright-report
+coverage
+*.tsbuildinfo
+.git
+Dockerfile
+.dockerignore

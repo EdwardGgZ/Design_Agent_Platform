@@ -1,0 +1,182 @@
+@import 'tailwindcss';
+/* demo 设计系统（唯一色值源，design D5）：:root 令牌 + 全量组件类 + 响应式断点 */
+@import './styles/demo.css';
+
+/*
+ * 设计系统唯一色值源（demo 亮色令牌）：--app-* 静态令牌定义于此，
+ * 并由 @theme inline 映射为 Tailwind 颜色 token。
+ *
+ * ⚠️ 不要在自定义 CSS 里写 color-mix()（内网机器常见 Chrome 108，需 Chrome 111+）：
+ * 构建链（Tailwind v4 → Lightning CSS）会给每条 color-mix 声明额外生成一条
+ * 「取首个颜色」的降级声明并置于其后，老内核取到的正是这层实心主色 —— 典型症状是
+ * 底色与文字同色（如 background: var(--app-accent) + color: var(--app-accent)）
+ * 导致文字看不见；含 color-mix 的 linear-gradient 则完全不生成降级，整条
+ * background 失效（元素无底色）。因此：
+ *   ① 半透明/混色一律写成预计算的静态色（rgba(...) / 静态渐变终点）；
+ *   ② Tailwind 的 /opacity 工具类只用于字面色（如 bg-black/60，构建能算出精确
+ *      静态 rgba）；基于 var 主题 token 的（bg-raised/60、hover:bg-err/10）同样
+ *      会退化为实心色，改用字面 rgba 的 arbitrary 值。
+ * 基础 token 调整时，需同步重算各处已静态化的派生色（各处注释标了算法）。
+ */
+:root {
+  --app-bg: #eef1f5;
+  --app-surface: #ffffff;
+  --app-surface-alt: #f5f7fa;
+  --app-border: #e2e6ec;
+  --app-text: #1f2937;
+  --app-text-muted: #6b7280;
+  --app-accent: rgb(74, 124, 247);
+  --app-accent-fg: #ffffff;
+  --app-success: rgb(102, 204, 153);
+  --app-warning: #d97706;
+  --app-error: #dc2626;
+  --app-assistant-bubble: #ffffff;
+}
+
+@theme inline {
+  --color-base: var(--app-bg);
+  --color-surface: var(--app-surface);
+  --color-raised: var(--app-surface-alt);
+  --color-line: var(--app-border);
+  --color-fg: var(--app-text);
+  --color-muted: var(--app-text-muted);
+  --color-accent: var(--app-accent);
+  --color-accent-fg: var(--app-accent-fg);
+  --color-ok: var(--app-success);
+  --color-warn: var(--app-warning);
+  --color-err: var(--app-error);
+  --color-assistant-bubble: var(--app-assistant-bubble);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  @apply bg-base text-fg antialiased;
+  font-family: var(--font-stack, ui-sans-serif, system-ui, sans-serif);
+}
+
+/*
+ * PlatformLayout 内容区滚动条（router.tsx）：全宽滚动容器 → 滚动条贴视口最右侧，
+ * 内部 .page-home 通过 max-width + margin auto 保持居中。
+ * 浅色样式：与页面浅蓝背景融合，悬停时稍深提示可滚动。
+ */
+.platform-content {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(27, 91, 168, 0.12) transparent;
+}
+.platform-content::-webkit-scrollbar {
+  width: 8px;
+}
+.platform-content::-webkit-scrollbar-track {
+  background: transparent;
+}
+.platform-content::-webkit-scrollbar-thumb {
+  background: rgba(27, 91, 168, 0.12);
+  border-radius: 8px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+.platform-content::-webkit-scrollbar-thumb:hover {
+  background: rgba(27, 91, 168, 0.18);
+  background-clip: padding-box;
+}
+
+/* 流式回复的打字光标动画 */
+@keyframes blink-cursor {
+  0%,
+  49% {
+    opacity: 1;
+  }
+  50%,
+  100% {
+    opacity: 0;
+  }
+}
+
+.typing-cursor::after {
+  content: '▋';
+  margin-left: 2px;
+  color: var(--app-accent);
+  animation: blink-cursor 1s step-end infinite;
+}
+
+/* 通用旋转动画（加载态图标） */
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.spin {
+  animation: spin 0.8s linear infinite;
+}
+
+/* markdown 正文基础排版（react-markdown 输出） */
+.markdown-body pre {
+  @apply bg-raised border-line overflow-x-auto rounded-md border p-3 text-sm;
+}
+
+.markdown-body code {
+  @apply bg-raised rounded px-1 py-0.5 text-[0.85em];
+}
+
+.markdown-body pre code {
+  @apply bg-transparent p-0;
+}
+
+.markdown-body p,
+.markdown-body ul,
+.markdown-body ol,
+.markdown-body pre,
+.markdown-body blockquote {
+  @apply my-2;
+}
+
+.markdown-body ul {
+  @apply list-disc pl-5;
+}
+
+.markdown-body ol {
+  @apply list-decimal pl-5;
+}
+
+.markdown-body a {
+  @apply text-accent underline;
+}
+
+.markdown-body blockquote {
+  @apply border-line text-muted border-l-2 pl-3;
+}
+
+/* 演示成熟度角标（spec: design-agent-platform §演示成熟度标识） */
+.module-card-icon {
+  position: relative;
+}
+
+.demo-badge {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  padding: 2px 8px;
+  font-size: 11px;
+  line-height: 1.5;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.22);
+  color: #fff;
+  border: 1px solid rgba(255, 255, 255, 0.45);
+  backdrop-filter: blur(2px);
+}
+
+.demo-badge-inline {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  font-size: 11px;
+  border-radius: 999px;
+  background: var(--accent-light, #e8f0fe);
+  color: var(--accent, #1a56db);
+  border: 1px solid var(--border-light, #e2e6ec);
+}

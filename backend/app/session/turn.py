@@ -41,6 +41,8 @@ from app.session.lifecycle import (
 from app.session import logs as log_stream
 from app.session.recovery_context import (
     _DELTA_LOG_CHARS,
+    _EVENT_LOG_CHARS,
+    _build_recovered_context,
     _clip_text,
     _event_log_line,
     _load_recovery_context,
@@ -54,24 +56,9 @@ from app.session.recovery_context import (
 # error 事件的 message 来自 oh 进程（英文原文），无法穷举翻译：
 # 已知高频文案做映射，未命中的保留原文兜底，避免信息丢失。
 _OH_ERROR_ZH: dict[str, str] = {
+    "model returns empty message": "模型返回空消息，请重试",
     "API error": "模型接口调用失败，请稍后重试",
 }
-
-# 模型空回复（oh engine/query.py 的 is_effectively_empty 分支）面向用户的
-# 一句话提示。oh 原文是 "Model returned an empty assistant message. The turn
-# was ignored to keep the session healthy." —— 精确匹配命中不了（原文带后
-# 半句），故同时登记进 _OH_ERROR_PATTERNS 做特征匹配。
-EMPTY_REPLY_LABEL = "模型未返回内容（空回复）"
-EMPTY_REPLY_HINT = f"{EMPTY_REPLY_LABEL}，已重试仍未响应；可直接重新发送，或切换其它模型"
-
-# 空回复自动催答（settings.empty_reply_retry_limit）：oh 只丢弃了空的 assistant
-# 消息，本轮用户诉求仍在进程内存里，故一句短提示就能让模型在原上下文上重答。
-# 措辞明说「不是新问题」，避免模型把它当成新诉求重做一遍。
-EMPTY_REPLY_NUDGE = (
-    "【系统提示，非用户输入】你上一条回复返回为空，用户未收到任何内容。"
-    "请针对上面刚刚那条用户请求，在当前上下文基础上重新完整作答一次；"
-    "不要把它当作新问题，不要重复已完成的工具调用，直接给出回复。"
-)
 
 # 网关鉴权 / 模型开通 / 网络类错误的特征串 → 面向用户的**一句话**提示。
 # 判据来自真实网关响应：模型名不存在时返回 404 model_not_found，403
@@ -79,11 +66,6 @@ EMPTY_REPLY_NUDGE = (
 # 报错 + 状态码）已由 [oh-error] 落会话日志（recovery_context._event_log_line），
 # 故此处只给「什么错 + 下一步做什么」，避免消息流里出现大段文案。
 _OH_ERROR_PATTERNS: tuple[tuple[str, str], ...] = (
-    ("empty assistant message", EMPTY_REPLY_LABEL),
-    # oh backend_host::_run_active_request 兜底 catch-all 发出的通用错误（轮次内
-    # 意外异常，进程未崩）：不做空回复催答，但仍补占位事件 + INTERRUPTED/FAILED
-    # 定格，下次提交可接回上下文。
-    ("Unexpected backend error", "模型响应异常，请重新发送或尝试切换其它可用模型"),
     ("AccessDenied.Unpurchased", "模型未开通（403），请尝试切换其它可用模型"),
     ("Access to model denied", "模型无访问权限，请尝试切换其它可用模型"),
     ("model_not_found", "模型不存在，请尝试切换其它可用模型"),
@@ -108,18 +90,6 @@ def _oh_error_zh(message: str | None) -> str | None:
         if marker in text:
             return zh
     return message
-
-
-def _is_empty_reply(message: str | None) -> bool:
-    """判定 oh error 事件是否为「模型空回复」（自动催答的触发条件）。
-
-    兼容原始英文与已经过 _oh_error_zh 翻译的中文（催答重试时拿到的可能是
-    上一轮已翻译过的文本）。
-    """
-    if not message:
-        return False
-    text = message.strip().lower()
-    return "empty assistant message" in text or EMPTY_REPLY_LABEL in message
 
 
 _MODEL_CMD = "/model"
@@ -533,8 +503,6 @@ class TurnHandler:
             live._turn_stdout.clear()
             live._turn_events.clear()
             live._turn_event_chars = 0
-            # 空回复催答额度随轮次重置（跨轮累计会让第二次提问直接失去自动重试）。
-            live._empty_reply_nudges = 0
             # 落库/恢复保存点用原始用户文本：text 可能已由平台注入需求文档
             # 解析提示等内部内容（prompt 会回显给前端历史、写 turns.json
             # 存档、作为中断恢复上下文），内部拼接内容不得落库暴露。
@@ -912,23 +880,14 @@ class TurnHandler:
                         if event.type == "line_complete":
                             # 在 yield 终态帧之前完成收尾。
                             # 本轮出现过上游错误时，line_complete 只是 oh 的收尾哨兵、
-                            # 不代表执行成功。模型侧错误（error 事件，进程仍活着）
-                            # 归为 INTERRUPTED：与用户主动中断同走「保留上下文、下次
-                            # 提交自动接回」路径（进程崩溃/超时另走 EOF/Timeout 分支，
-                            # 仍为 FAILED/TIMED_OUT）。同时补一条占位事件，使纯问答轮次
-                            # （无任何工具调用）也能被 _load_recovery_context 查到并拼出
-                            # 续接叙述 —— 否则该查询因 tool_events 为空直接跳过，
-                            # 用户重发时模型只拿到残缺历史（占位事件已在 error 分支记入）。
+                            # 不代表执行成功 —— 按 FAILED 落库并保留错误信息。
                             if turn_error_message is not None:
                                 await log_stream.log_event(
                                     str(live.sid), "error",
                                     f"[turn] 失败 轮次={turn_index}: {turn_error_message}",
                                 )
                                 has_artifact = await self._finalize_turn(
-                                    live, turn, db,
-                                    TurnStatus.INTERRUPTED if live._interrupting
-                                    else TurnStatus.FAILED,
-                                    turn_error_message,
+                                    live, turn, db, TurnStatus.FAILED, turn_error_message
                                 )
                                 yield {
                                     "type": "turn_complete", "turn_index": turn_index,
@@ -961,51 +920,6 @@ class TurnHandler:
                                     "filename": (turn.artifacts or {}).get("filename"),
                                 }
                             return
-                        # 模型侧 error 事件：空回复先自动催答（不向客户端报失败），
-                        # 催答额度用尽或非空回复才按轮次错误透传。error 只是中间帧：
-                        # oh 随后仍补发 line_complete 收尾，故拦在这里 return，
-                        # 后面的统一透传不会执行。
-                        if event.type == "error":
-                            zh = _oh_error_zh(event.message)
-                            if _is_empty_reply(event.message) or _is_empty_reply(zh):
-                                if live._empty_reply_nudges < settings.empty_reply_retry_limit:
-                                    live._empty_reply_nudges += 1
-                                    # 先排空上一次尝试的残留帧（那次 error 的回显与其
-                                    # line_complete 收尾哨兵）：否则本轮收尾会被旧哨兵
-                                    # 抢先判成「秒完成、零输出」。
-                                    _discard_pending_events(live)
-                                    await live.adapter.submit_line(EMPTY_REPLY_NUDGE)
-                                    deadline = loop.time() + (
-                                        settings.empty_reply_retry_timeout_seconds
-                                    )
-                                    await log_stream.log_event(
-                                        str(live.sid), "warning",
-                                        f"[turn] 空回复自动催答 轮次={turn_index}"
-                                        f"（第 {live._empty_reply_nudges} 次，"
-                                        f"上限 {settings.empty_reply_retry_limit}）",
-                                    )
-                                    yield {
-                                        "type": "turn_retrying",
-                                        "reason": "empty_reply",
-                                        "attempt": live._empty_reply_nudges,
-                                        "message": f"{EMPTY_REPLY_LABEL}，正在自动重试…",
-                                        "turn_index": turn_index,
-                                    }
-                                    continue
-                                # 催答后仍空：错误文案改为「已重试仍未响应」，比
-                                # 单说空回复更能给用户下一步动作。本分支自行产出
-                                # 终态帧（不等 _map_event），否则界面只看到首次的
-                                # 「空回复」标短、不知道已经重试过。
-                                turn_error_message = EMPTY_REPLY_HINT
-                            else:
-                                turn_error_message = zh or "后端错误"
-                            self._note_model_error_event(live, turn_error_message)
-                            yield {
-                                "type": "turn_error",
-                                "message": turn_error_message,
-                                "turn_index": turn_index,
-                            }
-                            continue
                         frame = self._map_event(live, event, turn_index)
                         if frame is not None:
                             if frame.get("type") == "turn_error" and turn_error_message is None:
@@ -1447,34 +1361,6 @@ class TurnHandler:
             except Exception as exc:
                 log.warning("工具事件序列化失败 (sid=%s): %s", live.sid, exc)
                 return None
-
-        @staticmethod
-        def _note_model_error_event(live: LiveSession, message: str | None) -> None:
-            """本轮无任何输出就因模型侧错误收尾时，补一条占位事件。
-
-            _tool_events_json 只取 role=tool 的事件；纯问答轮次（首字节未输出就报错、
-            无工具调用）会落库 None，导致 _load_recovery_context 因「无事件」跳过
-            本轮、下次提交接不上上下文。占位事件同时作为历史回显里「本轮被模型
-            错误打断」的标记（kind=model_error）。
-            """
-            if any(e.get("role") == "tool" for e in live._turn_events):
-                return
-            if "".join(live._assistant_buf).strip():
-                return
-            if live._turn_events and live._turn_events[-1].get("kind") == "model_error":
-                # 同一轮多个 error 事件只留一条占位（重复追加会把叙述里的
-                # 「未返回结果」行刷成一串）。
-                return
-            append_turn_event(
-                live,
-                {
-                    "role": "tool",
-                    "kind": "model_error",
-                    "tool": "",
-                    "is_error": True,
-                    "output": _clip_text(message or EMPTY_REPLY_LABEL, 300),
-                },
-            )
 
         async def _finalize_turn(
             self,

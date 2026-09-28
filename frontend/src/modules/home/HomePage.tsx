@@ -61,10 +61,21 @@ export function HomePage() {
   const navigate = useNavigate();
   const showToast = useUiStore((s) => s.showToast);
 
-  const handleEnter = (agentId: string, route: string) => {
+  const handleEnter = (agentId: string, route: string, externalUrl?: string) => {
     // 暂未开放的能力域（status: 'disabled'，如 drawio / 视频）：仅提示，不进入工作台
     if (isAgentUnavailable(agentId)) {
       showToast({ level: 'info', message: UNAVAILABLE_NOTICE });
+      return;
+    }
+    // 已拆分到独立应用的能力域（UI 原型 → /design_ui/）：**新标签页**打开，
+    // 与「另一个服务」的定位一致 —— 本页留在原标签，两边历史完全独立，
+    // 新前端里的后退键回不到这里。
+    // 不能用 navigate()：目标不在本应用的路由表里。
+    // 也不用 location.assign：那样两边共用一条浏览器历史，后退键能回来。
+    // noopener：让新标签页拿不到 window.opener（注意此时 open() 恒返回 null，
+    // 所以不能拿返回值判断是否被拦截 —— 点击触发的 open 不会被弹窗拦截器挡）。
+    if (externalUrl) {
+      window.open(externalUrl, '_blank', 'noopener');
       return;
     }
     navigate(route);
@@ -99,7 +110,7 @@ export function HomePage() {
               subtitle={agent.subtitle}
               description={agent.description}
               tagText={TAG_MAP[agent.theme.iconClass] ?? 'AI · 智能设计'}
-              onEnter={() => handleEnter(agent.id, agent.route)}
+              onEnter={() => handleEnter(agent.id, agent.route, agent.externalUrl)}
               icon={<Icon />}
             />
           );

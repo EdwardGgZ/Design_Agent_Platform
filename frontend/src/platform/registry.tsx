@@ -28,6 +28,10 @@ const AGENTS: AgentDescriptor[] = [
     maturity: 'ga',
     status: 'enabled',
     route: '/ui',
+    // 2026-09-23 起「网页原型界面生成助手」拆分为独立前端工程
+    // （../design-ui-frontend/，独立源码/镜像/容器，入口前缀 /design_ui/）。
+    // 本应用不再承载它的页面：主页卡片点击直接跳到那个应用。
+    externalUrl: '/design_ui/',
     sessionType: 'design-taste-frontend',
     theme: { iconClass: 'icon-ui' },
     artifactMediaTypes: ['text/html'],
@@ -107,7 +111,9 @@ export function isAgentUnavailable(id: string): boolean {
 export const UNAVAILABLE_NOTICE = '该功能暂未开放，敬请期待！';
 
 const byId = new Map(AGENTS.map((a) => [a.id, a]));
-const byRoute = new Map(AGENTS.map((a) => [a.route, a]));
+// external 能力域不再由本应用承载路由，故不进 byRoute —— 否则 getAgentByRoute('/ui')
+// 会把一个不存在的模块认成存在（顶栏面包屑、离开确认弹窗都会误判）。
+const byRoute = new Map(AGENTS.filter((a) => !a.externalUrl).map((a) => [a.route, a]));
 
 export function listAgents(): readonly AgentDescriptor[] {
   return AGENTS;
@@ -135,5 +141,5 @@ export function getAgentByRoute(route: string): AgentDescriptor | undefined {
   const path = stripBasePath(route);
   if (byRoute.has(path)) return byRoute.get(path);
   // 会话详情 URL（/ui/:sid）：按能力域前缀匹配，sid 段由页面自行解析
-  return AGENTS.find((a) => path.startsWith(`${a.route}/`));
+  return AGENTS.find((a) => !a.externalUrl && path.startsWith(`${a.route}/`));
 }

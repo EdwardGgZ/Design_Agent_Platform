@@ -1,0 +1,10 @@
+node_modules
+dist
+# 已构建好的交付镜像（随源码一起分发）
+design-agent-ui-frontend-image-*.tar.gz
+coverage
+playwright-report
+test-results
+*.local
+.DS_Store
+*.tsbuildinfo

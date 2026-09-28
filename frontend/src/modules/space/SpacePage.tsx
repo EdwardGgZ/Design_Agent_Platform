@@ -414,7 +414,11 @@ function AgentAssetsTab({
 }
 
 export function SpacePage() {
-  const agents = listAgents();
+  // external 能力域已拆到独立应用（UI 原型 → /design_ui/），本应用的 tab 栏不再收它；
+  // 其历史收藏仍会由 SavedTab 按完整注册表分组展示，不丢数据。
+  // MUST useMemo：下面预取计数的 useEffect 以它作依赖，而 .filter() 每次渲染都
+  // 返回新数组引用 —— 不缓存会导致 effect 每次渲染重跑、fetch 无限循环。
+  const agents = useMemo(() => listAgents().filter((a) => !a.externalUrl), []);
   const showToast = useUiStore((s) => s.showToast);
 
   // 默认激活第一个能力域 tab（网页原型界面生成助手），并记住用户上次访问的 tab

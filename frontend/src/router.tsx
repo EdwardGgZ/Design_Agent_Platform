@@ -67,8 +67,11 @@ export function AppRouter() {
       <Routes>
         <Route element={<PlatformLayout />}>
           <Route path="/" element={<HomePage />} />
-          {/* 能力域路由：注册表派生，新增能力域零路由改动 */}
-          {listAgents().map((agent) => (
+          {/* 能力域路由：注册表派生，新增能力域零路由改动。
+              external 能力域（如已拆分出去的 UI 原型）不生成路由 —— 它的入口是
+              主页卡片上的整页跳转，落在本应用之外。旧的 /design_agent/ui/{sid}
+              书签会落到 "*" 兜底回主页；会话本身仍在后端，可在新前端的个人空间看到。 */}
+          {listAgents().filter((a) => !a.externalUrl).map((agent) => (
             <Route key={agent.id} path={agent.route}>
               <Route index element={<agent.page />} />
               {/* 会话详情 URL（如 /video/{sid}）复用同一页面；sid 由 sessionStore 持有 */}

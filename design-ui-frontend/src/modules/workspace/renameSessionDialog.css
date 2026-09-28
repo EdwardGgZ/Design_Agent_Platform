@@ -1,0 +1,71 @@
+/* RenameSessionDialog 样式（change: session-rename）。
+ *
+ * 容器与输入框为本组件私有；标题 / 说明 / 按钮组复用 confirmDialog.css 的
+ * .confirm-dialog-* 规则（组件内显式 import，保证样式存在）。
+ * div[data-testid] 提高特异性（高于 ModalShell 的 w-full / max-w-md class），
+ * 与 confirmDialog.css 的容器写法保持一致。 */
+
+div[data-testid='rename-session-dialog'] {
+  width: min(400px, 100%);
+  max-width: 400px;
+  background: #ffffff;
+  border: 1px solid rgba(15, 23, 42, 0.04);
+  border-radius: 14px;
+  padding: 24px 28px 20px;
+  box-shadow:
+    0 20px 60px rgba(15, 23, 42, 0.12),
+    0 4px 12px rgba(15, 23, 42, 0.06);
+  font-family: var(--font-stack, ui-sans-serif, system-ui, sans-serif);
+}
+
+/* ── 标题输入框：卡片内单行文本，聚焦态走主色描边光晕 ───────────────── */
+.rename-session-input {
+  width: 100%;
+  margin-top: 16px;
+  padding: 9px 12px;
+  border: 1px solid #e2e6ec;
+  border-radius: 8px;
+  background: #ffffff;
+  font-size: 14px;
+  line-height: 1.5;
+  color: #1f2937;
+  outline: none;
+  transition:
+    border-color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+
+.rename-session-input:focus {
+  border-color: #1a56db;
+  box-shadow: 0 0 0 3px rgba(26, 86, 219, 0.18);
+}
+
+.rename-session-input::placeholder {
+  color: #9ca3af;
+}
+
+/* ── 主按钮禁用态（标题为空 / 未改动）：同形降透明度，不改变 hover 阴影 ── */
+.confirm-dialog-confirm-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+  box-shadow: none;
+  filter: none;
+}
+
+.confirm-dialog-confirm-btn:disabled:active {
+  transform: none;
+}
+
+/* ── 窄屏适配 ────────────────────────────────────────────────────────── */
+@media (max-width: 480px) {
+  div[data-testid='rename-session-dialog'] {
+    margin: 0 16px;
+    padding: 20px 20px 16px;
+    border-radius: 12px;
+  }
+
+  /* ≥16px 避免 iOS 聚焦时自动放大页面 */
+  .rename-session-input {
+    font-size: 16px;
+  }
+}

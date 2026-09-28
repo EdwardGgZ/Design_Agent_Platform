@@ -305,14 +305,6 @@ def _tool_context_lines(events: list[dict[str, Any]]) -> list[str]:
     for ev in events:
         if ev.get("role") != "tool":
             continue
-        # 模型侧错误占位（本轮无任何输出就失败，见 turn.py::_note_model_error_event）：
-        # 不是真实工具调用，按「未收到回复」单独成行，不能被复述成「已发起的调用」。
-        if ev.get("kind") == "model_error":
-            lines.append(
-                f"• 本轮未收到模型回复（{_clip_text(ev.get('output'), 200)}），"
-                f"用户的请求尚未被处理，请直接作答，不要视为已完成"
-            )
-            continue
         if ev.get("kind") == "call":
             if pending is not None:
                 lines.append(
