@@ -1,0 +1,209 @@
+/* ===========================================================
+ * 平台顶栏（依据「饺小创 Dumpling Work」HTML 顶部导航栏视觉）。
+ * 保留 React 端 className 命名，仅按 HTML 视觉重写样式。
+ * 新增「个人空间」按钮（.header-library-btn），对应 HTML .library-btn。
+ * 单能力域独立前端：logo 不可点（没有主前端的那个主页），该按钮在个人空间页
+ * 切换为「返回工作台」形态（复用同一套样式，只换图标与文案）。
+ * 注：.header-back「返回」胶囊样式仍未使用，保留备用。
+ * =========================================================== */
+
+/* ===== 顶部导航栏 ===== */
+.app-header {
+  position: relative;
+  z-index: 100;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 20px 48px;
+  background: rgba(255, 255, 255, 0.7);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border-bottom: 1px solid #F0EDE6;
+  box-shadow: none;
+  height: auto;
+  top: auto;
+}
+
+/* 左侧：返回按钮 + 品牌 + 面包屑 */
+.header-left {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+/* 返回按钮（胶囊形：白底 + 浅蓝描边 + 品牌深蓝箭头与文字） */
+.header-back{
+  display:none;
+  align-items:center;
+  gap:8px;
+  padding:0 15px;
+  height:42px;
+  border-radius:100px;
+  background:rgba(255, 255, 255, 0.72);
+  border:1.5px solid #C9D3E6;
+  color:#0D2B5C;
+  font-size:14.5px;
+  font-weight:500;
+  font-family:inherit;
+  cursor:pointer;
+  box-shadow:0 1px 3px rgba(13,43,92,.08);
+  transition:all .2s ease;
+  flex-shrink:0;
+}
+.header-back:hover{
+  background:#EEF2F9;
+  border-color:#8FA3C8;
+  transform:translateX(-2px);
+}
+.header-back:active{
+  transform:translateX(0);
+  background:#DDE5F1;
+}
+.header-back svg{
+  width:16px;
+  height:16px;
+}
+
+.header-back.visible {
+  display: inline-flex;
+}
+
+/* 品牌区（等同 HTML .brand） */
+.header-logo {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 0;
+  background: transparent;
+  border-radius: 0;
+}
+/* 本应用（/design_ui/）的 logo 是纯展示标识：单能力域独立前端没有主页可返回，
+   故不设 cursor: pointer、也没有悬停反馈。主前端（frontend/）的 logo 可点回首页，
+   那一侧的 .header-logo 保留 pointer 与 :hover —— 两边是有意为之的差异。 */
+
+/* 品牌 logo 图标（等同 HTML .brand-logo：44x44 裸饺子 SVG，无背景边框） */
+.header-logo-icon {
+  width: 44px;
+  height: 44px;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: all 0.25s ease;
+  position: relative;
+}
+.header-logo-icon svg {
+  width: 100%;
+  height: 100%;
+}
+/* 品牌 logo 图片（替换原内联饺子 SVG）：等比缩放、保持清晰 */
+.header-logo-img {
+  width: 44px;
+  height: 44px;
+  object-fit: contain;
+  display: block;
+}
+
+/* logo 在上浮动画（原「可点击返回首页」的暗示）已随入口一起移除，
+   这里只剩静态图片本身。 */
+
+/* 品牌文字（等同 HTML .brand-text + .brand-name + .brand-ename） */
+.header-logo-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  line-height: 1.2;
+}
+.header-logo-name {
+  font-family: var(--font-stack);
+  font-size: 22px;
+  font-weight: 700;
+  color: #0D2B5C;
+  letter-spacing: 4.5px;
+  line-height: 1.2;
+}
+.header-logo-ename {
+  font-size: 12px;
+  font-weight: 500;
+  color: #9CA3AF;
+  letter-spacing: 3.5px;
+  text-transform: uppercase;
+}
+
+/* 面包屑（HTML 顶栏没有，保留 React 端既有展示） */
+.header-title-current {
+  font-size: 20px;
+  color: #6B7280;
+  display: none;
+  align-items: center;
+  gap: 6px;
+  margin-left: 4px;
+}
+.header-title-current.visible {
+  display: inline-flex;
+}
+.header-title-current span {
+  color: #9CA3AF;
+}
+
+/* 右侧：个人空间按钮（等同 HTML .library-btn） */
+.header-library-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 18px;
+  background: #FFFFFF;
+  border: 1.5px solid #E5E1D8;
+  border-radius: 8px;
+  font-size: 15px;
+  font-weight: 500;
+  color: #1A1F36;
+  cursor: pointer;
+  transition: all 0.25s ease;
+  position: relative;
+  overflow: hidden;
+  font-family: inherit;
+  flex-shrink: 0;
+}
+.header-library-btn::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: -100%;
+  width: 100%;
+  height: 100%;
+  background: linear-gradient(90deg, transparent, rgba(27, 91, 168, 0.06), transparent);
+  transition: left 0.5s ease;
+}
+.header-library-btn:hover {
+  border-color: #1B5BA8;
+  color: #1B5BA8;
+  box-shadow: 0 1px 3px rgba(26, 31, 54, 0.06);
+  transform: translateY(-1px);
+}
+.header-library-btn:hover::before {
+  left: 100%;
+}
+.header-library-btn:active {
+  transform: translateY(0);
+}
+.header-library-btn svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+
+/* ===== 响应式 ===== */
+@media (max-width: 640px) {
+  .header-logo-ename {
+    display: none;
+  }
+  .header-library-btn {
+    padding: 8px 14px;
+    font-size: 13px;
+  }
+}

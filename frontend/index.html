@@ -8,7 +8,8 @@
          （PingFang SC / Microsoft YaHei 等无衬线栈），不使用 Google Fonts 外链
          —— 内网无外网，外链只会拖慢首屏（等待超时）。 -->
     <title>AI设计工作台</title>
-    <!-- GUIP 统一身份平台 SDK（内网环境由平台自动注入真实实现）；%BASE_URL% 由 vite 替换为 /design_agent/ -->
+    <!-- GUIP 统一身份平台 SDK（内网环境由平台自动注入真实实现）；
+         src 的入口前缀由 vite 的 base 按构建模式注入（见 vite.config.ts） -->
     <script src="%BASE_URL%GuipAPI.xc2.js"></script>
   </head>
   <body>

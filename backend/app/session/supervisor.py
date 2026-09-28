@@ -109,6 +109,10 @@ from app.session.recovery_context import (
     _REQUIREMENT_DOC_HINT,
     _SECURITY_NOTICE,
     _TOOL_CALL_GUARD,
+    _build_recovered_context,
+    _clip_text,
+    _event_log_line,
+    _load_recovery_context,
     _merge_system_prompt,
 )
 from app.core.adapter import ProtocolAdapter

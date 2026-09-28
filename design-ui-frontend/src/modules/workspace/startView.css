@@ -1,0 +1,236 @@
+/* ============================================================
+   StartView（开始会话引导页）全量样式
+   已从 styles/demo.css 迁移并重设计（demo.css 中对应规则已删除）：
+   1. 背景纯白，内容整体居中展示
+   2. 输入框加宽：单个圆角框 = 上部 textarea + 下部工具行
+      （.composer-toolbar：模型 + 执行策略 + 发送按钮 同一行、靠右）
+   3. 「试试这样开始」后紧跟 example chips：标签固定行首，
+      chips 在剩余宽度内排列，放不下的 chip 整体换到下一行
+   仅覆盖样式，不改组件逻辑（tsx 中的 div.composer-toolbar 为纯布局容器）。
+   ============================================================ */
+
+.start-view {
+  --start-input-w: min(880px, 92%); /* 输入框宽度：加宽后的统一基准 */
+
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0;
+  padding: 12px 8px;
+  min-height: 0;
+  background: #fff; /* 白色背景 */
+  overflow-y: auto;
+}
+
+/* ── hero 区（图标 / 标题 / 描述）─────────────────────────── */
+.start-view .start-hero {
+  text-align: center;
+  max-width: var(--start-input-w);
+  margin-bottom: 25px;
+}
+.start-hero-icon {
+  width: 84px; height: 84px;
+  margin: 0 auto 20px;
+  border-radius: 24px;
+  display: flex; align-items: center; justify-content: center;
+  color: #fff;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.16);
+  position: relative;
+}
+/* 图标柔和光晕，丰富层次（iconClass 渐变背景之上叠加） */
+.start-hero-icon::before {
+  content: '';
+  position: absolute;
+  inset: -8px;
+  border-radius: 30px;
+  background: radial-gradient(closest-side, var(--accent-light), transparent 72%);
+  z-index: -1;
+}
+.start-hero-icon svg { width: 38px; height: 38px; }
+.start-title {
+  font-size: 26px; font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--text-primary);
+  margin: 0 0 10px;
+}
+.start-subtitle {
+  display: inline-block;
+  font-size: 12px; font-weight: 500;
+  color: var(--accent);
+  background: var(--accent-light);
+  border-radius: 999px;
+  padding: 4px 12px;
+  margin: 0 0 14px;
+}
+.start-desc {
+  font-size: 14px;
+  line-height: 1.8;
+  color: var(--text-tertiary);
+  margin: 0;
+}
+
+/* ── 主输入框：单个圆角框，textarea 在上、工具行在下 ────────── */
+.start-view .empty-composer {
+  width: var(--start-input-w);
+  display: flex;
+  flex-direction: column;
+  padding: 14px 16px 10px;
+  margin: 0;
+  background: #fff;
+  border: 1px solid var(--border-light);
+  border-radius: 16px;
+  box-shadow: 0 2px 12px rgba(15, 23, 42, 0.05);
+  transition: border-color var(--transition-base), box-shadow var(--transition-base);
+}
+.start-view .empty-composer:hover { border-color: var(--border-focus); }
+.start-view .empty-composer:focus-within {
+  border-color: var(--border-focus);
+  box-shadow: 0 0 0 3px var(--accent-light);
+}
+.start-view .empty-composer .chat-textarea {
+  width: 100%;
+  min-height: 64px;
+  max-height: 180px;
+  padding: 4px 2px 2px;
+  border: none;
+  outline: none;
+  background: transparent;
+  resize: none;
+  font-size: 17px;
+  color: var(--text-primary);
+}
+.start-view .empty-composer .chat-textarea::placeholder { color: var(--text-tertiary); }
+
+/* ── 工具行：模型 + 执行策略 + 上传文档 靠左，发送按钮靠右 ───
+   与历史会话输入栏 .chat-input-bottom（space-between）保持一致的排布 */
+.start-view .empty-composer .composer-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between; /* 工具组靠左、发送靠右 */
+  gap: 10px;
+  padding-top: 8px;
+}
+/* 左侧工具组 */
+.start-view .empty-composer .composer-toolbar .composer-tools {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+/* 暂存文档区（建会话前）：与已上传附件卡同款卡片，位于输入文本上方 */
+.start-view .empty-composer .start-pending-docs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+/* 发送按钮放在行末，尺寸略收以贴合工具行高度 */
+.start-view .empty-composer .composer-toolbar .btn-send {
+  flex-shrink: 0;
+  width: 38px;
+  height: 38px;
+  border-radius: 8px;
+  margin: 0;
+  margin-left: 2px;
+}
+
+/* ── 模型 / 执行策略选项行（当前 tsx 已注释，规则保留备用）──── */
+.start-options {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 10px;
+  width: var(--start-input-w);
+  max-width: var(--start-input-w);
+}
+.start-option-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+/* 需求：不展示「模型」「执行策略」文字标题 */
+.start-option-label {
+  display: none;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-tertiary);
+  flex-shrink: 0;
+}
+.start-option-divider {
+  width: 1px;
+  height: 16px;
+  background: var(--border-light);
+}
+
+/* ── 「试试这样开始」+ 示例 chips：标签后紧跟 chips ───────────
+   标签固定在第一行行首、顶部对齐（align-items: flex-start，
+   chips 换行后标签不会被垂直居中拉到中间）；
+   chips 容器占据剩余宽度并在其中换行，
+   放不下的 chip 整体掉到下一行，整体宽度不超过输入框。 */
+.start-view .start-examples {
+  width: var(--start-input-w);
+  max-width: var(--start-input-w);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start; /* 标签靠上展示，不随多行 chips 垂直居中 */
+  gap: 8px;
+  margin: 16px auto 0; /* 覆盖 tsx 内联 marginTop，保持与输入框的间距统一 */
+}
+.start-view .start-examples-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  font-size: 12.5px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+.start-view .start-examples-label svg { width: 13px; height: 13px; color: var(--app-accent); }
+.start-view .start-examples-chips {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.start-example-chip {
+  max-width: 100%;
+  border: 1px solid var(--border-light);
+  border-radius: 999px;
+  background: var(--bg-module);
+  color: var(--text-secondary);
+  font-size: 12.5px; font-family: var(--font-stack);
+  padding: 5px 14px;
+  cursor: pointer;
+  transition: all var(--transition-base);
+  white-space: nowrap; /* chip 内文字不折行，整体作为原子项参与换行 */
+  overflow: hidden; /* 兜底：单条 chip 超出整行宽时省略显示 */
+  text-overflow: ellipsis;
+}
+.start-example-chip:hover:not(:disabled) {
+  background: var(--accent-light); color: var(--accent); border-color: var(--accent);
+}
+.start-example-chip:disabled { opacity: 0.5; cursor: not-allowed; }
+
+/* 起始页底部提示横幅：与输入框 / 示例同宽（--start-input-w）对齐居中 */
+.start-view .workspace-banner {
+  width: var(--start-input-w);
+  max-width: var(--start-input-w);
+  margin-top: 96px;
+  flex-shrink: 0;
+}
+
+/* ── 响应式：窄屏下保持居中且不溢出 ───────────────────────── */
+@media (max-width: 720px) {
+  .start-view {
+    --start-input-w: 100%;
+    justify-content: flex-start;
+    padding-top: 24px;
+  }
+  /* 窄屏下工具行允许换行，避免选择器被挤压溢出 */
+  .start-view .empty-composer .composer-toolbar { flex-wrap: wrap; }
+}

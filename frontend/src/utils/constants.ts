@@ -1,8 +1,13 @@
 // 全局常量：白名单参数、WS 关闭码映射、心跳/重连/渲染节流参数等。
 
-/** 平台入口前缀：所有对外请求（API / WS / 静态资源 / 健康检查）都必须携带该前缀
- * （生产网关仅接受 /design_agent/* 请求，见 nginx/gateway.conf）。 */
-export const API_BASE_PATH = '/design_agent';
+/** 平台入口前缀：所有对外请求（API / WS / 健康检查）都必须携带该前缀
+ * （生产网关仅接受 /design_agent/* 与 /design_ui/* 请求，见 nginx/gateway.conf）。
+ *
+ * 取自 vite 的 BASE_URL（= vite.config.ts 的 base，含尾斜杠），与静态资源引用、
+ * 路由 basename 同源：换入口前缀只需改 vite.config.ts 的 base，这里自动跟随。
+ * MUST NOT 改回字面量 —— 只改 base 而漏改这里，页面能正常打开但所有 API/WS
+ * 调用会 404（静态资源走 base、接口走这里，两者一旦分叉症状极隐蔽）。 */
+export const API_BASE_PATH = import.meta.env.BASE_URL.replace(/\/$/, '');
 
 /** 允许的 extra_oh_args 白名单（与后端 app/security.py::ALLOWED_OH_FLAGS 一致）。
  *  value 表示该 flag 是否消费后续一个值。 */

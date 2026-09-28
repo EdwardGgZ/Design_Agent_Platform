@@ -1,0 +1,395 @@
+/* 个人空间页面样式。
+ * 从 styles/demo.css 迁出至本文件（demo.css 中对应规则已删除），便于维护。
+ * 本文件在 SpacePage.tsx 中随组件导入，注入时间晚于 demo.css，可安全覆盖全局规则。 */
+
+/* ========== 页面容器 ========== */
+.page-space {
+  display: none;
+  padding: 10px 32px 0px;
+  /* 本 section 是 router 布局中纵向 flex 容器的子项：auto 外边距会禁用
+   * align-items: stretch，导致 shrink-to-fit 收缩为内容宽度（页面变窄列）。
+   * 必须显式 width: 100% 先占满行宽，max-width + auto margin 才能在超宽屏居中。 */
+  width: 90%;
+  /* 比工作台容器（--container-page: 1200px）更宽，充分利用宽屏空间展示产物卡片 */
+  max-width: 1600px;
+  margin: 0 auto;
+  min-height: 100%;
+}
+.page-space.visible { display: block; }
+.space-header { margin-bottom: 12px; }
+.space-title { font-size: 24px; font-weight: 700; color: var(--text-primary); margin-bottom: 6px; }
+.space-subtitle { font-size: 14px; color: var(--text-secondary); }
+
+/* ========== 能力域 tab 栏 ==========
+ * tab 全部横向单行展示：数量超出容器宽度时出现横向滚动条，而非换行或压缩变形。 */
+.space-tabs {
+  display: flex; gap: 4px;
+  width: 100%;
+  margin: 0 0 32px;
+  border-bottom: 1px solid var(--border-light);
+  /* 允许横向滚动，隐藏竖向溢出，防止 active tab 下边框被裁切 */
+  overflow-x: auto;
+  overflow-y: hidden;
+  /* 单行不换行 */
+  flex-wrap: nowrap;
+  /* 滚动条样式与 .platform-content 一致（浅蓝、悬停加深） */
+  scrollbar-width: thin;
+  scrollbar-color: rgba(27, 91, 168, 0.12) transparent;
+}
+.space-tabs::-webkit-scrollbar { height: 8px; }
+.space-tabs::-webkit-scrollbar-track { background: transparent; }
+.space-tabs::-webkit-scrollbar-thumb {
+  background: rgba(27, 91, 168, 0.12);
+  border-radius: 8px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+.space-tabs::-webkit-scrollbar-thumb:hover {
+  background: rgba(27, 91, 168, 0.18);
+  background-clip: padding-box;
+}
+.space-tab {
+  /* tab 不收缩，保证每个名称完整展示，超出时由容器滚动 */
+  flex-shrink: 0;
+  white-space: nowrap;
+  height: 44px; padding: 0 26px;
+  border: none; border-bottom: 3px solid transparent;
+  background: transparent; color: var(--text-secondary);
+  font-size: 14px; font-weight: 600; font-family: var(--font-stack);
+  cursor: pointer;
+  display: flex; align-items: center; gap: 8px;
+  transition: all var(--transition-base);
+  margin-bottom: -1px;
+  border-radius: 8px 8px 0 0;
+}
+.space-tab:hover { color: var(--text-primary); background: var(--bg-hover); }
+.space-tab.active {
+  color: var(--accent); border-bottom-color: var(--accent);
+  /* accent 6% + transparent（静态化：color-mix 在老内核会被构建降级为实心
+   * accent 底，与同色的 accent 文字叠加 → 选中 tab 文字看不见） */
+  background: rgba(74, 124, 247, 0.06);
+}
+.space-tab svg { width: 16px; height: 16px; }
+.space-tab .tab-count {
+  font-size: 12px; color: var(--text-tertiary);
+  background: var(--bg-input); border-radius: 10px;
+  padding: 1px 8px; font-weight: 400;
+}
+.space-tab.active .tab-count { background: var(--accent-light); color: var(--accent); }
+
+/* 「我的收藏」按能力域分组：组标题 + 计数徽章 */
+.space-groups {
+  display: flex;
+  flex-direction: column;
+  margin-top: -20px;
+}
+.space-group + .space-group { margin-top: 28px; }
+.space-group-head {
+  display: flex; align-items: center; gap: 8px;
+  margin: 0 0 14px;
+}
+.space-group-head svg { width: 17px; height: 17px; color: var(--accent); }
+.space-group-title { font-size: 15px; font-weight: 600; color: var(--text-primary); }
+.space-group-count {
+  font-size: 12px; color: var(--text-tertiary);
+  background: var(--bg-input); border-radius: 10px;
+  padding: 1px 8px; font-weight: 400;
+}
+
+/* ========== 产物卡片网格 ==========
+ * 桌面端固定 3 列，卡片明显宽大于高；useGridColumns 的 inline style 会按容器宽度覆盖此回退值。
+ * gap 两个 tab 共用：历史 tab 的 inline style 只覆盖列数、不设 gap，间距仍取自本规则，
+ * 收藏 tab 同理 —— 故此处是唯一间距来源，勿在两个组件里另写。 */
+.space-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 24px;
+  min-height: 240px;
+  padding-bottom: 12px;
+}
+.space-card {
+  background: var(--bg-module); border-radius: var(--radius-card);
+  box-shadow: var(--shadow-card); overflow: hidden;
+  transition: all var(--transition-base);
+  display: flex; flex-direction: column;
+  border: 1px solid transparent;
+}
+.space-card:hover {
+  box-shadow: var(--shadow-elevated);
+  transform: translateY(-4px);
+  /* accent 25% + transparent（静态化：color-mix 会被构建降级为实心 accent 边框） */
+  border-color: rgba(74, 124, 247, 0.25);
+}
+
+.space-card-thumb {
+  height: 120px;
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+/* html 产物封面缩略图（HtmlThumb）：iframe 实况渲染页面顶部，
+   等比缩放铺满卡片宽，超出 120px 高度的部分裁掉（显示不全没关系） */
+.space-card-thumb .thumb-frame {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+/* 视频产物封面（VideoThumb）：首帧画面 object-fit 铺满卡片，超出裁掉 */
+.space-card-thumb .thumb-frame-video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.space-card-thumb::before {
+  content: ""; position: absolute; inset: 0;
+  background-image: radial-gradient(circle, rgba(255,255,255,0.1) 1px, transparent 1px);
+  background-size: 16px 16px;
+}
+.space-card-thumb svg {
+  width: 56px; height: 56px; color: rgba(255,255,255,0.9);
+  position: relative; z-index: 1;
+  transition: transform var(--transition-base);
+}
+.space-card:hover .space-card-thumb svg { transform: scale(1.12); }
+.space-card-thumb .thumb-deco {
+  position: absolute; right: -20px; top: -20px;
+  width: 84px; height: 84px;
+  background: rgba(255,255,255,0.12); border-radius: 50%;
+}
+.space-card-thumb .thumb-deco2 {
+  position: absolute; right: 26px; bottom: -30px;
+  width: 60px; height: 60px;
+  background: rgba(255,255,255,0.08); border-radius: 50%;
+}
+.space-card-thumb .thumb-type {
+  position: absolute; bottom: 12px; left: 16px;
+  font-size: 11px; color: rgba(255,255,255,0.85);
+  background: rgba(0,0,0,0.25); padding: 3px 10px;
+  border-radius: 999px; font-weight: 500; z-index: 2;
+  backdrop-filter: blur(4px);
+}
+/* 渐变终点静态化（= 主色 70% + #fff 30%）：渐变里的 color-mix 构建时无法降级，
+ * 老内核（Chrome 108）整条 background 失效 → 缩略图无底色、白色图标看不见。 */
+.thumb-ui { background: linear-gradient(135deg, var(--app-accent) 0%, rgb(128, 163, 249) 100%); }
+.thumb-drawio { background: linear-gradient(135deg, var(--app-success) 0%, rgb(148, 219, 184) 100%); }
+.thumb-video { background: linear-gradient(135deg, var(--app-warning) 0%, rgb(228, 160, 81) 100%); }
+
+.space-card-body {
+  padding: 18px 20px 16px;
+  display: flex; flex-direction: column; gap: 8px; flex: 1;
+}
+.space-card-name {
+  font-size: 15px; font-weight: 600; color: var(--text-primary);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.space-card-meta {
+  display: flex; align-items: center; gap: 6px;
+  font-size: 12px; color: var(--text-tertiary);
+}
+.space-card-meta svg { width: 12px; height: 12px; }
+.space-card-footer {
+  display: flex; align-items: center; justify-content: space-between;
+  margin-top: auto; padding-top: 10px;
+}
+.space-card-type {
+  font-size: 11px; color: var(--text-tertiary);
+  background: var(--bg-input); padding: 3px 10px; border-radius: 999px;
+}
+
+/* ========== 下载按钮：强调色渐变 + 悬停动效 ==========
+ * 渐变终点与阴影一律用静态预计算值，禁止在渐变里写 color-mix：
+ * 构建（Tailwind → Lightning CSS）只会给「整条 color-mix 声明」生成降级，
+ * 含 color-mix 的 linear-gradient 无法降级 → 老内核（Chrome 108）整条
+ * background 失效、按钮无底色，白字落在白卡片上即「下载按钮看不见」。
+ * accent 72% + #7c3aed = #586af4；accent 30%/45% + transparent → 下同。 */
+.space-card-download {
+  height: 32px;
+  border: none;
+  border-radius: 999px;
+  background: linear-gradient(135deg, var(--accent) 0%, rgb(88, 106, 244) 100%);
+  color: var(--text-on-accent);
+  font-size: 12px; font-weight: 500; font-family: var(--font-stack);
+  padding: 0 16px; cursor: pointer;
+  display: flex; align-items: center; gap: 6px;
+  transition: all var(--transition-base); white-space: nowrap;
+  box-shadow: 0 2px 8px rgba(74, 124, 247, 0.30);
+}
+.space-card-download:hover {
+  transform: translateY(-1px);
+  filter: brightness(1.08);
+  box-shadow: 0 4px 14px rgba(74, 124, 247, 0.45);
+}
+.space-card-download:active { transform: translateY(0); filter: brightness(0.96); box-shadow: 0 1px 4px rgba(74, 124, 247, 0.30); }
+.space-card-download svg { width: 14px; height: 14px; }
+
+/* ========== 空状态 ========== */
+.space-empty {
+  grid-column: 1 / -1;
+  display: flex; flex-direction: column;
+  align-items: center; justify-content: center;
+  padding: 80px 0; color: var(--text-tertiary); gap: 12px;
+}
+.space-empty svg { width: 48px; height: 48px; opacity: 0.4; }
+.space-empty-text { font-size: 14px; }
+
+/* ========== 分页 ========== */
+.space-pagination {
+  display: flex; align-items: center; justify-content: center;
+  gap: 6px; margin-top: 32px; padding-bottom: 20px;
+}
+.space-page-btn {
+  height: 34px; min-width: 34px;
+  border: 1px solid var(--border-light); border-radius: var(--radius-sm);
+  background: var(--bg-module); color: var(--text-secondary);
+  font-size: 13px; font-family: var(--font-stack);
+  padding: 0 10px; cursor: pointer;
+  display: flex; align-items: center; justify-content: center;
+  transition: all var(--transition-base);
+}
+.space-page-btn:hover:not(:disabled) { background: var(--bg-hover); color: var(--text-primary); }
+.space-page-btn.active { background: var(--accent); color: var(--text-on-accent); border-color: var(--accent); }
+.space-page-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+.space-page-btn svg { width: 14px; height: 14px; }
+.space-page-info { font-size: 12px; color: var(--text-tertiary); margin: 0 12px; }
+
+/* ========== 收藏上限提示 ========== */
+/* 提示条配色静态化（warning 35% / 8% + transparent）：color-mix 在老内核
+ * 会被构建降级为实心 warning 底（#d97706），整条提示条变深橙。 */
+.space-limit-hint {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-bottom: 24px;
+  margin-top: -20px;
+  padding: 10px 16px;
+  border: 1px solid rgba(217, 119, 6, 0.35);
+  border-radius: var(--radius-sm);
+  background: rgba(217, 119, 6, 0.08);
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+.space-limit-hint svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  color: var(--app-warning);
+  /* 圆环笔画贴着 viewBox 边缘，防止全局 svg 规则缩放/行内基线裁切 */
+  display: block;
+  overflow: visible;
+}
+
+/* ========== 产物预览弹窗 ==========
+ * 白底弹窗：内容区水平/垂直居中，内容超限时出现横向 + 纵向滚动条；
+ * 操作栏（下载/关闭）固定在弹窗最下方并居中。
+ * 仅通过 ModalShell 的 containerClassName 传入（见 SpacePage.tsx），
+ * 不修改 ModalShell 默认容器样式，ConfirmDialog 等其他接入点不受影响。 */
+.space-preview-modal {
+  background: #fff;
+  border-radius: 16px;
+  box-shadow: 0 24px 64px rgba(15, 23, 42, 0.35);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.space-preview-stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  /* 产物内容较大时允许横向 + 纵向滚动 */
+  overflow: auto;
+  padding: 20px;
+}
+/* 居中用 margin:auto 而非 flex 对齐：内容不超可视区时居中，
+ * 超高/超宽时 margin 自动归零、顶/左对齐，溢出部分全部可滚动到达
+ * （align-items:center 会把上侧溢出内容变成不可滚达的盲区）。 */
+.space-preview-inner {
+  margin: auto;
+  max-width: 100%;
+}
+/* html 预览需要确定宽度的父级：stage 是 flex，inner 作为 flex item 默认按
+ * 内容收缩 —— HtmlPreview 拿不到弹窗全宽，宽度铺不满、与工作台产物预览
+ * 面板不一致（表现为预览卡缩在中间、两侧留白）。撑满后宽度铺满、外框
+ * 固定（高度见 .space-preview-html），与右栏行为一致。
+ * 图片/视频分支不匹配 :has，保持收缩居中的原行为。 */
+.space-preview-inner:has(.space-preview-html) {
+  width: 100%;
+}
+.space-preview-image {
+  max-width: 100%;
+  max-height: 85vh;
+  object-fit: contain;
+}
+.space-preview-video {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  max-height: 100%;
+}
+.space-preview-html {
+  width: 100%;
+  /* 固定外框高度：与工作台产物预览面板的行为一致 —— 切换网页/平板/手机时
+     预览卡外框大小不变，页面长度差异由画布内部滚动消化。此前无高度约束，
+     卡片高度随内容自适应（contentH × zoom），切档时预览框忽大忽小。 */
+  height: min(70vh, 760px);
+}
+.space-preview-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 14px 20px;
+  border-top: 1px solid var(--border-light);
+  background: #fff;
+}
+.space-preview-btn {
+  min-width: 96px;
+  height: 36px;
+  padding: 0 18px;
+  border-radius: 999px;
+  border: 1px solid var(--border-light);
+  background: #fff;
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 500;
+  font-family: var(--font-stack);
+  cursor: pointer;
+  transition: all var(--transition-base);
+}
+.space-preview-btn:hover { background: var(--bg-hover); }
+/* 同 .space-card-download：渐变内不写 color-mix，终点取静态 #586af4
+ * （accent 72% + #7c3aed），阴影取 rgba(accent, 30%)。否则老内核渐变整条失效，
+ * 白底按钮 + 白字 → 「下载」不可见。 */
+.space-preview-btn-primary {
+  border: none;
+  background-image: linear-gradient(135deg, var(--accent) 0%, rgb(88, 106, 244) 100%);
+  color: var(--text-on-accent);
+  box-shadow: 0 2px 8px rgba(74, 124, 247, 0.30);
+}
+.space-preview-btn-primary:hover {
+  background: linear-gradient(135deg, var(--accent) 0%, rgb(88, 106, 244) 100%);
+  filter: brightness(1.08);
+}
+/* ========== 响应式 ========== */
+@media (max-width: 1100px) {
+  .space-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 900px) {
+  .page-space { padding: 24px 16px; }
+  .space-grid { gap: 16px; }
+  .space-card-thumb { height: 150px; }
+  .space-tab { padding: 0 14px; font-size: 13px; }
+}
+@media (max-width: 640px) {
+  .page-space { padding: 20px 12px; }
+  .space-grid { grid-template-columns: 1fr; gap: 12px; }
+  .space-tabs { overflow-x: auto; gap: 2px; width: 100%; }
+  .space-tab { padding: 0 12px; }
+  .space-card-download .dl-text { display: none; }
+  .space-card-download { padding: 0 10px; }
+}
