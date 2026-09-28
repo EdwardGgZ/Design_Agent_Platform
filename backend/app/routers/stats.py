@@ -48,18 +48,28 @@ from app.stats.aggregator import (
     actual_users,
     aggregate_window,
     cumulative_artifact_counts,
+    module_session_types,
     today_in_tz,
 )
 from app.stats.recorder import record_access
 
 router = APIRouter(prefix="/v1", tags=["stats"])
 
-# 固定模块清单：SessionType 枚举值 -> 展示短名（与 frontend/src/platform/registry.tsx 对齐）。
-_MODULE_KEYS = {
+# 已知模块的展示短名（与 frontend/src/platform/registry.tsx 对齐）。
+_KNOWN_KEYS = {
     "design-taste-frontend": "ui",
     "drawio-skill": "drawio",
     "hyperframes": "video",
 }
+
+
+def _module_keys() -> dict[str, str]:
+    """统计白名单（settings.stats_modules）内 session_type -> 展示短名。
+
+    三设计模块沿用既有短名；白名单新增的其它类型以完整 session_type
+    作为 key（前端按 key 区分模块，值稳定即可）。
+    """
+    return {st: _KNOWN_KEYS.get(st, st) for st in module_session_types()}
 
 # ?days= 的默认值与上限（默认 7、上限 1000，超限按 1000 处理而非报错）。
 DEFAULT_DAYS = 7
@@ -121,8 +131,9 @@ async def stats_overview(
     #    三模块均按每轮计数，口径见 aggregator.cumulative_artifact_counts。
     artifact_map = await cumulative_artifact_counts(db)
 
+    module_keys = _module_keys()
     modules: list[ModuleStatsItem] = []
-    for session_type, key in _MODULE_KEYS.items():
+    for session_type, key in module_keys.items():
         modules.append(
             ModuleStatsItem(
                 key=key,
@@ -132,8 +143,8 @@ async def stats_overview(
                 turn_count=turn_map.get(session_type, 0),
                 artifact_count=artifact_map.get(session_type, 0),
                 # 4) 活跃量（点击侧）/ 实际量（会话侧），各自独立统计不做并集。
-                active_user_count=await active_users(db, session_type=session_type),
-                actual_user_count=await actual_users(db, session_type=session_type),
+                active_user_count=await active_users(db, session_types=session_type),
+                actual_user_count=await actual_users(db, session_types=session_type),
             )
         )
 
@@ -142,9 +153,11 @@ async def stats_overview(
         "session_count": sum(m.session_count for m in modules),
         "turn_count": sum(m.turn_count for m in modules),
         "artifact_count": sum(m.artifact_count for m in modules),
-        # 两个用户指标均为跨模块整体去重，MUST NOT 由三模块求和得到。
-        "active_user_count": await active_users(db),
-        "actual_user_count": await actual_users(db),
+        # 两个用户指标均为跨统计模块整体去重，MUST NOT 由各模块求和得到；
+        # MUST 限定统计白名单 —— 未列入模块（如 minimax-h3-prompt-writing）
+        # 的会话 / 埋点不得影响 totals（否则"排除模块"的配置语义失效）。
+        "active_user_count": await active_users(db, session_types=tuple(module_keys)),
+        "actual_user_count": await actual_users(db, session_types=tuple(module_keys)),
     }
     return ModuleStatsOverview(modules=modules, totals=totals)
 
@@ -169,6 +182,7 @@ async def stats_daily(
     start_date = today - timedelta(days=span - 1)
 
     agg = await aggregate_window(db, start_date, today)
+    module_keys = _module_keys()
 
     daily: list[DailyStatsItem] = []
     for offset in range(span):
@@ -176,11 +190,11 @@ async def stats_daily(
         day_bucket = agg["daily"][day]
         modules = [
             ModuleStatsItem(
-                key=_MODULE_KEYS[session_type],
+                key=module_keys[session_type],
                 session_type=session_type,
                 **day_bucket[session_type],
             )
-            for session_type in _MODULE_KEYS
+            for session_type in module_keys
         ]
         platform = day_bucket[PLATFORM_KEY]
         daily.append(
@@ -203,11 +217,11 @@ async def stats_daily(
     window = agg["window"]
     by_module = [
         ModuleStatsItem(
-            key=_MODULE_KEYS[session_type],
+            key=module_keys[session_type],
             session_type=session_type,
             **window[session_type],
         )
-        for session_type in _MODULE_KEYS
+        for session_type in module_keys
     ]
     totals = StatsWindowTotals(
         access_count=window[PLATFORM_KEY]["access_count"],

@@ -176,6 +176,7 @@ docker compose -f ../docker-compose-gateway.yml up -d --force-recreate gateway
 | MinIO | `MINIO_ACCESS_KEY` / `MINIO_SECRET_KEY` / `MINIO_BUCKET` | 会话存档与产物存储凭据（默认 `dap` / `dap123456`，密码至少 8 位） |
 | CORS | `CORS_ORIGINS` | 允许的跨域来源（逗号分隔）；compose 部署前端经 nginx 同源反代，通常无需配置 |
 | 管理员 | `ADMIN_LOGIN_NAMES` | 可读全站统计 `GET /v1/stats/all` 的登录名白名单（逗号分隔）；**留空表示无人可读** |
+| 统计白名单 | `STATS_MODULES` | 参与分模块统计的 `session_type`（逗号分隔，默认 `design-taste-frontend,drawio-skill,hyperframes`）：埋点入口与 `/v1/stats/overview`、`/v1/stats/daily` 只统计列表内模块，未列入的模块完全不参与（含 `totals`）；非法项忽略并告警，全部非法回退默认三模块 |
 | 会话超时 | `TURN_TIMEOUT_SECONDS` | 单轮超时（默认 2700s = 45 分钟；设计技能完整轮次常超 15 分钟，不宜调低） |
 | 热更新 | `HOST_SKILLS_DIR` / `HOST_BACKEND_DIR` | 可选（留空即可）：后端启动自动从自身容器挂载反查 compose 解析出的宿主绝对路径，挂载到池容器覆盖镜像内置代码/技能（`/skills`、`/opt/design-agent-backend`），改代码即时生效；仅当 compose 布局特殊时才需显式指定路径 |
 | 预暖池 | `WARM_POOL_SIZE`（默认 3）/ `WARM_POOL_NETWORK` | 预暖容器数量即最大并发活跃会话数 |
@@ -198,7 +199,7 @@ cd frontend && npm install && npm run build
 
 ## 分模块使用统计（埋点与查询）
 
-平台提供三个模块（UI / drawio / 文生视频）的独立使用统计。统计口径：
+平台提供分模块使用统计，**参与统计的模块由 `STATS_MODULES` 白名单配置**（逗号分隔的 `session_type`，默认三设计模块 `design-taste-frontend` / `drawio-skill` / `hyperframes`）。未列入白名单的模块**完全不参与统计**：埋点入口拒绝（422）、模块明细不出现、`totals` 跨模块去重也不受其影响。统计口径：
 
 | 指标 | 口径 | 数据源 |
 | --- | --- | --- |
@@ -241,7 +242,7 @@ curl -s -H "X-User-Login-Name: <login>" http://localhost:8848/design_agent/v1/st
 
 ### 埋点：`POST /v1/stats/module-access`
 
-前端在用户进入模块（`ModuleWorkspacePage` 挂载）时自动上报一次；`session_type` 仅接受 `design-taste-frontend` / `drawio-skill` / `hyperframes` 三个值，非法值返回 422：
+前端在用户进入模块（`ModuleWorkspacePage` 挂载）时自动上报一次；`session_type` 仅接受 `STATS_MODULES` 白名单内的值（默认 `design-taste-frontend` / `drawio-skill` / `hyperframes` 三个），非法或未列入白名单的值返回 422：
 
 ```bash
 curl -s -X POST -H "X-User-Login-Name: <login>" -H "Content-Type: application/json" \

@@ -354,20 +354,22 @@ class SiteStatsResponse(BaseModel):
 # ── 分模块使用统计（module-usage-stats）────────────────────────────────
 
 class ModuleAccessRequest(BaseModel):
-    """模块访问埋点请求体：仅接受三个受支持模块的 session_type。"""
+    """模块访问埋点请求体：仅接受统计白名单内的 session_type。
+
+    白名单来自 ``STATS_MODULES`` 配置（``settings.stats_module_types``，
+    默认三设计模块）——未列入白名单的模块（如 minimax-h3-prompt-writing）
+    埋点返回 422，保证"配置排除即完全不统计"。
+    """
 
     session_type: SessionType = Field(..., description="模块对应的设计技能类型")
 
     @field_validator("session_type")
     @classmethod
     def _vet_session_type(cls, v: SessionType) -> SessionType:
-        allowed = {
-            SessionType.DESIGN_TASTE_FRONTEND,
-            SessionType.DRAWIO_SKILL,
-            SessionType.HYPERFRAMES,
-        }
-        if v not in allowed:
-            raise ValueError(f"不支持的模块: {v}")
+        from app.stats.aggregator import module_session_types
+
+        if v.value not in module_session_types():
+            raise ValueError(f"不支持的模块: {v.value}")
         return v
 
 

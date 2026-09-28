@@ -206,6 +206,7 @@ pytest -v        # 需要 dev 依赖与可达的 PostgreSQL（自动建独立测
 | oh CLI | `OPENHARNESS_BIN` / `SKILLS_ROOT` / `GLOBAL_SETTINGS_PATH` | — | oh 路径 / 技能根 `/skills` / 全局 settings.json |
 | 安全 | `OPENHARNESS_DENY_NETWORK` | `true` | 禁止智能体访问外网，双层防护：容器侧经 pool_agent 写入 settings.json 的 `permission.denied_tools` / `denied_commands`（清单对齐 ppt_agent）；会话侧注入内网声明与安全要求（禁联网、禁编写/执行下载脚本，口径对齐 ppt_agent）。置 `false` 才放行；**内网生产部署保持默认** |
 | 池调度 | `POOL_QUEUE_SIZE` / `POOL_QUEUE_TIMEOUT` | `32` / `15` | 准入 FIFO 队列；`0` 关闭排队快速失败 `503` |
+| 统计 | `STATS_MODULES` | `design-taste-frontend,drawio-skill,hyperframes` | 分模块统计白名单（逗号分隔 session_type）：埋点与 `/v1/stats/overview`、`/v1/stats/daily` 只统计列表内模块（未列入完全不参与，含 totals 跨模块去重）；非法项忽略告警，全部非法回退默认 |
 | CORS | `CORS_ORIGINS` | 空 | 逗号分隔；空 = 不允许跨域 |
 
 ## 安全注意事项
