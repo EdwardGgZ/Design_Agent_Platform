@@ -44,6 +44,7 @@ const READY_SIGNAL_FRAMES = new Set<ServerFrame['type']>([
   'approval_request',
   'system',
   'model_switched',
+  'turn_retrying',
   'busy',
 ]);
 
@@ -343,6 +344,17 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
           // 命令类终态帧同时解除模型切换中的入口禁用（失败路径也在此列）。
           useUiStore.getState().setModelSwitching(false);
           conv.addSystemMessage(sid, 'info', frame.message);
+          break;
+        case 'context_recovered':
+          // 中断上下文已接回（后端在本轮提交前注入了续接叙述）：只留一条提示，
+          // 内部指令本身不进对话流。续接叙述首句固定包含「上下文续接提示」，
+          // 与模型回复内容区分开。
+          conv.addSystemMessage(sid, 'info', '已接续上一轮未完成的任务（平台已回灌中断上下文）');
+          break;
+        case 'turn_retrying':
+          // 本轮自动重试（模型空回复→后端催答）：非终态，保持 turnActive，
+          // 只在消息流给一条轻提示，避免用户误以为卡住而刷新页面。
+          conv.addSystemMessage(sid, 'warning', frame.message);
           break;
         case 'model_switched':
           // 模型切换确认（静默）：仅校正下拉显示态，不进消息流、不打断用户。
