@@ -32,11 +32,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import date, datetime, time, timedelta, timezone
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
 from app.db.models import (
     Conversation,
     ConversationTurn,
@@ -48,12 +50,22 @@ from app.db.models import (
 # 归日时区（用户确认固定值）。中国全境无夏令时，固定 UTC+8 等价且无歧义。
 _TZ = timezone(timedelta(hours=8))
 
-# 三个受统计模块的 session_type 值（与 routers/stats.py 的 _MODULE_KEYS 对齐）。
-MODULE_SESSION_TYPES: tuple[str, ...] = (
+# 统计白名单解析兜底（settings.stats_module_types 全非法时的回退值，
+# 与该属性内兜底一致，仅供类型标注/文档参考）。
+DEFAULT_MODULE_SESSION_TYPES: tuple[str, ...] = (
     "design-taste-frontend",
     "drawio-skill",
     "hyperframes",
 )
+
+
+def module_session_types() -> tuple[str, ...]:
+    """统计模块白名单（settings.stats_modules 的解析结果）。
+
+    埋点入口与聚合读取均以此为准：未列入的模块完全不参与统计（含
+    totals 跨模块去重）。每次调用实时解析，便于配置热改与单测覆盖。
+    """
+    return settings.stats_module_types
 
 # 汇总键：承载跨模块去重后的 actual_user_count（非三模块之和）。
 PLATFORM_KEY = "__platform__"
@@ -98,28 +110,36 @@ def _to_local_date(ts: datetime) -> date:
     return ts.astimezone(_TZ).date()
 
 
-async def active_users(db: AsyncSession, *, session_type: str | None = None) -> int:
+async def active_users(
+    db: AsyncSession, *, session_types: str | Sequence[str] | None = None
+) -> int:
     """活跃量：进入过模块的去重用户数（点击侧，供累计口径使用）。
 
     数据源是**恒定大小**的 ``module_access_user_mark``（一行一个用户），
-    不随时间增长。``session_type`` 省略时为跨模块整体去重值，
-    MUST NOT 由三模块求和得到。
+    不随时间增长。``session_types`` 省略时为**全表**去重值（调用方传白名单
+    才能得到"跨统计模块整体去重"），MUST NOT 由各模块求和得到。
     """
     q = select(ModuleAccessUserMark.login_name)
-    if session_type is not None:
-        q = q.where(ModuleAccessUserMark.session_type == session_type)
+    if session_types is not None:
+        values = (session_types,) if isinstance(session_types, str) else tuple(session_types)
+        q = q.where(ModuleAccessUserMark.session_type.in_(values))
     return len(set((await db.execute(q.distinct())).scalars().all()))
 
 
-async def actual_users(db: AsyncSession, *, session_type: str | None = None) -> int:
+async def actual_users(
+    db: AsyncSession, *, session_types: str | Sequence[str] | None = None
+) -> int:
     """实际量：产生过会话的去重用户数（会话侧，供累计口径使用）。
 
     沿用累计口径，**不过滤软删除**；空 ``login_name`` 不计入。
-    ``session_type`` 省略时为跨模块整体去重值，MUST NOT 由三模块求和得到。
+    ``session_types`` 省略时为**全表**去重值（调用方传白名单才能限定
+    统计模块 —— 未列入白名单的模块会话不得影响 totals），MUST NOT 由
+    各模块求和得到。
     """
     q = select(Conversation.login_name).where(Conversation.login_name != "")
-    if session_type is not None:
-        q = q.where(Conversation.session_type == SessionType(session_type))
+    if session_types is not None:
+        values = (session_types,) if isinstance(session_types, str) else tuple(session_types)
+        q = q.where(Conversation.session_type.in_([SessionType(v) for v in values]))
     return len(set((await db.execute(q.distinct())).scalars().all()))
 
 
@@ -217,7 +237,8 @@ async def aggregate_window(
 
     total_days = (end_date - start_date).days + 1
     days = [start_date + timedelta(days=offset) for offset in range(total_days)]
-    keys = (*MODULE_SESSION_TYPES, PLATFORM_KEY)
+    mods = module_session_types()
+    keys = (*mods, PLATFORM_KEY)
     buckets: dict[date, dict[str, dict]] = {
         day: {st: _new_bucket() for st in keys} for day in days
     }
@@ -271,9 +292,7 @@ async def aggregate_window(
     for day in days:
         platform = buckets[day][PLATFORM_KEY]
         for field in _COUNT_FIELDS:
-            platform[field] = sum(
-                buckets[day][st][field] for st in MODULE_SESSION_TYPES
-            )
+            platform[field] = sum(buckets[day][st][field] for st in mods)
 
     # 窗口汇总：四项计数按天累加；实际量对整窗去重（不可加）
     window: dict[str, dict] = {st: _new_bucket() for st in keys}

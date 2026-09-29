@@ -1,12 +1,11 @@
-<!-- 最后更新：2026-09-24 -->
+<!-- 最后更新：2026-09-28 -->
 
 # Design Agent Backend
 
 设计智能体平台后端 —— 多技能会话网关（FastAPI）。将原生 `oh --backend-only`
-行协议桥接为 WebSocket / REST 服务，为四大设计技能提供有状态、多轮次的
+行协议桥接为 WebSocket / REST 服务，为三大设计技能提供有状态、多轮次的
 交互式会话：**UI 原型设计**（`design-taste-frontend`）、**DrawIO 架构图**
-（`drawio-skill`）、**宣传视频生成**（`hyperframes`）、**MiniMax H3 视频提示词改写**
-（`minimax-h3-prompt-writing`，暂无前端路由，供其他前端/后端经 API 调用）。
+（`drawio-skill`）、**宣传视频生成**（`hyperframes`）。
 
 - 版本：`0.1.0`（`app/main.py`）
 - 端口：`8001`（uvicorn 启动器决定，仅容器内网监听，不发布到宿主机）
@@ -24,11 +23,10 @@
 - **MinIO 权威存档**：会话工作区 / 记忆以 `{login_name}/{module}/{session_id}/`
   前缀在 turn 完成、驱逐、关闭时机增量归档（stage-out），创建/恢复前
   stage-in 镜像到节点本地暂存；`module` 为技能模块（模块隔离）。
-- **模块隔离与轮次保留**：各技能按 `SkillConfig.workspace_base_name` 划分独立
-  模块（`design-workspace` / `drawio-workspace` / `video-workspace` /
-  `h3-prompt-workspace`），工作区目录
+- **模块隔离与轮次保留**：三大技能按 `SkillConfig.workspace_base_name` 划分独立
+  模块（`design-workspace` / `drawio-workspace` / `video-workspace`），工作区目录
   （`{WORKSPACE_ROOT}/{module}/{sid}`）与 MinIO 存档 key 均按模块分层；每技能按
-  `retain_artifact_turns` 保留最近 N 轮产物（页面/流程图/H3 提示词 10 轮，视频 2 轮），
+  `retain_artifact_turns` 保留最近 N 轮产物（页面/流程图 10 轮，视频 2 轮），
   超额轮次的 TurnArtifact 与存储对象自动裁剪。
 - **预暖容器池（WarmPool）**：服务启动即预热 `WARM_POOL_SIZE` 个容器（默认 3），
   一会话一容器，启动亚秒级、崩溃完全隔离；池内 `pool_agent` 管理 oh 子进程
@@ -105,8 +103,7 @@ backend/
 │   │   └── <skill>/         # 各技能自包含：archiver + prompts + router + schemas
 │   │       ├── frontend/    # design-taste-frontend — 全工程 tar.gz 归档
 │   │       ├── drawio/      # drawio-skill — .drawio / .png / .svg 归档
-│   │       ├── hyperframes/ # hyperframes — videos/ zip 归档
-│   │       └── minimax_h3_prompt_writing/ # minimax-h3-prompt-writing — 全工作目录 tar.gz 归档
+│   │       └── hyperframes/ # hyperframes — videos/ zip 归档
 │   ├── routers/             # HTTP/WS 路由
 │   │   ├── sessions.py      # /v1/sessions REST CRUD + turns + artifacts + workspace
 │   │   ├── ws.py            # WS /v1/sessions/{sid}/ws 流式端点
@@ -119,7 +116,6 @@ backend/
 │   ├── README.md            # 本文档
 │   ├── API_DOCUMENTATION.md # 完整 API 文档
 │   ├── HYPERFRAMES_ARTIFACT_PIPELINE.md # hyperframes 产物归档管线
-│   ├── MINIMAX_H3_PROMPT_WRITING_INTEGRATION.md # H3 提示词改写模块接入指南（供其他后端）
 │   └── SKILL_BUNDLE_INJECTION.md # 技能 bundle 注入（Skill not found 修复方案）
 └── pyproject.toml           # hatchling 打包 + pytest 配置
 ```
@@ -206,6 +202,7 @@ pytest -v        # 需要 dev 依赖与可达的 PostgreSQL（自动建独立测
 | oh CLI | `OPENHARNESS_BIN` / `SKILLS_ROOT` / `GLOBAL_SETTINGS_PATH` | — | oh 路径 / 技能根 `/skills` / 全局 settings.json |
 | 安全 | `OPENHARNESS_DENY_NETWORK` | `true` | 禁止智能体访问外网，双层防护：容器侧经 pool_agent 写入 settings.json 的 `permission.denied_tools` / `denied_commands`（清单对齐 ppt_agent）；会话侧注入内网声明与安全要求（禁联网、禁编写/执行下载脚本，口径对齐 ppt_agent）。置 `false` 才放行；**内网生产部署保持默认** |
 | 池调度 | `POOL_QUEUE_SIZE` / `POOL_QUEUE_TIMEOUT` | `32` / `15` | 准入 FIFO 队列；`0` 关闭排队快速失败 `503` |
+| 统计 | `STATS_MODULES` | `design-taste-frontend,drawio-skill,hyperframes` | 分模块统计白名单（逗号分隔 session_type）：埋点与 `/v1/stats/overview`、`/v1/stats/daily` 只统计列表内模块（未列入完全不参与，含 totals 跨模块去重）；非法项忽略告警，全部非法回退默认 |
 | CORS | `CORS_ORIGINS` | 空 | 逗号分隔；空 = 不允许跨域 |
 
 ## 安全注意事项

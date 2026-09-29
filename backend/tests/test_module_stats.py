@@ -30,6 +30,7 @@ from datetime import date, datetime, time, timedelta, timezone
 
 from sqlalchemy import select
 
+from app.config import settings
 from app.db.models import (
     Conversation,
     ConversationTurn,
@@ -237,6 +238,99 @@ async def test_invalid_session_type_422(client):
         headers=HEADERS,
     )
     assert resp.status_code == 422
+
+
+# ── 统计白名单（STATS_MODULES）：未列入模块完全不参与统计 ────────────
+
+
+async def test_minimax_module_excluded_by_default(client, db_session):
+    """默认白名单（三设计模块）下，minimax-h3-prompt-writing 完全不参与统计。
+
+    覆盖三层口径：
+    - 埋点入口：该类型 session_type 返回 422（不被 schema 白名单接受）；
+    - 模块明细：/overview 不出现该类型模块行；
+    - totals：该模块的会话（含 login_name）不得影响跨模块去重的
+      actual_user_count 与任何合计计数（回归：totals 曾全表过滤导致泄漏）。
+    """
+    # 会话侧：产生一条 minimax 会话 + 一轮（带 login_name）
+    await _add_turn(
+        db_session,
+        SessionType.MINIMAX_H3_PROMPT_WRITING,
+        "alice",
+        _at(date(2026, 9, 1)),
+    )
+    # 点击侧：直接落一行脏数据（模拟白名单放开期间的历史埋点）
+    db_session.add(
+        ModuleAccessDaily(
+            day=date(2026, 9, 1),
+            session_type="minimax-h3-prompt-writing",
+            access_count=7,
+            active_user_count=1,
+        )
+    )
+    await db_session.commit()
+
+    # 埋点入口 422
+    resp = await client.post(
+        "/v1/stats/module-access",
+        json={"session_type": "minimax-h3-prompt-writing"},
+        headers=HEADERS,
+    )
+    assert resp.status_code == 422
+
+    data = await _overview(client)
+    assert len(data["modules"]) == 3
+    assert all(m["session_type"] != "minimax-h3-prompt-writing" for m in data["modules"])
+    assert data["totals"]["session_count"] == 0
+    assert data["totals"]["turn_count"] == 0
+    assert data["totals"]["access_count"] == 0
+    assert data["totals"]["active_user_count"] == 0
+    assert data["totals"]["actual_user_count"] == 0
+
+    daily = await _daily(client, days=7)
+    assert all(
+        m["session_type"] != "minimax-h3-prompt-writing"
+        for d in daily["daily"]
+        for m in d["by_module"]
+    )
+    assert daily["totals"]["actual_user_count"] == 0
+
+
+async def test_stats_modules_config_can_include_new_module(
+    client, db_session, monkeypatch
+):
+    """STATS_MODULES 纳入新模块后，埋点与聚合即时按白名单统计。"""
+    monkeypatch.setattr(
+        settings,
+        "stats_modules",
+        "design-taste-frontend,drawio-skill,hyperframes,minimax-h3-prompt-writing",
+    )
+
+    resp = await client.post(
+        "/v1/stats/module-access",
+        json={"session_type": "minimax-h3-prompt-writing"},
+        headers=HEADERS,
+    )
+    assert resp.status_code == 201
+    await _add_turn(
+        db_session,
+        SessionType.MINIMAX_H3_PROMPT_WRITING,
+        "alice",
+        _at(date(2026, 9, 1)),
+    )
+
+    data = await _overview(client)
+    assert len(data["modules"]) == 4
+    item = next(
+        m for m in data["modules"] if m["session_type"] == "minimax-h3-prompt-writing"
+    )
+    assert item["key"] == "minimax-h3-prompt-writing"  # 未知类型以完整值作展示 key
+    assert item["access_count"] == 1
+    assert item["active_user_count"] == 1
+    assert item["session_count"] == 1
+    assert item["turn_count"] == 1
+    assert data["totals"]["session_count"] == 1
+    assert data["totals"]["actual_user_count"] == 1
 
 
 async def test_missing_identity_401(client, db_session):

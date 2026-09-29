@@ -21,9 +21,6 @@ from app.plugins.base import SkillConfig, SkillInfo
 from app.plugins.frontend.prompts import SYSTEM_PROMPT as DESIGN_TASTE_SYSTEM_PROMPT
 from app.plugins.drawio.prompts import SYSTEM_PROMPT as DRAWIO_SYSTEM_PROMPT
 from app.plugins.hyperframes.prompts import SYSTEM_PROMPT as HYPERFRAMES_SYSTEM_PROMPT
-from app.plugins.minimax_h3_prompt_writing.prompts import (
-    SYSTEM_PROMPT as H3_PROMPT_WRITING_SYSTEM_PROMPT,
-)
 
 log = logging.getLogger(__name__)
 
@@ -88,8 +85,6 @@ def _register_builtins() -> None:
     from app.plugins.drawio.router import router as drawio_router
     from app.plugins.hyperframes import HyperframesArchiver
     from app.plugins.hyperframes.router import router as hyperframes_router
-    from app.plugins.minimax_h3_prompt_writing import H3PromptWritingArchiver
-    from app.plugins.minimax_h3_prompt_writing.router import router as h3_prompt_router
 
     # ── 前端设计 ──
     _register_plugin(
@@ -173,36 +168,6 @@ def _register_builtins() -> None:
         archiver=HyperframesArchiver,
         router=hyperframes_router,
         tags=["视频生成"],
-    )
-
-    # ── H3 提示词改写（MiniMax H3 视频生成前置能力，供其他前端/后端调用）──
-    _register_plugin(
-        name="minimax-h3-prompt-writing",
-        config=SkillConfig(
-            skill_dir="h3-prompt-writing",
-            # 与 session_type 一致（注册表键），skill_dir 指向 /skills 下的实际目录
-            skill_name="minimax-h3-prompt-writing",
-            display_name="MiniMax H3 提示词改写",
-            description="把多模态请求改写为 MiniMax H3 视频生成提示词"
-            "（T2VA / I2VA / FL2VA / L2VA / Ref2VA）",
-            default_permission_policy="full_auto",
-            extra_args=[
-                "--append-system-prompt",
-                H3_PROMPT_WRITING_SYSTEM_PROMPT,
-            ],
-            workspace_base_name="h3-prompt-workspace",
-            # 改写产物为纯文本提示词，保留最近 10 轮
-            retain_artifact_turns=10,
-        ),
-        info=SkillInfo(
-            type_name="minimax-h3-prompt-writing",
-            display_name="H3 提示词改写",
-            description="把文本 / 图片 / 视频 / 音频请求改写为 MiniMax H3 视频提示词",
-            icon="📝",
-        ),
-        archiver=H3PromptWritingArchiver,
-        router=h3_prompt_router,
-        tags=["H3 提示词"],
     )
 
 

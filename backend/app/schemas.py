@@ -22,6 +22,20 @@ MAX_TURN_TEXT_LEN = 32000
 
 class SessionCreateRequest(BaseModel):
     session_type: SessionType = Field(..., description="会话对应的设计技能类型")
+
+    @field_validator("session_type")
+    @classmethod
+    def _reject_deprecated_session_type(cls, v: SessionType) -> SessionType:
+        # minimax-h3-prompt-writing：能力已剥离至 VideoClaw（内嵌 OpenHarness 自建），
+        # 枚举成员仅为可读存量会话保留；创建会话在此显式拒绝（422），
+        # 避免落到 registry 缺项处变成 500。
+        if v is SessionType.MINIMAX_H3_PROMPT_WRITING:
+            raise ValueError(
+                "session_type 'minimax-h3-prompt-writing' 已废弃："
+                "该能力已剥离，请调用方自建 OpenHarness 服务"
+            )
+        return v
+
     # 前端 ExecutionPolicy 的两个值：full_auto（无值守）/ default（审批需客户端回复）。
     permission_policy: str = Field(default="full_auto", pattern="^(full_auto|default)$")
     extra_args: list[str] = Field(default_factory=list, max_length=50)
@@ -354,20 +368,22 @@ class SiteStatsResponse(BaseModel):
 # ── 分模块使用统计（module-usage-stats）────────────────────────────────
 
 class ModuleAccessRequest(BaseModel):
-    """模块访问埋点请求体：仅接受三个受支持模块的 session_type。"""
+    """模块访问埋点请求体：仅接受统计白名单内的 session_type。
+
+    白名单来自 ``STATS_MODULES`` 配置（``settings.stats_module_types``，
+    默认三设计模块）——未列入白名单的模块（如 minimax-h3-prompt-writing）
+    埋点返回 422，保证"配置排除即完全不统计"。
+    """
 
     session_type: SessionType = Field(..., description="模块对应的设计技能类型")
 
     @field_validator("session_type")
     @classmethod
     def _vet_session_type(cls, v: SessionType) -> SessionType:
-        allowed = {
-            SessionType.DESIGN_TASTE_FRONTEND,
-            SessionType.DRAWIO_SKILL,
-            SessionType.HYPERFRAMES,
-        }
-        if v not in allowed:
-            raise ValueError(f"不支持的模块: {v}")
+        from app.stats.aggregator import module_session_types
+
+        if v.value not in module_session_types():
+            raise ValueError(f"不支持的模块: {v.value}")
         return v
 
 

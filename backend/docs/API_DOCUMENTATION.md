@@ -1,4 +1,4 @@
-<!-- 最后更新：2026-09-24 -->
+<!-- 最后更新：2026-09-28 -->
 
 # Design Agent Backend — API 接口文档
 
@@ -62,7 +62,7 @@ FastAPI 标准结构：`{"detail": "..."}`；参数校验失败（`422`）时 `d
 | `design-taste-frontend` | UI 原型设计 |
 | `drawio-skill` | DrawIO 架构图设计 |
 | `hyperframes` | 宣传视频生成 |
-| `minimax-h3-prompt-writing` | MiniMax H3 视频提示词改写（暂无前端路由，供其他前端/后端 API 调用） |
+| `minimax-h3-prompt-writing` | **已废弃**（能力已剥离至 VideoClaw 项目；枚举仅为可读存量会话保留，创建会话不再支持） |
 
 **`TurnStatus`**：
 
@@ -749,14 +749,13 @@ Tag：`health`。**均豁免身份校验**（中间件直接放行）。
 
 ## 7. 插件路由（功能模块）
 
-由 `app/plugins/registry.py` 自动发现并挂载（`app/main.py` 遍历 `PLUGIN_REGISTRY`）。当前四个内置插件路由均为 **Demo 骨架**（占位实现，TODO 未对接 sessions 通用接口，前端请走 `/v1/sessions`）：
+由 `app/plugins/registry.py` 自动发现并挂载（`app/main.py` 遍历 `PLUGIN_REGISTRY`）。当前三个内置插件路由均为 **Demo 骨架**（占位实现，TODO 未对接 sessions 通用接口，前端请走 `/v1/sessions`）：
 
 | 前缀 | tags | 端点 |
 | --- | --- | --- |
 | `/ui` | 前端设计 | `POST /ui/create`（占位 `{"session_id": "placeholder-frontend", "status": "created"}`）、`GET /ui/templates`（`{"templates": []}`） |
 | `/drawio` | DrawIO 设计 | `POST /drawio/create`（占位）、`GET /drawio/templates`（`{"templates": []}`） |
 | `/video` | 视频生成 | `POST /video/create`（占位）、`GET /video/templates`（`{"templates": []}`） |
-| `/h3-prompt` | H3 提示词 | `POST /h3-prompt/create`（占位）、`GET /h3-prompt/modes`（`{"modes": ["T2VA", "I2VA", "FL2VA", "L2VA", "Ref2VA"]}`） |
 
 ---
 

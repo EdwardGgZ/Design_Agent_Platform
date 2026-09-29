@@ -11,7 +11,6 @@ const SKILL_NAME_ZH: Record<string, string> = {
   // 通用辅助技能
   'read-document': '文档解析技能',
   icons: '图标辅助技能',
-  'h3-prompt-writing': '提示词辅助技能',
   docs: '文档辅助技能',
   // hyperframes 子技能：统一归入「视频生成技能」，不暴露具体子技能名
   'embedded-captions': '视频生成技能',

@@ -8,8 +8,12 @@
 from pathlib import Path
 from typing import Any
 
+import logging
+
 from pydantic import BaseModel, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+logger = logging.getLogger(__name__)
 
 
 class ModelEntry(BaseModel):
@@ -130,6 +134,14 @@ class Settings(BaseSettings):
     # **默认为空 = 无人可读**（默认拒绝），避免任一登录用户枚举全站产量。
     admin_login_names: str = ""
 
+    # ── 分模块统计（module-usage-stats）──
+    # 统计模块白名单（逗号分隔的 session_type 值）：埋点入口
+    # （POST /v1/stats/module-access）与聚合读取（/v1/stats/overview、
+    # /v1/stats/daily）只统计 / 只接受列表内的模块，未列入的模块完全不
+    # 参与统计（含 totals 跨模块去重）。仅接受 SessionType 合法值：
+    # 非法项忽略并告警；全部非法时回退默认三设计模块。
+    stats_modules: str = "design-taste-frontend,drawio-skill,hyperframes"
+
     # ── 会话日志流 ──
     # 每会话内存日志队列上限（近似 maxlen）
     log_stream_maxlen: int = 5000
@@ -230,6 +242,40 @@ class Settings(BaseSettings):
 
     # --- CORS ---
     cors_origins: str = ""
+
+    # ── 统计白名单辅助 ──
+
+    @property
+    def stats_module_types(self) -> tuple[str, ...]:
+        """解析后的统计模块白名单（去空白、去重、保序）。
+
+        逐项校验必须是 SessionType 合法值：非法项忽略并告警（配置打错字
+        不至于让整个统计失效）；全部非法时回退默认三设计模块。
+        每次调用实时读取字段，便于单测 monkeypatch 覆盖。
+        """
+        from app.db.models import SessionType  # 局部导入避免配置层反向依赖模型层
+
+        valid = {m.value for m in SessionType}
+        out: list[str] = []
+        for raw in self.stats_modules.split(","):
+            name = raw.strip()
+            if not name:
+                continue
+            if name not in valid:
+                logger.warning(
+                    "STATS_MODULES 含非法 session_type=%s（忽略，合法值见 SessionType）", name
+                )
+                continue
+            if name not in out:
+                out.append(name)
+        if not out:
+            logger.warning("STATS_MODULES 解析结果为空，回退默认三设计模块")
+            return (
+                "design-taste-frontend",
+                "drawio-skill",
+                "hyperframes",
+            )
+        return tuple(out)
 
     # ── 模型网关辅助 ──
 
