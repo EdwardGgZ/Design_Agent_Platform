@@ -2,21 +2,21 @@
 # =============================================================================
 # Design Agent Platform 一键启停
 #
-# 按依赖顺序拉起三个 compose 栈（共 6 个容器）：
-#   ① docker-compose.yml            postgres / minio / backend / 老前端(5175)
-#   ② design-ui-frontend/           新前端(5176)
-#   ③ docker-compose-gateway.yml    网关(8848)
+# 按依赖顺序拉起两个 compose 栈（共 6 个容器）：
+#   ① docker-compose.yml            postgres / minio / backend /
+#                                    老前端(5175) / 新前端(5176)
+#   ② docker-compose-gateway.yml    网关(8848)
 #
-# 顺序不是随便定的 —— 新前端的 compose 声明了「加入 design-agent-platform_default
-# 网络，但我不创建它」（external: true）。平台栈没先起，网络不存在，它会直接
-# 报 network not found 拒绝启动，不是起来了再报错。
+# 新前端已并入平台主栈（ui-frontend 服务），compose 按 depends_on 保证
+# backend 先创建、nginx -t 能解析到 backend 名。design-ui-frontend/ 下那份
+# compose 仅用于服务器独立/离线部署，与主栈互斥，日常启停不用它。
 # 网关放最后：它不认 docker 网络，只认宿主机端口（host.docker.internal），
 # 前端没起时它返 502 而已，前端一起来自动就通。
 #
 # 用法：
 #   ./start.sh              按顺序启动（已在运行的容器不动）
 #   ./start.sh recreate     同上，但强制重建容器（改过 compose / 挂载后用它）
-#   ./start.sh down         全部停止（反序）
+#   ./start.sh down         全部停止
 #   ./start.sh restart      = down + up
 #   ./start.sh status       查看 6 个容器状态 + 前端产物自检
 #   ./start.sh logs [容器]   跟踪日志，不给名字默认跟网关
@@ -28,7 +28,6 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 COMPOSE_PLATFORM="docker-compose.yml"
-COMPOSE_UI="design-ui-frontend/docker-compose.yml"
 COMPOSE_GATEWAY="docker-compose-gateway.yml"
 
 # 全部容器都有固定 container_name，可直接按名字查/操作
@@ -53,8 +52,7 @@ dc() {  # dc <compose文件> <compose 子命令...>
   docker compose -f "$file" "$@"
 }
 
-# 等容器进入 running（最多 60 秒）。后端必须先就绪：新前端的 entrypoint 会先
-# 跑 nginx -t 预检，解析不到 backend 这个名字它直接拒绝启动。
+# 等容器进入 running（最多 60 秒）。后端先就绪再起网关，链路更稳。
 wait_running() {
   local name="$1" waited=0
   printf '    等待 %s' "$name"
@@ -86,14 +84,11 @@ check_frontends() {
 up() {
   docker info >/dev/null 2>&1 || { warn "docker 没在运行"; exit 1; }
 
-  info "① 平台栈：postgres / minio / backend / 老前端(5175)"
+  info "① 平台栈：postgres / minio / backend / 老前端(5175) / 新前端(5176)"
   dc "$COMPOSE_PLATFORM" up -d "$@"
   wait_running design-agent-backend
 
-  info "② 新前端：UI 原型(5176)"
-  dc "$COMPOSE_UI" up -d "$@"
-
-  info "③ 网关(8848)"
+  info "② 网关(8848)"
   dc "$COMPOSE_GATEWAY" up -d "$@"
 
   echo
@@ -109,12 +104,11 @@ up() {
 }
 
 down() {
-  # 反序停：先撤最外层的入口，再撤依赖别人的
+  # 先撤入口网关，再撤平台栈（含两个前端）
   info "① 停网关";   dc "$COMPOSE_GATEWAY" down
-  info "② 停新前端"; dc "$COMPOSE_UI" down
-  info "③ 停平台栈"; dc "$COMPOSE_PLATFORM" down
+  info "② 停平台栈"; dc "$COMPOSE_PLATFORM" down
   echo
-  warn "注意：oh-pool-* 容器不在这三份 compose 里 —— 它们是 backend 通过"
+  warn "注意：oh-pool-* 容器不在这两份 compose 里 —— 它们是 backend 通过"
   warn "docker.sock 自己拉起来的，上面的 down 清不掉，要单独 docker rm -f"
   warn "另外本脚本从不加 -v：./data/postgres 是数据库本体，删了就没了"
 }

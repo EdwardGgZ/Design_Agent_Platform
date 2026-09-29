@@ -1,9 +1,13 @@
 # =============================================================================
-# UI 原型设计前端 —— 独立部署栈
+# UI 原型设计前端 —— 独立部署栈（服务器/离线交付专用）
 #
-# 本文件只起一个无状态 nginx：浏览器请求由它同源反代到既有后端
-# （SESSION_HOST:SESSION_PORT，见 nginx.conf.template）。本栈不含任何后端服务，
-# 也不创建容器池 —— 它只是把已经存在的后端接到一个新的入口前缀下。
+# 日常开发已并入平台主栈（根目录 docker-compose.yml 的 ui-frontend 服务，
+# docker compose up -d 一起拉起）。本文件仅用于目标服务器：只起一个无状态
+# nginx，把已存在的后端接到 /design_ui/ 入口前缀下，不含任何后端服务、
+# 不创建容器池。
+#
+# ⚠️ 与主栈的 ui-frontend 同名容器同端口，二者互斥 —— 用本文件前先：
+#   docker compose -f docker-compose.yml stop ui-frontend
 #
 # 前置条件：
 #   1. 镜像已构建并载入（在**有网 + 有源码**的构建机上做，服务器上做不了）：
@@ -42,8 +46,8 @@ services:
       SESSION_PORT: ${SESSION_PORT:-8001}
     volumes:
       # 开发调试：dist 在容器外构建（npm run build），挂载后改代码即生效，
-      # 无需重建镜像 —— 与平台栈的 design-frontend 服务（docker-compose.yml
-      # 第 176-178 行）保持一致的做法，否则两个前端只有主前端能热更。
+      # 无需重建镜像 —— 与平台主栈 ui-frontend 服务的做法一致，
+      # 否则两个前端只有主前端能热更。
       # ⚠️ 宿主机上 ./dist 必须已存在（先跑 npm run build）；不存在时 Docker
       # 会建一个空目录挂进去，表现是整个站点白屏。
       - ./dist:/usr/share/nginx/html

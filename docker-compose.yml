@@ -194,3 +194,26 @@ services:
     ports:
       - "5175:80"
     restart: unless-stopped
+
+  # ---- 新前端（UI 原型 /design_ui/ 入口，同源反代 backend :8001）----
+  # 开发/自build机场景随本栈一起启停：docker compose up -d 一条命令即可。
+  # design-ui-frontend/docker-compose.yml 保留用于服务器独立/离线部署
+  # （只接既有后端、不起平台服务）。⚠️ 两处定义同名容器同端口，互斥 ——
+  # 用独立那份前先 `docker compose stop ui-frontend`。
+  ui-frontend:
+    image: design-agent-ui-frontend:latest
+    container_name: design-ui-frontend
+    environment:
+      SESSION_HOST: ${SESSION_HOST:-backend}
+      SESSION_PORT: ${SESSION_PORT:-8001}
+    volumes:
+      # 与 design-frontend 同做法：dist 在容器外构建（npm run build）后挂载热更，
+      # 改 nginx 模板 restart 容器即生效，均无需重建镜像
+      - ./design-ui-frontend/dist:/usr/share/nginx/html
+      - ./design-ui-frontend/nginx.conf.template:/etc/nginx/templates/app.conf.template:ro
+    depends_on:
+      - backend
+    ports:
+      # 网关 nginx/gateway.conf 的 location /design_ui/ 指向此端口
+      - "${UI_PORT:-5176}:80"
+    restart: unless-stopped
