@@ -750,6 +750,10 @@ class SessionSupervisor(TurnHandler):
                     f"后端启动期间退出（退出码={code}）{detail}"
                 )
             if event.type == "ready":
+                # oh 回报的 model 必须等于会话请求的 --model，不一致写告警
+                # （池容器按 settings.json 取模型，profile.last_model 脏值会静默
+                # 压过目标模型，见 app/pool/agent.py::_write_oh_settings）。
+                await self._warn_model_mismatch(live, event.state)
                 # 排出 ``ready`` 之后的启动事件爆发（state_snapshot、
                 # tasks_snapshot…）。每个事件短暂带超时等待（非纯
                 # 非阻塞排空），消除竞态：reader task 在高负载下尚未
@@ -770,6 +774,10 @@ class SessionSupervisor(TurnHandler):
                         # 将其放回队列尾部而非丢弃。
                         await live.adapter.events.put(extra)
                         break
+                    if extra.type == "state_snapshot":
+                        # 启动爆发里的 state 快照同样校验（ready 与快照间隔内
+                        # oh 可能又解析了一次模型）。
+                        await self._warn_model_mismatch(live, extra.state)
                 # 启动排空完成即就绪：运行时（pump_ready / stream_turn 就绪泵）
                 # 直接读标志（ready 事件已被本处消费）。
                 live.ready = True

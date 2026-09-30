@@ -953,6 +953,9 @@ def _build_control_app() -> FastAPI:
             # 3) 归档成功后才清理工作区与容器私有副本
             await _reset_oh_cwd(session_id, session_type)
             await _reset_requirement_docs(session_id, session_type)
+            # 配置残留也要清：否则容器回池后，下一个会话靠 settings.json 里上一
+            # 会话 /model 留下的 last_model 启动（见 _clear_oh_last_model）。
+            _clear_oh_last_model()
 
             # 关闭所有 WS 连接
             for ws in list(_ws_clients):
@@ -989,6 +992,7 @@ def _build_control_app() -> FastAPI:
 
             await _reset_oh_cwd(session_id, _pod_state.get("session_type", ""))
             await _reset_requirement_docs(session_id, _pod_state.get("session_type", ""))
+            _clear_oh_last_model()
 
             for ws in list(_ws_clients):
                 try:
@@ -1332,13 +1336,39 @@ def _strip_gateway_args(args: list[str]) -> list[str]:
     return out
 
 
-def _write_oh_settings(model_name: str | None = None) -> None:
+# oh 在池容器内的全局配置（容器无持久卷，每次激活按需重写）
+_OH_SETTINGS_PATH = Path("/root/.openharness/settings.json")
+
+# settings.json 里平台托管的唯一 profile 名（所有网关共用一套 openai 兼容配置）
+_OH_PROFILE = "openai-compatible"
+
+
+def _env_number(name: str, default: float) -> float:
+    """读数值型 openharness 调优 env，空值/非法值回退默认。
+
+    compose 以 ``OPENHARNESS_TIMEOUT=${OPENHARNESS_TIMEOUT:-}`` 透传，.env 没填就是
+    空串：直接 float("") / int("") 抛 ValueError 会让整个“写 settings.json”流程
+    失败（会话激活不起来）。留空等价于“用内置默认”，不是错误。
+    """
+    raw = (os.getenv(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        return float(raw)
+    except ValueError:
+        logger.warning("环境变量 %s=%r 不是数值，回退默认 %s", name, raw, default)
+        return default
+
+
+def _write_oh_settings(
+    model_name: str | None = None, cfg_path: Path = _OH_SETTINGS_PATH
+) -> None:
     """生成/修正 oh 的 settings.json（容器无持久卷，重建后自动恢复）。
 
     配了 ``MODELS`` 注册表时（即 ``MODEL_GATEWAYS`` 存在）：settings.json 是网关
     **唯一事实源**。``MODEL_GATEWAYS`` 携带全量注册表（每模型独立
     base_url/api_key/api_format），本函数按目标模型写「当前 profile」的
-    base_url/api_format/default_model 与全量 allowed_models，凭据写
+    base_url/api_format/default_model/last_model 与全量 allowed_models，凭据写
     credentials.json。会话激活（``_start_oh``）与运行中切换（控制端点
     ``/model-gateway``）都调用它 —— 即「按需重写文件」，**oh 进程不重启**，
     随后由 ``/model`` 命令触发 oh 进程内重建 API 客户端。
@@ -1349,7 +1379,6 @@ def _write_oh_settings(model_name: str | None = None) -> None:
 
     model_name 为目标模型；None 时取注册表首项 / env 首项。
     """
-    cfg_path = Path("/root/.openharness/settings.json")
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
     try:
         cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
@@ -1380,16 +1409,16 @@ def _write_oh_settings(model_name: str | None = None) -> None:
     # API 超时：oh 默认 30s（Settings.timeout），对内网慢模型不够（skill 加载后
     # prompt 变大 + thinking 模型首 token 延迟）→ 客户端读超时 → "API error"；
     # 放宽到 600s。无条件写入（幂等），不依赖网关配置是否齐全。
-    cfg["timeout"] = float(os.getenv("OPENHARNESS_TIMEOUT", "600"))
+    cfg["timeout"] = _env_number("OPENHARNESS_TIMEOUT", 600.0)
 
     # 上下文窗口 / auto-compact 阈值：非 Claude 模型 context_window_tokens=None
     # 时 oh 回退保守默认 200K，阈值随之算成 ~167K，远超 Qwen 实际 128K 窗口
     # ——长对话会在 auto-compact 触发前先撞 context length exceeded。显式声明
     # 窗口 + 提前压缩阈值，让长对话自动压缩而非报错。无条件写入（幂等）；
     # env 名与 oh 原生 _apply_env_overrides 一致，值由 manager 从 .env 统一透传。
-    cfg["context_window_tokens"] = int(os.getenv("OPENHARNESS_CONTEXT_WINDOW_TOKENS", "128000"))
+    cfg["context_window_tokens"] = int(_env_number("OPENHARNESS_CONTEXT_WINDOW_TOKENS", 128000))
     cfg["auto_compact_threshold_tokens"] = int(
-        os.getenv("OPENHARNESS_AUTO_COMPACT_THRESHOLD_TOKENS", "110000")
+        _env_number("OPENHARNESS_AUTO_COMPACT_THRESHOLD_TOKENS", 110000)
     )
 
     # 禁外网规则无条件合并（须在下方网关未配置的 early return 之前）：
@@ -1406,13 +1435,21 @@ def _write_oh_settings(model_name: str | None = None) -> None:
     if not model:
         return
 
-    prof = cfg.setdefault("profiles", {}).setdefault("openai-compatible", {})
+    # last_model MUST 与 default_model 一起写成目标模型：oh 取当前模型的优先级是
+    # 「profile.last_model → profile.default_model」（OpenHarness config/settings.py::
+    # ProviderProfile.resolved_model / Settings.materialize_active_profile），顶层
+    # flat ``model`` 在 load_settings 阶段并不参与这一层决策。容器复用（停用后不清
+    # 配置文件）或同网关切换后重建时，上一会话 /model 落盘的脏 last_model 会
+    # **静默压过**本轮目标模型 —— 界面显示默认模型、请求实际打到同网关的另一个
+    # 模型（URL/凭据相同，故不报错，只能从计费与回答风格发现）。
+    prof = cfg.setdefault("profiles", {}).setdefault(_OH_PROFILE, {})
     prof.update({
         "label": "OpenAI-Compatible API",
         "provider": "openai",
         "api_format": api_format,
         "auth_source": "openai_api_key",
         "default_model": model,
+        "last_model": model,
         "allowed_models": models,
     })
     cfg.update({
@@ -1420,8 +1457,7 @@ def _write_oh_settings(model_name: str | None = None) -> None:
         "model": model,
         "api_format": api_format,
         "provider": "openai",
-        "active_profile": "openai-compatible",
-        "last_model": model,
+        "active_profile": _OH_PROFILE,
     })
     if base_url:
         prof["base_url"] = base_url
@@ -1455,6 +1491,41 @@ def _write_oh_settings(model_name: str | None = None) -> None:
     # settings 模式：凭据随网关一起切换（文件为权威，不依赖容器 env 的单值 key）
     if entries:
         _write_credentials(api_key)
+
+
+def _clear_oh_last_model(cfg_path: Path = _OH_SETTINGS_PATH) -> bool:
+    """抹掉 settings.json 各 profile 的 last_model（容器停用 / 重置时）。
+
+    last_model 是「本容器上一次真正跑的是哪个模型」的容器级残留，而 oh 取当前
+    模型时它的优先级高于 default_model（见 _write_oh_settings 内的说明）。会话
+    激活虽然会按目标模型重写两者，但停用时一并清掉才能让「容器复用 = 干净起点」
+    真正成立，也便于人工进容器排查时不被脏值误导。
+
+    失败只告警不抛出：停用流程不能因配置清理失败而上报 5xx（会让 manager 转而
+    重建容器）。返回是否实际清了至少一项。
+    """
+    try:
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    except Exception:
+        return False
+    if not isinstance(cfg, dict):
+        return False
+    profiles = cfg.get("profiles")
+    if not isinstance(profiles, dict):
+        return False
+    cleared = False
+    for prof in profiles.values():
+        if isinstance(prof, dict) and prof.pop("last_model", None) is not None:
+            cleared = True
+    if not cleared:
+        return False
+    try:
+        cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+        logger.info("容器停用：已清除 settings.json 各 profile 的 last_model")
+    except Exception as exc:
+        logger.warning("清除 last_model 失败：%s", exc)
+        return False
+    return True
 
 
 async def main():
