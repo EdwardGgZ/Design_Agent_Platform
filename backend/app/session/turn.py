@@ -223,11 +223,47 @@ class TurnHandler:
                     return "后端进程意外退出"
                 if event.type == "ready":
                     live.ready = True
+                    await self._warn_model_mismatch(live, event.state)
                     return None
                 if event.type == "error":
                     return _oh_error_zh(event.message) or "后端启动失败"
                 # ready 前的其他事件（delta/tool 等）不应出现；忽略并继续等待
             return None
+    
+        async def _warn_model_mismatch(
+            self, live: LiveSession, state: dict[str, Any] | None
+        ) -> None:
+            """比对 oh 回报的 model 与会话请求的 ``--model``，不一致只记告警。
+
+            背景：池容器把 settings.json 当网关唯一事实源，而 oh 取当前模型的优先级
+            是「profile.last_model → profile.default_model」。容器复用等场景下，上一
+            会话留下的脏 last_model 会静默压过本轮目标模型（同网关多模型时 URL/凭据
+            相同、请求不报错，只能从计费与回答风格发现）。“界面选的模型 ==
+            实际调用的模型”是产品不变式，此处把它变成可排查的日志：
+
+              - 会话激活：ready / 启动事件爆发里的 state 快照；
+              - 运行中切模：``/model`` 回显里的 state_snapshot（切换未落地时报警）。
+
+            只告警不改显示、不打断轮次（不能因一个字段不一致而把正常会话推入失败）；
+            未配 MODELS 注册表时跳过（那时 ``--model`` 可能是 alias，两边注定不等）。
+            """
+            if not settings.effective_models:
+                return
+            requested = self._current_model(live)
+            reported = str((state or {}).get("model") or "").strip()
+            if not requested or not reported:
+                return
+            if reported.lower() == requested.lower():
+                return
+            message = (
+                f"模型不一致：会话请求 --model={requested}，oh 实际生效={reported}"
+                "（容器 settings.json 的 profile.last_model 可能残留上一会话的模型）"
+            )
+            log.warning("%s (sid=%s)", message, live.sid)
+            try:
+                await log_stream.log_event(str(live.sid), "warn", message)
+            except Exception:  # noqa: BLE001 — 告警不得影响轮次
+                pass
     
         async def _drain_command_echo(self, live: LiveSession, deadline: float) -> bool:
             """排空斜杠命令自身的回显帧，直到该命令所在 turn 的 ``line_complete``。
@@ -265,6 +301,10 @@ class TurnHandler:
                     return False
                 if event.type == "line_complete":
                     return True
+                if event.type in ("ready", "state_snapshot"):
+                    # 命令回显里带的模型快照是「切换是否真落地」的权威信号：
+                    # /model 被 oh 拒（如模型不在 allowed_models）时，这里就会报不一致。
+                    await self._warn_model_mismatch(live, event.state)
 
         async def _handle_model_switch(
             self, live: LiveSession, text: str, *, db: AsyncSession
