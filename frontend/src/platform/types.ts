@@ -246,12 +246,6 @@ export interface AgentDescriptor {
   status: AgentStatus;
   /** 路由路径（/video、/ui、/drawio）。 */
   route: string;
-  /**
-   * 已拆分到独立应用的能力域：本应用不再承载它的页面与路由。
-   * 主页卡片照常渲染（标题/描述/图标/配色不变），但点击直接离开本应用跳到该地址；
-   * 路由表与个人空间 tab 均跳过带此字段的能力域。
-   */
-  externalUrl?: string;
   /** 映射到后端 SessionType 枚举值，由路由自动确定，不可用户选择。 */
   sessionType: string;
   theme: AgentTheme;
