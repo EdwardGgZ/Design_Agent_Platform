@@ -209,7 +209,7 @@ services:
   # （只接既有后端、不起平台服务）。⚠️ 两处定义同名容器同端口，互斥 ——
   # 用独立那份前先 `docker compose stop ui-frontend`。
   ui-frontend:
-    image: design-agent-ui-frontend:latest
+    image: design-agent-frontend:latest
     container_name: design-ui-frontend
     environment:
       SESSION_HOST: ${SESSION_HOST:-backend}
