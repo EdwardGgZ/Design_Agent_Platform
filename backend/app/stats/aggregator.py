@@ -46,6 +46,7 @@ from app.db.models import (
     ModuleAccessUserMark,
     SessionType,
 )
+from app.stats.queries import has_artifact_clause
 
 # 归日时区（用户确认固定值）。中国全境无夏令时，固定 UTC+8 等价且无歧义。
 _TZ = timezone(timedelta(hours=8))
@@ -235,9 +236,10 @@ async def aggregate_window(
                 Conversation.login_name,
                 Conversation.user_name,
                 ConversationTurn.started_at,
-                # 是否有产物元数据：SQL NULL 与 JSON "null" 均返回 NULL/假；
-                # 被裁剪轮（stub，storage_key=None）为真 —— 成果按每轮计数。
-                func.json_typeof(ConversationTurn.artifacts) != "null",
+                # 是否有产物元数据：以「artifacts 含 filename 键」为单一口径
+                # （见 stats.queries.has_artifact_clause）—— 同时排除 JSON null 纯聊天轮
+                # 与历史脏存根 {storage_key:null}；被裁剪的真实产物轮仍计数。
+                has_artifact_clause(),
             )
             .select_from(ConversationTurn)
             .join(Conversation, ConversationTurn.conversation_id == Conversation.id)
@@ -370,7 +372,7 @@ async def cumulative_artifact_counts(db: AsyncSession) -> dict[str, int]:
             )
             .select_from(ConversationTurn)
             .join(Conversation, ConversationTurn.conversation_id == Conversation.id)
-            .where(func.json_typeof(ConversationTurn.artifacts) != "null")
+            .where(has_artifact_clause())
             .group_by(Conversation.session_type)
         )
     ).all()
