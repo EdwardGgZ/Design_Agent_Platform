@@ -34,6 +34,8 @@ services:
   # ---- MinIO（对象存储）----
   # bucket `design-agent` 内按 {login_name}/{module}/{session_id}/ 组织会话数据
   # （module = 技能模块：design-workspace / drawio-workspace / video-workspace，模块隔离）
+  # 注：产物预览/下载由 backend 容器内网代理（S3_ENDPOINT=minio:9000），浏览器不直连；
+  # 下方端口发布仅供开发/运维在浏览器 MinIO Console 浏览桶内对象，外网部署需去掉。
   minio:
     image: minio/minio:latest
     container_name: openharness-minio
@@ -44,6 +46,12 @@ services:
       TZ: Asia/Shanghai
     volumes:
       - ./data/minio:/data
+    ports:
+      # Console（浏览器访问 http://<host>:19001，登录用 MINIO_ACCESS_KEY/SECRET_KEY）；
+      # 不用默认 9000/9001 —— 开发机上其他项目的 minio 容器（如 ppt-minio）常占这两个口
+      - "${MINIO_CONSOLE_PORT:-19001}:9001"
+      # S3 API（mc / aws-cli 等工具直连用；仅需浏览器 Console 浏览时可删）
+      - "${MINIO_S3_PORT:-19000}:9000"
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
       interval: 5s
