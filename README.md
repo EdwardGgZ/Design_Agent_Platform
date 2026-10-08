@@ -265,7 +265,7 @@ curl -s -X POST -H "X-User-Login-Name: <login>" -H "Content-Type: application/js
 
 ### 按日读取：`GET /v1/stats/daily?days=n`
 
-查询最近 n 日，**响应先给区间总数、再给逐日详情**（`daily` 按日期升序）：
+查询最近 n 日，**响应先给区间总数、再给逐日详情**（`daily` **按日期降序**，最近的一天在前）：
 
 ```bash
 curl -s -H "X-User-Login-Name: <login>" \
@@ -284,17 +284,31 @@ curl -s -H "X-User-Login-Name: <login>" \
   },
   "daily": [
     {
-      "date": "2026-08-26",
+      "date": "2026-09-01",
       "totals": {"access_count": 10, "session_count": 4, "turn_count": 25, "artifact_count": 18, "active_user_count": 8, "actual_user_count": 3},
       "by_module": [
         {"key": "ui", "session_type": "design-taste-frontend", "access_count": 5, "session_count": 2, "turn_count": 12, "artifact_count": 9, "active_user_count": 4, "actual_user_count": 2}
+      ],
+      "by_user": [
+        {"login_name": "alice", "user_name": "张三", "session_count": 2, "turn_count": 12, "artifact_count": 9,
+         "by_module": [
+           {"key": "ui", "session_type": "design-taste-frontend", "session_count": 2, "turn_count": 12, "artifact_count": 9}
+         ]}
       ]
+    },
+    {
+      "date": "2026-08-31",
+      "totals": {"access_count": 9, "session_count": 3, "turn_count": 20, "artifact_count": 15, "active_user_count": 7, "actual_user_count": 2},
+      "by_module": [],
+      "by_user": []
     }
   ]
 }
 ```
 
-- `days` 默认 7、上限 1000（超过按 1000 处理，不报错）；`daily` 恰好含 n 天，无数据的日期各项为 0。
+- `days` 默认 7、上限 1000（超过按 1000 处理，不报错）；`daily` 恰好含 n 天、**按日期降序**（最近在前），无数据的日期各项为 0、`by_user` 为空数组。
+- **`by_user`（逐用户下钻）**：每个日期内部再按用户拆分，给该用户当天的 `session_count` / `turn_count` / `artifact_count`（跨模块汇总 + `by_module` 分模块）。⚠️ **只含会话侧三项** —— 访问数 `access_count` / 活跃量 `active_user_count` 是按「日 × 模块」聚合的点击侧数字、**不落 `login_name`**（见「埋点」小节），无法归到具体用户，故不出现在 `by_user`。空 `login_name` 计入模块总量但不进 `by_user`。用户按活动量（轮次/会话/成果）倒序。
+- **历史可回溯性（含新加指标）**：`session_count` / `turn_count` / `artifact_count` 均在**查询时实时**从 `conversations` / `conversation_turns` 原始表聚合，**无快照表**；因此**后加的指标也能立即统计到历史数据**，无需回填 —— 只要原始行还在即可。反之，`access_count` / `active_user_count` 只在埋点写入时增量累计、不回溯，埋点上线前无数据。`artifact_count` 尤其如此：它读的是轮次一直就在写的 `conversation_turns.artifacts` 列（早于该指标存在），加指标后即可统计此前生成的产物（软删除 / 会话终结会整体清空 `artifacts`、此类轮次不计）。
 - **`artifact_count`（成果数）**：`conversation_turns.artifacts` 有值的轮次行数（一轮恰好一个产物，按 `started_at` 归日）。**三模块均按每轮计数**：产物裁剪（视频 retain=1）只删存储对象并把 `storage_key` 置 None，其余元数据保留（"该轮曾生成产物"可考，artifacts 仍非空）；轮次历史 / 下载按 `storage_key` 判定现役产物，前端仍只展示最新一轮。软删除 / 会话终结整体清空 artifacts，该会话不再计入（成果已删的自然语义）。⚠️ Python `None` 在 JSON 列落库为 JSON `null`（非 SQL NULL），统计用 `json_typeof(artifacts) != 'null'` 统一排除两种 null。
 - **实时聚合，无快照表**：每次请求直接从 `module_access_daily` / `module_access_user_mark` / `conversations` / `conversation_turns` 聚合 —— **没有刷新端点、没有定时任务**，数据永远与原始表一致（新增数据无需任何操作即刻可见）。
 - **查询量与天数无关**：窗口内一次性取数（访问 / 会话 / 轮次各 1 条查询）后在应用侧按「日期 × 模块」分桶，而非一天一天查。访问侧按 `day` 主键范围扫描，代价与点击次数无关。

@@ -41,6 +41,8 @@ from app.schemas import (
     StatsRange,
     StatsTotals,
     StatsWindowTotals,
+    UserDailyStatsItem,
+    UserModuleStatsItem,
 )
 from app.stats.aggregator import (
     PLATFORM_KEY,
@@ -70,6 +72,52 @@ def _module_keys() -> dict[str, str]:
     作为 key（前端按 key 区分模块，值稳定即可）。
     """
     return {st: _KNOWN_KEYS.get(st, st) for st in module_session_types()}
+
+
+def _build_by_user(
+    day_users: dict, module_keys: dict[str, str]
+) -> list[UserDailyStatsItem]:
+    """把某日的会话侧用户明细转成 ``by_user``（跨模块汇总 + 分模块）。
+
+    仅含会话 / 轮次 / 成果：点击侧（访问 / 活跃）按 (日 × 模块) 聚合、
+    不落 ``login_name``，无法归人，因此不出现在用户下钻中。分模块按
+    白名单模块固定顺序；用户按 (轮次, 会话, 成果) 倒序、同序按
+    ``login_name`` 升序，保证输出稳定。
+    """
+    items: list[UserDailyStatsItem] = []
+    for login_name, info in day_users.items():
+        by_module: list[UserModuleStatsItem] = []
+        tot_s = tot_t = tot_a = 0
+        for session_type in module_keys:  # 白名单模块固定顺序
+            m = info["modules"].get(session_type)
+            if not m:
+                continue
+            by_module.append(
+                UserModuleStatsItem(
+                    key=module_keys[session_type],
+                    session_type=session_type,
+                    session_count=m["session_count"],
+                    turn_count=m["turn_count"],
+                    artifact_count=m["artifact_count"],
+                )
+            )
+            tot_s += m["session_count"]
+            tot_t += m["turn_count"]
+            tot_a += m["artifact_count"]
+        items.append(
+            UserDailyStatsItem(
+                login_name=login_name,
+                user_name=info.get("user_name"),
+                session_count=tot_s,
+                turn_count=tot_t,
+                artifact_count=tot_a,
+                by_module=by_module,
+            )
+        )
+    items.sort(
+        key=lambda u: (-u.turn_count, -u.session_count, -u.artifact_count, u.login_name)
+    )
+    return items
 
 # ?days= 的默认值与上限（默认 7、上限 1000，超限按 1000 处理而非报错）。
 DEFAULT_DAYS = 7
@@ -168,10 +216,14 @@ async def stats_daily(
     user: GuipUserInfo = Depends(get_guip_user_info),
     db: AsyncSession = Depends(get_db),
 ) -> StatsDailyResponse:
-    """最近 n 日的按日统计：**先区间总数，后逐日详情**（daily 按日期升序）。
+    """最近 n 日的按日统计：**先区间总数，后逐日详情**（daily 按日期降序）。
 
     ``days`` 默认 7、上限 1000（超限按 1000 处理）。无数据的日期为 0，
-    ``daily`` 恰好含 n 天。
+    ``daily`` 恰好含 n 天；**逐日从最近（今天）排到最早**。
+
+    每个日期内部除了 ``by_module``（模块维度、含访问/活跃），还给出
+    ``by_user``（逐用户下钻，**仅会话侧**：会话/轮次/成果）—— 访问/活跃
+    是按 (日 × 模块) 聚合、不落 ``login_name``，无法归到具体用户。
 
     每次请求实时聚合（无快照表）：窗口内一次性取数后在 Python 侧分桶，
     查询量与天数无关。``actual_user_count`` **不可加** —— 区间总数对整窗重新
@@ -185,7 +237,8 @@ async def stats_daily(
     module_keys = _module_keys()
 
     daily: list[DailyStatsItem] = []
-    for offset in range(span):
+    # 逆序输出：从最近（今天）排到最早。逐日桶本身与顺序无关（按日期取值）。
+    for offset in range(span - 1, -1, -1):
         day = start_date + timedelta(days=offset)
         day_bucket = agg["daily"][day]
         modules = [
@@ -211,6 +264,8 @@ async def stats_daily(
                     actual_user_count=platform["actual_user_count"],
                 ),
                 by_module=modules,
+                # 逐用户下钻（仅会话侧：会话/轮次/成果）
+                by_user=_build_by_user(agg["daily_users"].get(day, {}), module_keys),
             )
         )
 

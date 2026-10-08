@@ -453,16 +453,48 @@ class StatsWindowTotals(StatsTotals):
     by_module: list[ModuleStatsItem]
 
 
+class UserModuleStatsItem(BaseModel):
+    """单用户当日在某模块的会话侧明细（无访问/活跃：点击侧不可归人）。
+
+    只含会话 / 轮次 / 成果三项 —— ``access_count`` / ``active_user_count``
+    是 (日 × 模块) 聚合值、无 ``login_name``，无法下钻到用户（口径见
+    ``app/stats/aggregator.aggregate_window``）。
+    """
+
+    key: str
+    session_type: str
+    session_count: int
+    turn_count: int
+    artifact_count: int
+
+
+class UserDailyStatsItem(BaseModel):
+    """单用户当日明细：跨模块汇总 + 分模块（均为会话侧计数）。
+
+    ``login_name`` 为 GUIP 登录名（唯一标识），``user_name`` 为中文姓名
+    （会话未带姓名时为 None）。三项总量为该用户当日跨模块之和。
+    """
+
+    login_name: str
+    user_name: str | None = None
+    session_count: int
+    turn_count: int
+    artifact_count: int
+    by_module: list[UserModuleStatsItem]
+
+
 class DailyStatsItem(BaseModel):
-    """单日统计：日期 + 当天汇总（计数）+ 三模块明细。"""
+    """单日统计：日期 + 当天汇总（计数）+ 三模块明细 + 逐用户下钻明细。"""
 
     date: date
     totals: StatsTotals
     by_module: list[ModuleStatsItem]
+    # 当天按用户下钻（仅会话侧：会话/轮次/成果），按活动量倒序。
+    by_user: list[UserDailyStatsItem]
 
 
 class StatsDailyResponse(BaseModel):
-    """按日统计响应：**先区间总数，后逐日详情**（daily 按日期升序）。"""
+    """按日统计响应：**先区间总数，后逐日详情**（daily 按日期降序）。"""
 
     range: StatsRange
     totals: StatsWindowTotals
