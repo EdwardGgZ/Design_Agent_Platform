@@ -41,6 +41,7 @@ from app.schemas import (
     UserStatsResponse,
 )
 from app.storage.s3 import S3ArtifactStorage, storage_for_saved
+from app.stats.queries import has_artifact_clause
 
 router = APIRouter(prefix="/v1", tags=["saved-artifacts"])
 
@@ -302,7 +303,7 @@ async def user_stats(
             .join(Conversation, ConversationTurn.conversation_id == Conversation.id)
             .where(Conversation.login_name == user.login_name)
             .where(Conversation.deleted.is_(False))
-            .where(ConversationTurn.artifacts.is_not(None))
+            .where(has_artifact_clause())
         )
     ).scalar_one()
     saved = (
@@ -339,7 +340,7 @@ async def artifact_counts(
             .join(Conversation, ConversationTurn.conversation_id == Conversation.id)
             .where(Conversation.login_name == user.login_name)
             .where(Conversation.deleted.is_(False))
-            .where(ConversationTurn.artifacts.is_not(None))
+            .where(has_artifact_clause())
             .group_by(Conversation.session_type)
         )
     ).all()
@@ -386,7 +387,7 @@ async def site_stats(
             .select_from(ConversationTurn)
             .join(Conversation, ConversationTurn.conversation_id == Conversation.id)
             .where(Conversation.deleted.is_(False))
-            .where(ConversationTurn.artifacts.is_not(None))
+            .where(has_artifact_clause())
         )
     ).scalar_one()
     total_saved = (
@@ -409,7 +410,7 @@ async def site_stats(
             .join(Conversation, ConversationTurn.conversation_id == Conversation.id)
             .where(Conversation.deleted.is_(False))
             .where(Conversation.login_name != "")
-            .where(ConversationTurn.artifacts.is_not(None))
+            .where(has_artifact_clause())
             .group_by(Conversation.login_name)
         )
     ).all()
@@ -458,7 +459,7 @@ async def site_stats(
             .select_from(ConversationTurn)
             .join(Conversation, ConversationTurn.conversation_id == Conversation.id)
             .where(Conversation.deleted.is_(False))
-            .where(ConversationTurn.artifacts.is_not(None))
+            .where(has_artifact_clause())
             .group_by(Conversation.session_type)
         )
     ).all()

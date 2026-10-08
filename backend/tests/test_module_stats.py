@@ -13,7 +13,9 @@
 
 覆盖 spec `module-usage-daily-stats`（按日统计，**无快照表**，实时聚合）：
 - 按日 turn_count 数 `conversation_turns` 行数（而非累计 `SUM(turn_count)`）；
-- `daily` 日期升序、恰好 n 天、无数据日为 0；
+- `daily` 日期降序（今天在前）、恰好 n 天、无数据日为 0；
+- 逐日 `by_user` 按用户下钻（仅会话侧：会话/轮次/成果，可分模块；
+  访问/活跃点击侧不落 login_name，不入 by_user）；
 - `days` 默认 7 与上限 1000；
 - 活跃量**可加**（区间为逐日之和，人天口径）；
 - **同一用户多天实际使用时区间 actual_user_count 为 1（不可加）**；
@@ -494,15 +496,15 @@ async def test_daily_actual_user_count_not_summable(client, db_session):
     assert data["totals"]["access_count"] == 0        # 纯会话，无点击
 
 
-async def test_daily_ascending_and_zero_filled(client, db_session):
-    """daily 按日期升序、恰好 n 天；无数据的日期为 0。"""
+async def test_daily_descending_and_zero_filled(client, db_session):
+    """daily 按日期降序（今天在前）、恰好 n 天；无数据日为 0、by_user 为空。"""
     data = await _daily(client, days=5)
 
     assert len(data["daily"]) == 5
     dates = [d["date"] for d in data["daily"]]
-    assert dates == sorted(dates)
-    assert data["range"]["start_date"] == dates[0]
-    assert data["range"]["end_date"] == dates[-1]
+    assert dates == sorted(dates, reverse=True)
+    assert data["range"]["end_date"] == dates[0]
+    assert data["range"]["start_date"] == dates[-1]
     for item in data["daily"]:
         assert item["totals"]["access_count"] == 0
         assert item["totals"]["session_count"] == 0
@@ -511,6 +513,7 @@ async def test_daily_ascending_and_zero_filled(client, db_session):
         assert item["totals"]["active_user_count"] == 0
         assert item["totals"]["actual_user_count"] == 0
         assert len(item["by_module"]) == 3
+        assert item["by_user"] == []
 
 
 async def test_daily_totals_carries_no_by_module(client, db_session):
@@ -534,6 +537,7 @@ async def test_daily_totals_carries_no_by_module(client, db_session):
     }
     day = data["daily"][-1]
     assert "by_module" in day
+    assert "by_user" in day
     assert set(day["totals"]) == {
         "access_count",
         "session_count",
@@ -708,7 +712,7 @@ async def test_daily_artifact_counts_by_day(client, db_session):
     )
 
     data = await _daily(client, days=2)
-    day1, day2 = data["daily"]  # 升序：昨天、今天
+    day2, day1 = data["daily"]  # 降序：今天、昨天
     assert day1["date"] == yesterday.isoformat()
     assert _daily_by_key(day1, "ui")["artifact_count"] == 1
     assert _daily_by_key(day1, "video")["artifact_count"] == 0
@@ -750,3 +754,170 @@ async def test_overview_artifact_counts_accumulated(client, db_session):
     assert _by_key(data, "ui")["artifact_count"] == 2
     assert _by_key(data, "video")["artifact_count"] == 2
     assert data["totals"]["artifact_count"] == 4
+
+
+# ── 逐日按用户下钻 by_user（仅会话侧：会话/轮次/成果）───────────
+
+
+async def _add_user_activity(
+    db,
+    session_type: SessionType,
+    login_name: str,
+    user_name: str,
+    *,
+    day: date,
+    artifacts: list[dict | None],
+) -> None:
+    """建一个带 login_name/user_name 的会话 + 若干轮次（均归到 day）。
+
+    会话 created_at 与轮次 started_at 都落在 day，使 session_count /
+    turn_count / artifact_count 与用户下钻同日可见。artifacts 元素形态
+    同 _add_conv_with_turns。
+    """
+    conv = Conversation(
+        id=uuid.uuid4(),
+        session_type=session_type,
+        login_name=login_name,
+        user_name=user_name,
+        turn_count=len(artifacts),
+        created_at=_at(day),
+    )
+    db.add(conv)
+    await db.flush()
+    for i, art in enumerate(artifacts):
+        db.add(
+            ConversationTurn(
+                id=uuid.uuid4(),
+                conversation_id=conv.id,
+                turn_index=i,
+                prompt="生成一个成果",
+                started_at=_at(day),
+                artifacts=art,
+            )
+        )
+    await db.commit()
+
+
+async def test_daily_by_user_conversation_side_breakdown(client, db_session):
+    """daily[].by_user：逐用户下钻，仅会话侧三项（会话/轮次/成果），可分模块。
+
+    点击侧（access_count/active_user_count）不落 login_name，MUST NOT 出现在
+    by_user；同一用户跨模块汇总 + 分模块明细同时给出。
+    """
+    today = today_in_tz()
+    # alice: UI 两轮（1 有产物）+ 视频 1 轮（有产物）
+    await _add_user_activity(
+        db_session,
+        SessionType.DESIGN_TASTE_FRONTEND,
+        "alice",
+        "Alice Zhang",
+        day=today,
+        artifacts=[{**_ARTIFACT, "storage_key": "a-ui-0"}, None],
+    )
+    await _add_user_activity(
+        db_session,
+        SessionType.HYPERFRAMES,
+        "alice",
+        "Alice Zhang",
+        day=today,
+        artifacts=[{**_ARTIFACT, "storage_key": "a-video-0"}],
+    )
+    # bob: UI 1 轮，无产物
+    await _add_user_activity(
+        db_session,
+        SessionType.DESIGN_TASTE_FRONTEND,
+        "bob",
+        "Bob Li",
+        day=today,
+        artifacts=[None],
+    )
+    # alice 点击进入（点击侧）—— MUST NOT 进入 by_user
+    await _record_access_at(
+        db_session, "design-taste-frontend", "alice", _at(today), count=3
+    )
+
+    day = (await _daily(client, days=1))["daily"][0]
+    by_user = day["by_user"]
+    # 两位用户：alice 活动量更大排前，bob 次之
+    assert [u["login_name"] for u in by_user] == ["alice", "bob"]
+
+    alice = by_user[0]
+    assert alice["user_name"] == "Alice Zhang"
+    # 跨模块汇总：会话 2（UI + 视频）、轮次 3、成果 2
+    assert alice["session_count"] == 2
+    assert alice["turn_count"] == 3
+    assert alice["artifact_count"] == 2
+    # 分模块明细按白名单顺序（UI → 视频；未触达 drawio 不出现）
+    mods = alice["by_module"]
+    assert [m["session_type"] for m in mods] == [
+        "design-taste-frontend",
+        "hyperframes",
+    ]
+    ui = next(m for m in mods if m["session_type"] == "design-taste-frontend")
+    assert (
+        ui["key"],
+        ui["session_count"],
+        ui["turn_count"],
+        ui["artifact_count"],
+    ) == ("ui", 1, 2, 1)
+    video = next(m for m in mods if m["session_type"] == "hyperframes")
+    assert (
+        video["key"],
+        video["session_count"],
+        video["turn_count"],
+        video["artifact_count"],
+    ) == ("video", 1, 1, 1)
+    # by_user 只含会话侧：MUST NOT 下发访问 / 活跃字段
+    assert "access_count" not in alice
+    assert "active_user_count" not in alice
+
+    bob = by_user[1]
+    assert bob["user_name"] == "Bob Li"
+    assert (bob["session_count"], bob["turn_count"], bob["artifact_count"]) == (1, 1, 0)
+
+
+async def test_daily_by_user_empty_login_name_excluded(client, db_session):
+    """空 login_name 的会话/轮次计入模块总量，但不进 by_user 下钻。"""
+    today = today_in_tz()
+    await _add_user_activity(
+        db_session,
+        SessionType.DESIGN_TASTE_FRONTEND,
+        "",  # 空登录名
+        "",
+        day=today,
+        artifacts=[{**_ARTIFACT, "storage_key": "x"}],
+    )
+    day = (await _daily(client, days=1))["daily"][0]
+    assert day["by_user"] == []
+    # 但模块总量仍计到（会话/轮次/成果各 1）
+    ui = _daily_by_key(day, "ui")
+    assert (ui["session_count"], ui["turn_count"], ui["artifact_count"]) == (1, 1, 1)
+    assert ui["actual_user_count"] == 0  # 空名不计实际量
+
+
+async def test_daily_by_user_per_day_bucketing(client, db_session):
+    """by_user 按各自时间戳归日：昨天的 alice 不出现在今天的明细里。"""
+    today = today_in_tz()
+    yesterday = today - timedelta(days=1)
+    await _add_user_activity(
+        db_session,
+        SessionType.DESIGN_TASTE_FRONTEND,
+        "alice",
+        "Alice",
+        day=yesterday,
+        artifacts=[{**_ARTIFACT, "storage_key": "y"}],
+    )
+    await _add_user_activity(
+        db_session,
+        SessionType.HYPERFRAMES,
+        "bob",
+        "Bob",
+        day=today,
+        artifacts=[{**_ARTIFACT, "storage_key": "t"}],
+    )
+    data = await _daily(client, days=2)
+    day_today, day_yest = data["daily"]  # 降序：今天、昨天
+    assert day_today["date"] == today.isoformat()
+    assert [u["login_name"] for u in day_today["by_user"]] == ["bob"]
+    assert day_yest["date"] == yesterday.isoformat()
+    assert [u["login_name"] for u in day_yest["by_user"]] == ["alice"]

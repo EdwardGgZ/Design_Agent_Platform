@@ -31,6 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
 from app.config import settings
+from app.stats.queries import has_artifact_clause
 from app.db.models import (
     Conversation,
     ConversationTurn,
@@ -1112,7 +1113,7 @@ class SessionSupervisor(TurnHandler):
                 await db.execute(
                     select(ConversationTurn).where(
                         ConversationTurn.conversation_id == live.sid,
-                        ConversationTurn.artifacts.is_not(None),
+                        has_artifact_clause(),
                     )
                 )
             ).scalars().all()
@@ -1129,11 +1130,14 @@ class SessionSupervisor(TurnHandler):
         for t in stale:
             art = t.artifacts or {}
             key = art.get("storage_key")
-            if key:
-                try:
-                    storage.delete(key)
-                except Exception:
-                    pass
+            if not key:
+                # 已裁剪或本就无实体：跳过 —— 不重复删除，更不能把「没有产物」的
+                # 轮次改写成 {"storage_key": null} 存根（历史成果数虚增的根因）。
+                continue
+            try:
+                storage.delete(key)
+            except Exception:
+                pass
             # 产物裁剪：删存储对象 + **storage_key 置 None**，其余元数据
             # （filename / 大小 / 时长等）保留 —— "该轮曾生成产物"可考，
             # 成果数（artifact_count）按每轮计数；而轮次历史 / 下载按
@@ -1492,7 +1496,7 @@ class SessionSupervisor(TurnHandler):
         arts = (await db.execute(
             select(ConversationTurn).where(
                 ConversationTurn.conversation_id == live.sid,
-                ConversationTurn.artifacts.is_not(None),
+                has_artifact_clause(),
             )
         )).scalars().all()
         storage = storage_for_kind(settings.storage_kind)

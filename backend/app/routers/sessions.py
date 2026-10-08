@@ -75,6 +75,7 @@ from app.session.supervisor import CapacityFullError, SessionNotFound, get_super
 from app.session.turn import _is_model_command
 from app.runtime.factory import BackendProcessError
 from app.storage.s3 import storage_for_kind
+from app.stats.queries import has_artifact_clause
 
 router = APIRouter(prefix="/v1/sessions", tags=["sessions"])
 
@@ -525,7 +526,7 @@ async def delete_session(
     art_turns = (await db.execute(
         select(ConversationTurn).where(
             ConversationTurn.conversation_id == sid,
-            ConversationTurn.artifacts.is_not(None),
+            has_artifact_clause(),
         )
     )).scalars().all()
     for t in art_turns:
