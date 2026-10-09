@@ -118,8 +118,9 @@ export function AppHeader() {
             useConversationStore.getState().abortActiveTurn(currentId);
             if (agentHere) {
               // 释放必须走统一入口（闸门 + 串行确认 + in-flight 去重）：
-              // 裸调 deactivate 会让跳转后页面的 WS 抢跑并撞并发准入
-              void releaseSessionWithGate(currentId, agentHere.providers.session);
+              // 裸调 deactivate 会让跳转后页面的 WS 抢跑并撞并发准入。
+              // 本页确认弹窗=用户主动切走自己的会话，force=true 授权中断生成中的轮次。
+              void releaseSessionWithGate(currentId, agentHere.providers.session, { force: true });
             }
           }
           if (target) navigate(target);

@@ -252,7 +252,7 @@ class RealSessionProvider implements SessionProvider {
       login_name: guipUser?.loginName ?? '',
       user_name: guipUser?.userName ?? '',
       linked_org_name: guipUser?.linkedOrgName ?? '',
-    });
+    }, { force: opts?.force });
   }
 
   async get(sessionId: string): Promise<SessionSummary> {
@@ -271,8 +271,8 @@ class RealSessionProvider implements SessionProvider {
     return activateSession(sessionId);
   }
 
-  async deactivate(sessionId: string): Promise<void> {
-    await deactivateSession(sessionId);
+  async deactivate(sessionId: string, opts?: { force?: boolean }): Promise<void> {
+    await deactivateSession(sessionId, opts);
   }
 
   async getMinioHistory(sessionId: string): Promise<Record<string, unknown>> {

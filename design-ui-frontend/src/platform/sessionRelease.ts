@@ -16,8 +16,9 @@
 // SessionHistory/AppHeader 离开确认弹窗、新建会话前置让位）对同一会话只会
 // 发出一次 deactivate，而 await 到的是同一个「确认落地」Promise。
 
-import { errorStatus } from '../api/client';
+import { errorStatus, extractErrorCode } from '../api/client';
 import { requestSessionListRefresh } from '../hooks/useSessionList';
+import { useConversationStore } from '../store/conversationStore';
 import { useSessionHandoffStore } from '../store/sessionHandoffStore';
 import { useSessionStore } from '../store/sessionStore';
 import { useWsStore } from '../store/wsStore';
@@ -99,10 +100,15 @@ async function confirmReleased(provider: SessionProvider, sid: string): Promise<
  *
  * @param sid 目标会话 id
  * @param provider 当前能力域的 SessionProvider（各调用点均有 agent 引用）
- * @param opts.force 后端已明确告知「该登录仍有会话占着并发槽位」时为 true：
- *   此时不能再按本地 status 过滤 —— 本地可能已被乐观打成 cold（甚至在途
- *   重注水），而槽位实际还被后端持有。强制发一次 deactivate（后端幂等，
- *   已 COLD 返回 409 即视为已释放），是"一并发却撞并发准入"的最后一道自愈。
+ * @param opts.force 显式授权「中断生成中的轮次」并为 true 时跳过本地 status 过滤。
+ *   两个来源会置 force：
+ *   ① 本页确认弹窗/新建让位中本页 currentId 的会话（用户主动切走自己会话）；
+ *   ② 后端已告知槽位被占的重领自愈（本地被打 cold / 在途重注水）。
+ *   未置 force 时，若本页并未驱动该会话的生成（另一标签页在跑），后端对
+ *   生成中的会话返回 409 —— 本函数不强杀，直接开闸并回正乐观 cold。
+ *
+ * 「本页是否正在驱动生成」= conversationStore.turnActive(sid)，仅当本 tab 收到
+ * 该会话的生成帧时为 true；多标签页下这是区分「自己生成」与「他页生成」的最准信号。
  */
 export function releaseSessionWithGate(
   sid: string,
@@ -120,6 +126,11 @@ export function releaseSessionWithGate(
     return Promise.resolve();
   }
 
+  // 后端是否授权中断生成中的轮次：显式 force，或本页自己正在驱动该会话。
+  const backendForce =
+    opts.force === true ||
+    (useConversationStore.getState().conversations[sid]?.turnActive ?? false);
+
   // 闸门：释放确认前，其它会话的 WS 不建连（避免撞后端并发准入）
   useSessionHandoffStore.getState().begin(sid);
   // 先归位 WS 状态再乐观标记 COLD：sessionStore 的「状态回退保护」以
@@ -131,24 +142,38 @@ export function releaseSessionWithGate(
   const task = (async () => {
     // ①发 deactivate：仅对**请求本身**做超时保护。超时/失败都**不**视为已释放
     //   （后端可能只是响应慢，容器仍在收尾）—— 是否放行由第②步的服务端确认裁决。
+    //   例外：409 且 code=session_generating = 本页无权中断他页正在生成的轮次，
+    //   根本没释放 → 把乐观 cold 回正 live，立即开闸不进确认轮询。其余 409
+    //   （如「会话未活跃」= 后端已 COLD）/ 404 / 超时：交给确认轮询按服务端事实收敛。
+    let generatingRefused = false;
     try {
-      await withTimeout(provider.deactivate(sid), RELEASE_CONFIRM_TIMEOUT_MS);
-    } catch {
-      // 404/409/超时：会话可能已不在 live 或不可达，交给确认轮询判定
+      await withTimeout(provider.deactivate(sid, { force: backendForce }), RELEASE_CONFIRM_TIMEOUT_MS);
+    } catch (err) {
+      if (
+        errorStatus(err) === 409 &&
+        (await extractErrorCode(err)) === 'session_generating'
+      ) {
+        generatingRefused = true;
+      }
+      // 其它错误（含「会话未活跃」409 / 404 / 超时 / 网络抖动）：交给确认轮询判定
     }
-    // ②严格串行：轮询到服务端自报已离开 live（槽位已归还）才开闸放行建连。
-    try {
-      await confirmReleased(provider, sid);
-    } catch {
-      // 确认过程本身异常（不应发生）：保守按已释放放行，避免把新会话永久挡住
-    } finally {
-      releasing.delete(sid);
-      useSessionHandoffStore.getState().end(sid);
-      // 会话已释放：连接状态同步归位（避免残留 ready/connecting 造成状态滞后）
-      useWsStore.getState().setStatus(sid, 'idle');
-      // 释放落地即同步列表：状态圆点（live→cold）不再等下次轮询
-      requestSessionListRefresh(useSessionStore.getState().sessions[sid]?.session_type);
+    if (generatingRefused) {
+      // 本 tab 无权中断（他页生成中）：乐观 cold 属误标，回正。
+      useSessionStore.getState().patchSession(sid, { status: 'live' });
+    } else {
+      // ②严格串行：轮询到服务端自报已离开 live（槽位已归还）才开闸放行建连。
+      try {
+        await confirmReleased(provider, sid);
+      } catch {
+        // 确认过程本身异常（不应发生）：保守按已释放放行，避免把新会话永久挡住
+      }
     }
+    releasing.delete(sid);
+    useSessionHandoffStore.getState().end(sid);
+    // 会话已释放 / 本 tab 已不再驱动：连接状态同步归位
+    useWsStore.getState().setStatus(sid, 'idle');
+    // 释放落地（或被拒回正）即同步列表：状态圆点不再等下次轮询
+    requestSessionListRefresh(useSessionStore.getState().sessions[sid]?.session_type);
   })();
   releasing.set(sid, task);
   return task;

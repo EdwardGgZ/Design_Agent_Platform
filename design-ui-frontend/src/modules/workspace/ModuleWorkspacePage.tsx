@@ -9,11 +9,12 @@
 import { Loader2 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { errorStatus, extractErrorDetail, mapCreateError } from '../../api/client';
+import { errorStatus, extractErrorCode, extractErrorDetail, mapCreateError } from '../../api/client';
 import { getSession, uploadSessionFile } from '../../api/sessions';
 import { recordModuleAccess } from '../../api/stats';
 import { ChatView } from '../../components/Chat/ChatView';
 import { PolicySelector } from '../../components/Chat/PolicySelector';
+import { SessionLeaveConfirm } from '../../components/Common/SessionLeaveConfirm';
 import { useConversation } from '../../hooks/useConversation';
 import { requestSessionListRefresh, useSessionList } from '../../hooks/useSessionList';
 import { useTurnHistory } from '../../hooks/useTurnHistory';
@@ -412,6 +413,9 @@ export function ModuleWorkspacePage() {
   // StartView 阶段（尚无会话、无 sid）暂存的需求文档：会话创建后统一上传，
   // 随首条消息一起注入 Agent（与历史会话中上传文档的行为一致）。
   const [pendingFiles, setPendingFiles] = useState<File[]>([]);
+  // 新建撞「全局并发槽位被生成中会话占用」（可能他模块/他前端）时待用户
+  // 确认中止：确认后带 force 重试新建。
+  const [pendingCreateConfirm, setPendingCreateConfirm] = useState(false);
   const addPendingFile = useCallback((file: File) => {
     setPendingFiles((prev) => [...prev, file]);
   }, []);
@@ -420,8 +424,14 @@ export function ModuleWorkspacePage() {
   }, []);
 
   /** 创建会话（带当前所选模型 + 执行策略）并跳转；失败时 F4 映射为横幅就地提示。 */
-  const createSession = async (): Promise<boolean> => {
+  const createSession = async (opts?: { authorizeInterrupt?: boolean }): Promise<boolean> => {
     if (creating || !sessionProvider || !agent) return false;
+    // 经「确认中止会话」授权：新建前可强制中断本模块正在生成中的
+    // 会话（含他页驱动）；未授权时仅中断本页自己的会话，他页生成中的会话跳过。
+    const authorize = opts?.authorizeInterrupt === true;
+    // 置 true 表示本次因「全局槽位被生成中会话占用」已弹确认征询用户：
+    // 外层 catch 据此不再叠加错误横幅（确认后会自动 force 重试）。
+    let conflict = false;
     setCreatingAll(true);
     // 乐观占位：点击即在列表顶部出现「新会话」（琥珀点「正在创建…」），
     // 创建落地后替换为真实会话、失败即移除。resumable=false 确保占位即使
@@ -457,32 +467,50 @@ export function ModuleWorkspacePage() {
       const store0 = useSessionStore.getState();
       const originCurrentId = store0.currentId;
       /**
-       * 本域所有可能仍占用槽位的会话 → 释放 Promise。正在释放中的会话复用同一
-       * in-flight promise（await 它才是真的等到槽位归还）；已 cold 且无在途
-       * 释放的会立刻 resolve，不产生多余请求。
+       * 本域可能仍占用槽位的会话 → 释放 Promise。
+       * 多标签页保护：只中断「本页自己的会话」（originCurrentId）；其他会话若
+       * 本地标为 busy（正被另一标签页驱动生成）则跳过，不强杀 —— 未强制时后端
+       * deactivate 对生成中的会话也会回 409 兑底。非本页会话仅当本地 live
+       * 时才让位（已在别处释放中/已 cold 的跳过）。
        */
-      const yieldModuleSessions = (force = false): Promise<void>[] =>
+      const yieldModuleSessions = (): Promise<void>[] =>
         Object.values(useSessionStore.getState().sessions)
           .filter(
             (s) =>
               s.session_type === sessionType &&
               !s.read_only &&
               !s.optimistic &&
-              s.status !== 'closed',
+              s.status !== 'closed' &&
+              // 未授权时跳过他页正在生成的会话（非本页 currentId 且 busy），
+              // 绝不静默打断；经「确认中止会话」授权后一并纳入释放。
+              (authorize || !(s.busy && s.session_id !== originCurrentId)),
           )
-          .map((s) => releaseSessionIfIdle(s.session_id, force));
+          // 授权后对本模块占用会话一律 force（中断其生成中轮次）；未授权仅本页
+          // 自己的会话 force（切走即终止）。
+          .map((s) => releaseSessionIfIdle(s.session_id, authorize || s.session_id === originCurrentId));
       const createWithConcurrencyRetry = async (): Promise<SessionSummary> => {
         try {
           return await sessionProvider.create({
             sessionType,
             permissionPolicy: executionPolicy,
             model: defaultModel ?? undefined,
+            force: authorize,
           });
         } catch (err) {
-          // 并发槽位未归还（429）：后端已让位一次，但旧会话可能仍在收尾
-          // （轮次定格 + 容器归还，秒级）—— 等一拍、再让位一次后重试一遍，
-          // 避免把「交接瞬间」误报成「并发已达上限」。
+          // 并发槽位未归还（429）
           if (errorStatus(err) !== 429) throw err;
+          // 全局并发槽位被本登录名下「正在生成」的会话占用（可能来自其他模块 /
+          // 其他前端应用，本地列表看不到）：未授权时不静默打断，弹「确认中止会话」
+          // 征询用户，确认后带 force 重试新建（后端 yield_for_login(force) 中断占用者）。
+          if (
+            !authorize &&
+            (await extractErrorCode(err)) === 'concurrency_generating_conflict'
+          ) {
+            conflict = true;
+            setPendingCreateConfirm(true);
+            throw err;
+          }
+          // 其余 429（交接瞬间：上一个空闲会话仍在收尾）：等一拍、再让位一次重试一遍。
           useUiStore.getState().showToast({
             id: 'create-concurrency-wait',
             level: 'info',
@@ -493,13 +521,12 @@ export function ModuleWorkspacePage() {
           });
           try {
             await new Promise((resolve) => window.setTimeout(resolve, CREATE_RETRY_DELAY_MS));
-            // 后端已明确告知槽位被占：这里强制释放（忽略本地 status）——
-            // 本地被打成 cold / 在途重注水的会话也可能正占着那个槽位。
-            await Promise.all(yieldModuleSessions(true));
+            await Promise.all(yieldModuleSessions());
             return await sessionProvider.create({
               sessionType,
               permissionPolicy: executionPolicy,
               model: defaultModel ?? undefined,
+              force: authorize,
             });
           } finally {
             useUiStore.getState().dismissToast('create-concurrency-wait');
@@ -568,8 +595,12 @@ export function ModuleWorkspacePage() {
       // 创建失败：移除乐观占位（用户可重试，不再残留幽灵条目）
       useSessionStore.getState().removeSession(optimisticId);
       setCreatingAll(false);
-      const mapped = await mapCreateError(err);
-      useUiStore.getState().showBanner('error', mapped.text);
+      // 已弹「确认中止会话」征询用户（全局槽位被生成中会话占用）：不再叠加错误
+      // 横幅 —— 用户确认后会自动带 force 重试新建。
+      if (!conflict) {
+        const mapped = await mapCreateError(err);
+        useUiStore.getState().showBanner('error', mapped.text);
+      }
       return false;
     }
   };
@@ -800,7 +831,7 @@ export function ModuleWorkspacePage() {
       {/* 产物预览展开时自动收起会话列表：三域统一，对话区随之左移占满；
           手动折叠（historyCollapsed）由头部按钮 / 折叠展开条切换，状态持久化 */}
       <SessionHistory
-        onNewSession={() => void createSession()}
+        onNewSession={(authorize) => void createSession({ authorizeInterrupt: authorize })}
         creating={creating}
         collapsed={previewOpen || historyCollapsed}
         showRail={historyCollapsed}
@@ -897,6 +928,17 @@ export function ModuleWorkspacePage() {
         onSaveStateChange={handleTurnSaved}
       />
 
+      {/* 新建撞「全局并发槽位被生成中会话占用」（可能他模块 / 他前端，本地列表
+          看不到）：弹「确认中止会话」征询用户，确认后带 force 重试新建（后端
+          yield_for_login(force) 中断占用者）。与切换 / 返回首页同一确认交互。 */}
+      <SessionLeaveConfirm
+        open={pendingCreateConfirm}
+        onCancel={() => setPendingCreateConfirm(false)}
+        onConfirm={() => {
+          setPendingCreateConfirm(false);
+          void createSession({ authorizeInterrupt: true });
+        }}
+      />
     </section>
   );
 }
@@ -925,5 +967,6 @@ function summaryToSession(
     // 后端 create/get 返回会话当前模型（extra_args 的 --model），
     // 供详情页下拉立即回显，无需再等一次详情请求。
     model: summary.model ?? null,
+    busy: summary.busy ?? false,
   };
 }

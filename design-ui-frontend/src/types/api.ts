@@ -43,6 +43,8 @@ export interface SessionSummary {
   resumable: boolean;
   /** 是否只读（仅可查历史，不可再交互）。 */
   read_only: boolean;
+  /** 是否有轮次正在生成（跨标签页全局判据，供让位/释放跳过他页生成中会话）。 */
+  busy?: boolean;
   created_at: string;
   last_active_at: string;
 }
