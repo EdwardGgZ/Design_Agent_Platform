@@ -113,8 +113,8 @@ export function AppHeader() {
             )}
           </div>
           <div className="header-logo-text">
-            <span className="header-logo-name">AI设计</span>
-            <span className="header-logo-ename">AI Design</span>
+            <span className="header-logo-name">UI设计</span>
+            <span className="header-logo-ename">UI Design</span>
           </div>
         </div>
         <div className={`header-title-current${moduleName ? ' visible' : ''}`}>
