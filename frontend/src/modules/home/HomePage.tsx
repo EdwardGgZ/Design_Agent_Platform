@@ -20,9 +20,9 @@ interface CardProps {
 
 /** 按 iconClass 派生卡片 tag 文案（HTML 顶栏风格：AI · 类型）。 */
 const TAG_MAP: Record<string, string> = {
-  'icon-ui': 'AI · 页面设计',
-  'icon-drawio': 'AI · 图表设计',
-  'icon-video': 'AI · 视频创作',
+  'icon-ui': 'UI · 页面设计',
+  'icon-drawio': 'UI · 图表设计',
+  'icon-video': 'UI · 视频创作',
   // 'icon-space': 'AI · 个人空间',
 };
 
@@ -98,7 +98,7 @@ export function HomePage() {
               title={agent.title}
               subtitle={agent.subtitle}
               description={agent.description}
-              tagText={TAG_MAP[agent.theme.iconClass] ?? 'AI · 智能设计'}
+              tagText={TAG_MAP[agent.theme.iconClass] ?? 'UI · 智能设计'}
               onEnter={() => handleEnter(agent.id, agent.route)}
               icon={<Icon />}
             />
