@@ -440,6 +440,18 @@ async def create_session(
             )
             break
         except LoginQuotaExceeded:
+            # 未授权 + 占用者是「正在生成」的会话：空闲让位归还不了它，空等让位
+            # 窗口（最长 8s）只会拖慢「确认中止会话」弹窗 —— 立即回结构化冲突码，
+            # 前端据此即时弹窗征询用户，确认后带 force 重试（届时 yield_for_login(force)
+            # 中断占用者）。8s 等待仅保留给「空闲 / 收尾中、有望自动归还」的槽位。
+            if not force and sup.has_generating_session_for_login(login_name):
+                raise HTTPException(
+                    status_code=429,
+                    detail={
+                        "code": "concurrency_generating_conflict",
+                        "message": "上一个会话仍在生成中，是否中止并新建？",
+                    },
+                )
             # 自动让位（tenant_max_concurrent=1，按 login_name 全局计）：新建即切换
             # 意图 —— 先停用本登录名下空闲的 live 会话（快照可恢复）再重试一次。
             if attempt == 1:

@@ -206,6 +206,18 @@ class SessionSupervisor(TurnHandler):
             if s.login_name == login_name and s.is_live()
         )
 
+    def has_generating_session_for_login(self, login_name: str) -> bool:
+        """该登录名下是否存在「正在生成」的 live 会话（全局权威判据）。
+
+        用于新建被并发拒绝时的快速判定：若占用槽位的是生成中的会话，空闲让位
+        （yield_for_login(force=False)）永远归还不了它 —— 无需空等让位窗口
+        （最长 8s）再回冲突码，直接即时返回让前端秒弹「确认中止会话」。
+        """
+        return any(
+            s.login_name == login_name and s.is_live() and s.busy
+            for s in self._sessions.values()
+        )
+
     async def register_live_session(
         self, live: LiveSession, *, db: AsyncSession
     ) -> LiveSession:
