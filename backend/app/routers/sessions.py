@@ -193,6 +193,8 @@ def _to_response(conv: Conversation, request: Request) -> SessionResponse:
         created_at=conv.created_at,
         last_active_at=conv.last_active_at,
         ws_url=ws_url,
+        # 此刻是否有轮次正在生成（全局：任一标签页驱动该会话跑轮次即为 True）。
+        busy=get_supervisor().is_busy(conv.id),
         read_only=read_only,
         login_name=conv.login_name,
         user_name=conv.user_name,
@@ -287,6 +289,7 @@ async def list_sessions(
         **{c.id: c.title for c in convs if c.title},
     }
     items = []
+    sup = get_supervisor()
     for conv in convs:
         resumable, read_only = await _business_fields(conv)
         items.append(
@@ -299,6 +302,7 @@ async def list_sessions(
                 model=_session_model(conv),
                 resumable=resumable,
                 read_only=read_only,
+                busy=sup.is_busy(conv.id),
                 created_at=conv.created_at,
                 last_active_at=conv.last_active_at,
                 login_name=conv.login_name,
@@ -364,6 +368,10 @@ async def list_model_types() -> list[ModelTypeInfo]:
 async def create_session(
     body: SessionCreateRequest,
     request: Request,
+    force: bool = Query(
+        default=False,
+        description="授权中断以新建：本登录名下正生成中的会话（含其他模块 / 其他前端）也先中断再创建；经前端「确认中止会话」后使用",
+    ),
     user: GuipUserInfo = Depends(get_guip_user_info),
     db: AsyncSession = Depends(get_db),
 ) -> SessionResponse:
@@ -432,18 +440,28 @@ async def create_session(
             )
             break
         except LoginQuotaExceeded:
-            # 自动让位（tenant_max_concurrent=1）：新建即切换意图 —— 先停用本
-            # 登录名下空闲的 live 会话（快照可恢复）再重试一次；窗口内始终无可
-            # 让位（旧会话执行中）才真正 429（排队语义只在此时出现，由前端映射
-            # 为可理解的提示）。
+            # 自动让位（tenant_max_concurrent=1，按 login_name 全局计）：新建即切换
+            # 意图 —— 先停用本登录名下空闲的 live 会话（快照可恢复）再重试一次。
             if attempt == 1:
+                # 仍被占：占用者必为「正在生成中」的会话（空闲的已被让位）。未授权
+                # 时绝不静默打断 —— 回结构化冲突码，前端据此弹「确认中止会话」，
+                # 用户确认后带 force=true 重试（届时 yield_for_login(force) 会中断占用者，
+                # 含其他模块 / 其他前端应用的会话）。
+                if not force:
+                    raise HTTPException(
+                        status_code=429,
+                        detail={
+                            "code": "concurrency_generating_conflict",
+                            "message": "上一个会话仍在生成中，是否中止并新建？",
+                        },
+                    )
                 raise HTTPException(status_code=429, detail="并发会话配额已用尽")
             # 等待窗口：不能只看 yield_for_login 的返回值 —— 用户「中断/切走」
             # 触发的并发释放（deactivate）也会在窗口内把槽位归还，此时让位返回 0
             # 但槽位已空。故窗口结束一律重试一次创建，由准入层重新裁决。
             deadline = time.monotonic() + _CREATE_YIELD_WAIT_SECONDS
             while True:
-                if await sup.yield_for_login(login_name) > 0:
+                if await sup.yield_for_login(login_name, force) > 0:
                     break
                 if time.monotonic() >= deadline:
                     break
@@ -1119,6 +1137,10 @@ async def activate_session(
 async def deactivate_session(
     sid: uuid.UUID,
     request: Request,
+    force: bool = Query(
+        default=False,
+        description="强制停用：即使该会话此刻正有轮次在生成也先中断再停用（仅用于用户显式中断本页自己的会话）",
+    ),
     user: GuipUserInfo = Depends(get_guip_user_info),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
@@ -1127,12 +1149,26 @@ async def deactivate_session(
     会话数据持久保存在 MinIO 中以供后续重新激活。容器归还至预暖池，
     等待下一个会话使用。状态收敛为 COLD（可恢复），区别于 DELETE 的
     CLOSED 终结态。
+
+    并发保护：非 ``force`` 时，若该会话此刻正有轮次在生成（可能由同一用户的
+    另一标签页驱动）则拒绝 409，绝不静默打断 —— 用户主动中断自己会话走
+    WS interrupt，或经确认弹窗后带 ``force=true`` 重试。
     """
     conv = await _load_owned(sid, db, user.login_name)
     sup = get_supervisor()
 
     if not sup.has(sid):
         raise HTTPException(status_code=409, detail="会话未活跃")
+
+    # 生成中守卫：非强制时不打断正在生成的轮次（跨标签页保护）。
+    if not force and sup.is_busy(sid):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "session_generating",
+                "message": "该会话正在生成中，无法中断",
+            },
+        )
 
     try:
         await sup.deactivate(sid)

@@ -72,11 +72,13 @@ class Settings(BaseSettings):
     global_settings_path: Path = Path.home() / ".openharness" / "settings.json"
 
     # ── 会话生命周期 ──
-    # 零 WebSocket 连接后的空闲宽限期（秒），超时后驱逐到 COLD。
-    # 默认退出会话即释放容器（方便其他用户排队进入）：前端离开页面会主动
-    # deactivate（立即释放），本值仅作兜底（直接关标签页 / 断网 / 前端失效）。
-    # 60s 对页面刷新重连（1~2s）足够安全。
-    idle_grace_seconds: int = 60
+    # 零 WebSocket 连接后的重连宽限期（秒），超时后驱逐到 COLD。
+    # 前端离开页面（回到首页 / 切走 / 关闭页）会主动 deactivate（立即释放），
+    # 本值仅作兜底（直接关标签页 / 断网 / 前端失效）：宽限内若有新 WS 回连
+    # （刷新/短暂抖动，通常 1~2s）则取消驱逐、无感续接；到点仍无人回连即判定
+    # 为真正关闭，即便本轮仍在生成也会中断并释放容器（没人看，继续跑只会白占
+    # 并发槽位）。8s 足够覆盖刷新重连，又比旧 60s 更快归还容器。
+    idle_grace_seconds: int = 8
 
     # 「页面仍打开但长时间无真实交互」的驱逐阈值（秒）。WS 心跳/连接保持不算
     # 活跃，只有提交消息、审批等真实交互才刷新 last_activity。超时后端主动

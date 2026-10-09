@@ -140,6 +140,8 @@ class SessionResponse(BaseModel):
     created_at: datetime
     last_active_at: datetime
     ws_url: str | None = None
+    # 是否有轮次正在生成（同 SessionSummary.busy）。
+    busy: bool = False
     # 对终结态（CLOSED）或已软删除（deleted）的会话为 True——仅可查看历史，
     # 不可继续交互。由生命周期阶段 + deleted 标记派生。
     read_only: bool = False
@@ -216,6 +218,9 @@ class SessionSummary(BaseModel):
     model: str | None = None
     resumable: bool
     read_only: bool
+    # 是否有轮次正在生成（LiveSession.busy 的映射，跨标签页/连接的全局判据）。
+    # 前端据此在「切走/新建让位」时跳过他页正在生成的会话，不 force 强杀。
+    busy: bool = False
     created_at: datetime
     last_active_at: datetime
     # GUIP 用户身份

@@ -177,6 +177,20 @@ class SessionSupervisor(TurnHandler):
         key = uuid.UUID(str(sid)) if not isinstance(sid, uuid.UUID) else sid
         return key in self._sessions
 
+    def is_busy(self, sid: uuid.UUID | str) -> bool:
+        """该会话此刻是否有轮次正在生成（跨标签页/连接的全局权威判据）。
+
+        busy 挂在 LiveSession 上、与哪个 WS 连接无关：只要任一处（含另一标签页）
+        正在跑轮次即为 True。用于「切走/新建让位」跳过正在生成的会话，避免
+        同用户多标签页静默打断他页正在生成的会话。
+        """
+        try:
+            key = uuid.UUID(str(sid)) if not isinstance(sid, uuid.UUID) else sid
+        except (ValueError, AttributeError):
+            return False
+        live = self._sessions.get(key)
+        return bool(live and live.busy)
+
     def live_count(self) -> int:
         return sum(1 for s in self._sessions.values() if s.is_live())
 
@@ -959,22 +973,28 @@ class SessionSupervisor(TurnHandler):
         self.remove_live_session(live.sid)
         await self._evict(live)
 
-    async def yield_for_login(self, login_name: str) -> int:
+    async def yield_for_login(self, login_name: str, force: bool = False) -> int:
         """新建自动让位（tenant_max_concurrent=1）：停用该登录名全部空闲
         live 会话（快照存 MinIO、槽位释放、降级 COLD 可随时恢复）。
 
         新建会话被配额拒绝时由创建端点调用 —— 新建即表达切换意图，
-        不应要求用户先手动关闭旧会话。跳过正在执行轮次的会话
-        （不打断进行中的工作，留给 429 提示）。返回实际停用数量。
+        不应要求用户先手动关闭旧会话。缺省跳过正在执行轮次的会话
+        （不静默打断进行中的工作，留给创建端点回结构化冲突码供前端
+        弹「确认中止会话」）。``force=True`` 时连 busy 会话一并停用（deactivate
+        内部会先 interrupt 定格本轮 + 落 recovered_context）——用于用户已在
+        确认弹窗授权后新建重试；因并发按 login_name 全局计，会一并中断该
+        登录名下其他模块 / 其他前端应用正在生成的会话。返回实际停用数量。
         """
         n = 0
         for sid, live in list(self._sessions.items()):
-            if live.login_name != login_name or not live.is_live() or live.busy:
+            if live.login_name != login_name or not live.is_live():
+                continue
+            if live.busy and not force:
                 continue
             try:
                 await self.deactivate(sid)
                 n += 1
-                log.info("session %s: 已自动让位（新建会话触发）", sid)
+                log.info("session %s: 已自动让位（新建会话触发，force=%s）", sid, force)
             except Exception as exc:
                 log.warning("yield_for_login: 会话 %s 让位失败: %s", sid, exc)
         return n
@@ -1268,8 +1288,7 @@ class SessionSupervisor(TurnHandler):
     async def _idle_evict(self, live: LiveSession) -> None:
         try:
             await asyncio.sleep(settings.idle_grace_seconds)
-            # 进行中的轮次不打断（与 yield_for_login 语义一致）：turn 结束后
-            # stream_turn 会重新调度空闲计时，届时若无连接再驱逐。
+            # 宽限内若有新 WS 回连（attach_ws 已取消本计时）不会走到这里。
             # ready 未置位（_await_ready 尚未完成）的会话不驱逐：否则
             # create/re-arm 期间客户端断开会触发驱逐 → teardown 关闭桥接 →
             # _await_ready 误报 "backend exited during startup"。启动中会话
@@ -1277,9 +1296,18 @@ class SessionSupervisor(TurnHandler):
             if (
                 not live.ws_connections
                 and live.state == SessionState.WARM
-                and not live.busy
                 and live.ready
             ):
+                # 到点仍无人回连 = 判定为真正关闭页面。本轮仍在生成（busy）时
+                # 也中断释放（没人在看，继续跑只会白占并发槽位）：走与
+                # deactivate 相同的中断路径，保证轮次定格 INTERRUPTED +
+                # recovered_context 落库，重开可续接。非 busy 时为无操作。
+                if live.busy:
+                    try:
+                        await self.interrupt(live.sid)
+                    except SessionNotFound:
+                        # adapter 已拆：无需中断，_evict 同样为无操作。
+                        pass
                 await self._evict(live)
         except asyncio.CancelledError:
             pass
