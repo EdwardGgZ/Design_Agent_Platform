@@ -20,8 +20,16 @@ import type {
   UserStats,
 } from '../types/api';
 
-export async function createSession(body: SessionCreateRequest): Promise<SessionResponse> {
-  return api.post(`${API_BASE_PATH}/v1/sessions`, { json: body }).json<SessionResponse>();
+export async function createSession(
+  body: SessionCreateRequest,
+  opts: { force?: boolean } = {},
+): Promise<SessionResponse> {
+  return api
+    .post(`${API_BASE_PATH}/v1/sessions`, {
+      json: body,
+      searchParams: opts.force ? { force: 'true' } : undefined,
+    })
+    .json<SessionResponse>();
 }
 
 /** 获取可用技能类型列表（GET /v1/sessions/skill-types，供前端选择器使用）。 */
@@ -85,12 +93,19 @@ export async function activateSession(sid: string): Promise<SessionResponse> {
   return api.post(`${API_BASE_PATH}/v1/sessions/${sid}/activate`).json<SessionResponse>();
 }
 
-/** Deactivate a LIVE session — save to MinIO + release container. */
+/** Deactivate a LIVE session — save to MinIO + release container.
+ *
+ * `force=true` 时允许后端中断该会话此刻正在生成的轮次（仅用于本页显式
+ * 切走/中断自己的会话）；缺省 false 时，后端对生成中的会话返回 409 拒绝。
+ */
 export async function deactivateSession(
   sid: string,
+  opts: { force?: boolean } = {},
 ): Promise<{ session_id: string; status: string }> {
   return api
-    .post(`${API_BASE_PATH}/v1/sessions/${sid}/deactivate`)
+    .post(`${API_BASE_PATH}/v1/sessions/${sid}/deactivate`, {
+      searchParams: opts.force ? { force: 'true' } : undefined,
+    })
     .json<{ session_id: string; status: string }>();
 }
 

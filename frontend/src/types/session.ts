@@ -55,6 +55,12 @@ export interface Session {
   linked_org_name?: string;
   /** 乐观占位（新建中）：仅存在于本地列表，创建落地后由真实会话替换、失败即移除。 */
   optimistic?: boolean;
+  /**
+   * 该会话此刻是否有轮次正在生成（后端 LiveSession.busy 的映射）。
+   * 跨标签页全局判据：任一页面驱动该会话跑轮次即为 true。用于「切走/新建
+   * 让位」跳过他页正在生成的会话，避免静默打断（后端 deactivate 另有硬守卫）。
+   */
+  busy?: boolean;
 }
 
 /** 终态会话（不再可交互，不建立 WS）。 */

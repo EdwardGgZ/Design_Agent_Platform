@@ -21,6 +21,8 @@ export interface SessionSummary {
   read_only?: boolean;
   /** 会话当前使用的模型（null=后端默认）；切换会话时用于回显下拉。 */
   model?: string | null;
+  /** 是否有轮次正在生成（跨标签页全局判据，供让位/释放跳过他页生成中会话）。 */
+  busy?: boolean;
 }
 
 export interface TurnRecord {
@@ -43,6 +45,9 @@ export interface CreateSessionOptions {
   extraOhArgs?: string[];
   /** 执行策略（平台级，默认 full_auto）：full_auto 全自动 / default 交互审批（与 openharness 一一对应）。 */
   permissionPolicy?: 'full_auto' | 'default';
+  /** 授权中断以新建：本登录名下正生成中的会话（含其他模块 / 其他前端）先中断
+   *  再创建（后端 yield_for_login(force)）。仅在用户经「确认中止会话」后置 true。 */
+  force?: boolean;
 }
 
 export interface SessionPage {
@@ -66,8 +71,9 @@ export interface SessionProvider {
   rename(sessionId: string, title: string): Promise<SessionSummary>;
   /** Activate a COLD session: load from MinIO + assign warm pool container. */
   activate(sessionId: string): Promise<SessionSummary>;
-  /** Deactivate a LIVE session: save to MinIO + release container. */
-  deactivate(sessionId: string): Promise<void>;
+  /** Deactivate a LIVE session: save to MinIO + release container.
+   * `force=true` 允许后端中断生成中的轮次（本页显式切走/中断自己会话时用）。 */
+  deactivate(sessionId: string, opts?: { force?: boolean }): Promise<void>;
   /** Get session archive metadata from MinIO. */
   getMinioHistory?(sessionId: string): Promise<Record<string, unknown>>;
   /** List all archived sessions from MinIO for the current tenant. */

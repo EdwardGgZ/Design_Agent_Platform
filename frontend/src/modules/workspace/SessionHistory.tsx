@@ -31,8 +31,9 @@ function sessionDisplayName(title: string | null | undefined): string {
 }
 
 export interface SessionHistoryProps {
-  /** 点击「新建会话」直接创建（无弹窗）；未提供时按钮禁用。 */
-  onNewSession?: () => void;
+  /** 点击「新建会话」创建；未提供时按钮禁用。参数 `authorizeInterrupt=true`
+   *  表示用户已在「确认中止会话」弹窗授权中断本模块正在生成中的会话。 */
+  onNewSession?: (authorizeInterrupt?: boolean) => void;
   /** 创建会话进行中（按钮 loading）。 */
   creating?: boolean;
   /** 收起面板（产物预览展开时）：宽度归零让位给对话区，关闭预览后恢复。 */
@@ -150,6 +151,14 @@ export function SessionHistory({
   const isGenerating = useConversationStore((s) =>
     currentId ? (s.conversations[currentId]?.turnActive ?? false) : false,
   );
+  // 后端全局 busy 判据（跨标签页）：本页 turnActive 只反映本 tab，漏掉
+  // 「他页正在生成本页选中的会话」与「本页停在 StartView、同模块另有会话在
+  // 生成」两种情况 —— 那会让新建/切换不弹确认、直接撞并发槽位并弹出
+  // 「释放中」toast。改用 busy 让确认弹窗先征询是否中断。
+  const currentBusy = !!currentId && (sessions[currentId]?.busy ?? false);
+  const moduleBusy = Object.values(sessions).some(
+    (s) => s.session_type === agent?.sessionType && !s.read_only && s.busy,
+  );
   // ── 交接锁定：以下任一状态时禁止点击其他会话切换 ──
   // - 新建创建中（optimistic 占位 / POST 未返回）
   // - 有会话释放中（deactivate 未确认落地，含当前会话自己）
@@ -178,7 +187,7 @@ export function SessionHistory({
     // 这里 —— 必须在此同样拦下，否则切换会绕过串行闸门，与正在进行的释放 /
     // 创建踩踏（超并发回归）。当前会话自身不受限（无操作）。
     if (handoffLocked && sid !== currentId) return;
-    if (sid !== currentId && isGenerating) {
+    if (sid !== currentId && (isGenerating || currentBusy)) {
       setPendingLeave({ kind: 'switch', sid });
       return;
     }
@@ -187,7 +196,7 @@ export function SessionHistory({
   };
 
   const handleNewSession = () => {
-    if (isGenerating) {
+    if (isGenerating || moduleBusy) {
       setPendingLeave({ kind: 'new' });
       return;
     }
@@ -429,15 +438,17 @@ export function SessionHistory({
               useConversationStore.getState().abortActiveTurn(currentId);
               if (agent) {
                 // 释放必须走统一入口（闸门 + 串行确认 + in-flight 去重）：
-                // 裸调 deactivate 会让新会话 WS 抢跑并撞并发准入（超并发回归）
-                void releaseSessionWithGate(currentId, agent.providers.session);
+                // 裸调 deactivate 会让新会话 WS 抢跑并撞并发准入（超并发回归）。
+                // 本页确认弹窗=用户主动切走自己的会话，force=true 授权中断生成中的轮次。
+                void releaseSessionWithGate(currentId, agent.providers.session, { force: true });
               }
             }
             if (p.kind === 'switch') {
               selectSession(p.sid);
               if (agent) navigate(`${agent.route}/${p.sid}`);
             } else {
-              onNewSession?.();
+              // 经确认弹窗授权：允许中断本模块正在生成中的会话（含他页驱动）
+              onNewSession?.(true);
             }
           }}
         />
