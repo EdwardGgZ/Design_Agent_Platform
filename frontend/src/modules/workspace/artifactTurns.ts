@@ -14,6 +14,19 @@ export function extractArtifactTurns(messages: Message[]): number[] {
 }
 
 /**
+ * 会话轮次索引 → 该产物在「产物序列」中的序号（1-based）。
+ *
+ * 展示用途：一个会话可能有多轮对话但仅部分轮产出产物（如第 2、4、6 轮），
+ * 直接显示 `turnIndex + 1` 会让用户以为是「会话进行的第 N 轮」，与产物本身
+ * 的先后次序脱节。改为「第 N 轮」（N = 该轮在 artifactTurns 中的位置，即产物序号），
+ * 才是产物预览真正的「产物轮次」（文案沿用「轮」，即便与会话轮不匹配）。turnIndex 不在序列中时回退 1（单产物兜底）。
+ */
+export function artifactOrdinal(turns: number[], turnIndex: number): number {
+  const idx = turns.indexOf(turnIndex);
+  return idx >= 0 ? idx + 1 : 1;
+}
+
+/**
  * 多轮产物预览「当前预览轮次」派生规则（activeTurn 单一权威）。
  *
  * `activeTurn` 由 **turn lifecycle**（conversation.turnActive）与 **artifactTurns**

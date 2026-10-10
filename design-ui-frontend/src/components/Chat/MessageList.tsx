@@ -8,6 +8,7 @@ import type { Message } from '../../types/conversation';
 import type { ApprovalReply } from '../../types/ws';
 import { getAgentByRoute } from '../../platform/registry';
 import { isBlankText } from '../../utils/text';
+import { artifactOrdinal, extractArtifactTurns } from '../../modules/workspace/artifactTurns';
 import { Avatar } from './Avatar';
 import { MessageBubble } from './MessageBubble';
 import { ProcessGroup } from './ProcessGroup';
@@ -119,6 +120,9 @@ export function MessageList({
   const pinnedRef = useRef(true);
 
   const rows = useMemo(() => toRows(messages), [messages]);
+  // 产物序列（升序轮次）：供内嵌产物卡展示「第 N 轮」（产物序号）而非会话轮次，
+  // 与右栏预览面板的轮次口径保持一致（部分轮不产出产物时不会误导）。
+  const artifactTurns = useMemo(() => extractArtifactTurns(messages), [messages]);
   // 思考行作为虚拟列表的最后一项，紧跟消息流末尾（即用户最新输入之后）。
   // 仍由 virtualizer 管理位置（而非作为虚拟容器的兄弟节点）—— 后者依赖
   // totalSize，而「执行过程」折叠框展开时高度从 ~30px 突变到 200px+，
@@ -240,6 +244,11 @@ export function MessageList({
                 <MessageBubble
                   message={row.message}
                   sid={sid}
+                  artifactRound={
+                    row.message.kind === 'assistant' && row.message.hasArtifact
+                      ? artifactOrdinal(artifactTurns, row.message.turnIndex)
+                      : undefined
+                  }
                   onOpenArtifact={onOpenArtifact}
                   onApprove={onApprove}
                 />

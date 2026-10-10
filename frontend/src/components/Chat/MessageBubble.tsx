@@ -26,11 +26,14 @@ const SYSTEM_META = {
 export const MessageBubble = memo(function MessageBubble({
   message,
   sid,
+  artifactRound,
   onOpenArtifact,
   onApprove,
 }: {
   message: Message;
   sid: string;
+  /** 该轮产物的展示序号（第 N 轮），由 MessageList 按产物序列派生。 */
+  artifactRound?: number;
   /** 点击产物卡片展开右栏详情预览。 */
   onOpenArtifact?: (turnIndex: number) => void;
   /** 智能体提问卡片提交回答（与模态框 approve 同签名）。 */
@@ -153,6 +156,7 @@ export const MessageBubble = memo(function MessageBubble({
               <ArtifactCard
                 sid={sid}
                 turnIndex={message.turnIndex}
+                round={artifactRound}
                 mediaType={mediaType}
                 filename={message.filename}
                 onOpen={onOpenArtifact}

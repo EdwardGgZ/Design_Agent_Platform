@@ -8,6 +8,7 @@ import { useEffect, useRef, useState } from 'react';
 import { HtmlPreview } from '../../components/Artifact/HtmlPreview';
 import { VideoModuleIcon } from '../../shared/icons';
 import { MediaPlayer } from './MediaPlayer';
+import { artifactOrdinal } from './artifactTurns';
 
 export interface ArtifactPreviewProps {
   open: boolean;
@@ -15,7 +16,7 @@ export interface ArtifactPreviewProps {
   sid: string | null;
   /** 当前会话携带产物的轮次索引（升序）。 */
   artifactTurns: number[];
-  /** 轮次 → 产物真实文件名（仅预览标题展示用；缺省回退「第 N 轮产物」）。 */
+  /** 轮次 → 产物真实文件名（仅预览标题展示用；缺省回退「第 N 轮」）。 */
   turnFilenames?: Record<number, string | undefined>;
   /** 预览面板正在播放的轮次；null 时展示占位。 */
   activeTurn: number | null;
@@ -42,7 +43,7 @@ export interface ArtifactPreviewProps {
  * 白底胶囊按钮（轮次数字徽章 + 标签 + 箭头）+ 浮层下拉面板（14px 圆角、
  * 大阴影、0.18s 入场动画、选中项 accent 反色 + 对勾）。
  *
- * 文案沿用现有「第 N 轮产物」。原型中的以下元素未搬：
+ * 文案采用「第 N 轮」（N = 该轮在产物序列中的序号，非会话轮次）。原型中的以下元素未搬：
  *   - 按钮副标题（「1 分钟前 · 已生成」）与列表项副标题（「草稿 · 结构初稿」）
  *     —— 无真实时间/状态数据，不展示假信息；
  *   - 面板标题「选择产物版本」、底部「新建一轮产物」按钮
@@ -74,16 +75,21 @@ function TurnSelect({
 }: {
   turns: number[];
   activeTurn: number;
-  /** 轮次 → 产物真实文件名；有值时显示「文件名 · 第 N 轮」，缺省仅「第 N 轮」。 */
+  /** 轮次 → 产物真实文件名；有值时仅显文件名（左侧徽章已标序号），缺省显「第 N 轮」。 */
   filenames?: Record<number, string | undefined>;
   onSelect: (turnIndex: number) => void;
 }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const single = turns.length <= 1;
+  // 展示用「产物序号」：该轮在 artifactTurns 中的位置（第 N 轮），
+  // 而非会话轮次 turnIndex+1 —— 后者会把「第 2、4 轮才出产物」误导成会话进度。
+  const activeRound = artifactOrdinal(turns, activeTurn);
   const label = (turn: number) => {
     const f = filenames?.[turn];
-    return f ? `${f} · 第 ${turn + 1} 轮` : `第 ${turn + 1} 轮`;
+    // 有文件名时只显文件名（左侧数字徽章已标明产物序号，不重复「第 N 轮」）；
+    // 无文件名才回退序号文案。
+    return f ? f : `第 ${artifactOrdinal(turns, turn)} 轮`;
   };
 
   // 点击外部 / Esc 关闭
@@ -106,7 +112,7 @@ function TurnSelect({
   return (
     <div ref={rootRef} style={{ position: 'relative', flex: '0 0 auto' }}>
       {/* 触发按钮：逐像素对齐原型 .select-btn —— 34px 高白底胶囊，
-          轮次数字徽章（22×22 accent 浅底）+ 「第 N 轮产物」标签 + 箭头。
+          产物数字徽章（22×22 accent 浅底）+ 「第 N 轮产物」标签 + 箭头。
           悬停 title 显示产物文件名（label 里不重复，避免标题栏拥挤）。
           hover 变灰底深边框；展开时边框变 accent 并带 3px 浅蓝光环。 */}
       <button
@@ -114,8 +120,8 @@ function TurnSelect({
         onClick={() => !single && setOpen((v) => !v)}
         aria-haspopup="listbox"
         aria-expanded={open}
-        aria-label={`当前第 ${activeTurn + 1} 轮产物${single ? '' : '，点击切换'}`}
-        title={filenames?.[activeTurn] ?? `第 ${activeTurn + 1} 轮产物`}
+        aria-label={`当前第 ${activeRound} 轮产物${single ? '' : '，点击切换'}`}
+        title={filenames?.[activeTurn] ?? `第 ${activeRound} 轮产物`}
         className="flex items-center rounded-[9px] border bg-white outline-none transition-all duration-[180ms] select-none hover:bg-[#f7f8fa] hover:border-[#d6d8dd]"
         style={{
           gap: 8,
@@ -143,12 +149,12 @@ function TurnSelect({
             color: SELECT_COLOR.accent,
           }}
         >
-          {activeTurn + 1}
+          {activeRound}
         </span>
         <span
           style={{ fontSize: 13, fontWeight: 600, color: SELECT_COLOR.text1, whiteSpace: 'nowrap' }}
         >
-          第 {activeTurn + 1} 轮产物
+          第 {activeRound} 轮产物
         </span>
         {!single && (
           <span
@@ -246,7 +252,7 @@ function TurnSelect({
                       color: isActive ? '#fff' : SELECT_COLOR.text2,
                     }}
                   >
-                    {turn + 1}
+                    {artifactOrdinal(turns, turn)}
                   </span>
                   <span
                     style={{
@@ -307,13 +313,16 @@ function Placeholder({ label }: { label: string }) {
 function ArtifactView({
   sid,
   turnIndex,
+  round,
   mediaType,
   filename,
 }: {
   sid: string;
   turnIndex: number;
+  /** 展示用产物序号（第 N 轮）；URL/下载仍用 turnIndex。 */
+  round: number;
   mediaType: string;
-  /** 产物真实文件名（仅预览标题展示用）；缺省回退「第 N 轮产物」。 */
+  /** 产物真实文件名（仅预览标题展示用）；缺省回退「第 N 轮」。 */
   filename?: string | null;
 }) {
   if (mediaType.startsWith('video/')) {
@@ -338,7 +347,7 @@ function ArtifactView({
         key={turnIndex}
         streamUrl={artifactStreamUrl(sid, turnIndex)}
         sourceUrl={artifactSourceUrl(sid, turnIndex)}
-        name={filename ? `${filename} · 第 ${turnIndex + 1} 轮` : `第 ${turnIndex + 1} 轮`}
+        name={filename ? filename : `第 ${round} 轮`}
         compact
       />
     );
@@ -477,6 +486,7 @@ export function ArtifactPreview({
             <ArtifactView
               sid={sid}
               turnIndex={activeTurn}
+              round={artifactOrdinal(artifactTurns, activeTurn)}
               mediaType={mediaType}
               filename={turnFilenames?.[activeTurn]}
             />
