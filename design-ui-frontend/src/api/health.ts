@@ -1,4 +1,4 @@
-// 健康检查 API：/design_ui/healthz、/design_ui/readyz（无需 API Key，独立轻量实例）。
+// 健康检查 API：/ui_agent/healthz、/ui_agent/readyz（无需 API Key，独立轻量实例）。
 
 import ky from 'ky';
 import { API_BASE_PATH } from '../utils/constants';

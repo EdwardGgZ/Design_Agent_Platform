@@ -78,7 +78,7 @@
   background: transparent;
   border-radius: 0;
 }
-/* 本应用（/design_ui/）的 logo 是纯展示标识：单能力域独立前端没有主页可返回，
+/* 本应用（/ui_agent/）的 logo 是纯展示标识：单能力域独立前端没有主页可返回，
    故不设 cursor: pointer、也没有悬停反馈。主前端（frontend/）的 logo 可点回首页，
    那一侧的 .header-logo 保留 pointer 与 :hover —— 两边是有意为之的差异。 */
 

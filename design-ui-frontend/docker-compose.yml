@@ -3,7 +3,7 @@
 #
 # 日常开发已并入平台主栈（根目录 docker-compose.yml 的 ui-frontend 服务，
 # docker compose up -d 一起拉起）。本文件仅用于目标服务器：只起一个无状态
-# nginx，把已存在的后端接到 /design_ui/ 入口前缀下，不含任何后端服务、
+# nginx，把已存在的后端接到 /ui_agent/ 入口前缀下，不含任何后端服务、
 # 不创建容器池。
 #
 # ⚠️ 与主栈的 ui-frontend 同名容器同端口，二者互斥 —— 用本文件前先：
@@ -56,7 +56,7 @@ services:
       # 只需 restart 容器即可生效，无需重新 build 镜像。
       - ./nginx.conf.template:/etc/nginx/templates/app.conf.template:ro
     ports:
-      # 对外端口。前面通常还有一层网关把 /design_ui/ 路由到这里（平台的
+      # 对外端口。前面通常还有一层网关把 /ui_agent/ 路由到这里（平台的
       # nginx/gateway.conf 即如此，指向 5176）。
       - "${UI_PORT:-5176}:80"
     networks:

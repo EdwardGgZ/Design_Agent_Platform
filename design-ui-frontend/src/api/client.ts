@@ -10,7 +10,7 @@ import { useUiStore } from '../store/uiStore';
 import type { ApiErrorBody } from '../types/api';
 import { CONCURRENCY_BUSY_MESSAGE } from '../utils/constants';
 
-// 入口前缀说明：生产网关仅接受 /design_ui/* 请求（nginx/gateway.conf 剥离前缀后转发）。
+// 入口前缀说明：生产网关仅接受 /ui_agent/* 请求（nginx/gateway.conf 剥离前缀后转发）。
 // 不使用 ky 的 prefixUrl——它只做字符串拼接，会把测试传入的绝对 URL 破坏；
 // 各 API 模块统一在路径字面量中显式拼接 API_BASE_PATH（见 src/api/sessions.ts / health.ts）。
 export const api = ky.create({
@@ -69,7 +69,7 @@ export const api = ky.create({
 });
 
 /** 创建会话请求（POST /v1/sessions）：429/503 由模块页 mapCreateError 就地处理。
- *  注意带前缀后 pathname 为 /design_ui/v1/sessions，用 endsWith 兼容两种形态。 */
+ *  注意带前缀后 pathname 为 /ui_agent/v1/sessions，用 endsWith 兼容两种形态。 */
 function isCreateSessionRequest(request: Request): boolean {
   try {
     return request.method === 'POST' && new URL(request.url).pathname.endsWith('/v1/sessions');

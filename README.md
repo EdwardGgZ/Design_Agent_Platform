@@ -19,7 +19,7 @@
 ```
 浏览器 ── http://localhost:5175 ──▶ design-frontend (nginx :80)        ┐ 两个入口、
        └ http://localhost:5176 ──▶ design-ui-frontend (nginx :80)     ┘ 同一个后端
-        │  /design_agent/ 或 /design_ui/ 前缀，同源反代 REST + WebSocket
+        │  /design_agent/ 或 /ui_agent/ 前缀，同源反代 REST + WebSocket
         ▼
         backend (FastAPI :8001, uvicorn --workers 1)
         │  ├── /v1/sessions/**   会话 CRUD / turns / artifacts / workspace
@@ -72,10 +72,10 @@ Design_Agent_Platform/
 │   ├── drawio-skill/           # DrawIO 图表设计技能
 │   └── hyperframes/            # 视频生成技能（含 21 个子技能：slideshow / faceless-explainer / qwen3-tts 等）
 ├── docker/                     # chrome（构建辅助资源）
-├── nginx/gateway.conf          # 平台网关（/design_agent/ → :5175、/design_ui/ → :5176）
+├── nginx/gateway.conf          # 平台网关（/design_agent/ → :5175、/ui_agent/ → :5176）
 ├── Dockerfile                  # 主镜像（多阶段：whisper.cpp / Kokoro TTS / drawio CLI / Chrome）
 ├── docker-compose.yml          # postgres + minio + backend + design-frontend
-├── docker-compose-gateway.yml  # 网关模式（:8848 → /design_agent/ 与 /design_ui/）
+├── docker-compose-gateway.yml  # 网关模式（:8848 → /design_agent/ 与 /ui_agent/）
 ├── design-ui-frontend/         # UI 独立前端（独立源码 + Dockerfile + 镜像 + compose）
 └── .env.example                # 环境变量模板
 ```
@@ -113,13 +113,13 @@ docker compose logs -f backend     # 追后端日志
 ```
 
 - 平台入口：<http://localhost:5175>（或经网关 <http://localhost:8848/design_agent/>）
-- UI 服务入口：<http://localhost:8848/design_ui/>（可选，由独立工程 `design-ui-frontend/` 提供，见下节 5）
+- UI 服务入口：<http://localhost:8848/ui_agent/>（可选，由独立工程 `design-ui-frontend/` 提供，见下节 5）
 - 健康检查：`GET http://localhost:5175/healthz`（design-frontend 同源反代到 backend）
 - 交互式 API 文档：backend 端口未发布到宿主机，需 `docker exec` 进容器或临时加 `-p` 映射访问
 
 ### 4. 网关部署（可选，生产路径）
 
-对外暴露 `:8848`，请求统一带入口前缀（`/design_agent/` 或 `/design_ui/`；剥离前缀后转发到对应前端，同源无 CORS）：
+对外暴露 `:8848`，请求统一带入口前缀（`/design_agent/` 或 `/ui_agent/`；剥离前缀后转发到对应前端，同源无 CORS）：
 
 ```bash
 docker compose -f docker-compose-gateway.yml up -d
@@ -129,7 +129,7 @@ docker compose -f docker-compose-gateway.yml up -d
 
 ### 5. UI 服务独立入口（可选）
 
-把 UI 原型能力域作为**独立服务入口**对外提供：`/design_ui/` 与主栈 `/design_agent/`
+把 UI 原型能力域作为**独立服务入口**对外提供：`/ui_agent/` 与主栈 `/design_agent/`
 并存。前端已拆分为仓库根的独立工程 [`design-ui-frontend/`](design-ui-frontend/README.md)
 —— 独立源码、独立 Dockerfile、独立镜像、独立 compose，**不新增后端、不新增任何预暖容器**。
 
@@ -138,10 +138,10 @@ cd design-ui-frontend
 npm ci && npm run build                             # ① 构建产物（前缀固定在 vite.config.ts 的 BASE）
 docker build -t design-agent-ui-frontend:latest .   # ② 构建独立镜像
 docker compose up -d                                # ③ 起 UI 前端（加入主栈网络）
-# ④ 网关已含 /design_ui/ location（nginx/gateway.conf），重启网关使其生效：
+# ④ 网关已含 /ui_agent/ location（nginx/gateway.conf），重启网关使其生效：
 docker compose -f ../docker-compose-gateway.yml up -d --force-recreate gateway
 
-# 访问 http://<host>:8848/design_ui/  → UI 服务首页
+# 访问 http://<host>:8848/ui_agent/  → UI 服务首页
 ```
 
 - **共享**：后端、会话库 / 统计 / 收藏 / 容器池，全部与主栈同一份；并发额度也是同一个
@@ -161,8 +161,8 @@ docker compose -f ../docker-compose-gateway.yml up -d --force-recreate gateway
 | minio | （内部）9000 / 9001 | 会话存档权威源，bucket `design-agent`，按 `{login_name}/{module}/{session_id}/` 组织（`module` 为技能模块，模块隔离） |
 | backend | （内部）8001 | FastAPI 会话网关（单 worker；不发布宿主机端口，仅容器内网 `backend:8001`） |
 | design-frontend | 5175:80 | 主栈前端（nginx 静态资源 + 同源反代 REST/WS 到 backend:8001） |
-| design-ui-frontend | 5176:80 | UI 独立前端（`design-ui-frontend/`，独立镜像 `design-agent-ui-frontend:latest`，产物按 `/design_ui/` 构建；后端与容器池复用主栈） |
-| gateway | 8848 | 可选网关（`docker-compose-gateway.yml`），`/design_agent/` 与 `/design_ui/` 前缀路由 |
+| design-ui-frontend | 5176:80 | UI 独立前端（`design-ui-frontend/`，独立镜像 `design-agent-ui-frontend:latest`，产物按 `/ui_agent/` 构建；后端与容器池复用主栈） |
+| gateway | 8848 | 可选网关（`docker-compose-gateway.yml`），`/design_agent/` 与 `/ui_agent/` 前缀路由 |
 | oh-pool-{0..N-1} | （内部）9000+N / 9200+N | 预暖池容器（控制 API / WS 桥接端口，不对外发布） |
 
 ## 配置说明（`.env`）

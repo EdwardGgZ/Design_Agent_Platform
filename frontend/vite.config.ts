@@ -12,7 +12,7 @@ import tailwindcss from '@tailwindcss/vite';
 //   docker compose up -d design-frontend 后访问 http://localhost:5175
 //   （或经 gateway:80 的 http://localhost/design_agent/）
 //
-// 需要 /design_ui/ 前缀的 UI 独立前端已拆分为仓库根的 design-ui-frontend/
+// 需要 /ui_agent/ 前缀的 UI 独立前端已拆分为仓库根的 design-ui-frontend/
 // （独立源码、独立镜像、独立 compose），不由本工程构建。
 export default defineConfig({
   base: '/design_agent/',

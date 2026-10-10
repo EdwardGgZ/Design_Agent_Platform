@@ -14,12 +14,12 @@ import tailwindcss from '@tailwindcss/vite';
 // 只改 base 而漏改 API 路径，页面能正常打开但所有接口 404，症状极隐蔽。
 //
 // 该前缀必须与**对外 URL** 的前缀一致。经平台网关访问时是
-// http://<host>:8848/design_ui/ —— 网关剥掉 /design_ui/ 再转发到本容器（:80），
+// http://<host>:8848/ui_agent/ —— 网关剥掉 /ui_agent/ 再转发到本容器（:80），
 // 容器内 nginx 看到的始终是根路径（见 nginx.conf.template）。
 //
 // 若要改成独立域名 / 根路径部署：把下面这行改成 '/'，重新构建即可；资源与 API
 // 路径都会跟随（路由 basename 与 stripBasePath 的实现见上述两个源文件）。
-const BASE = '/design_ui/';
+const BASE = '/ui_agent/';
 
 export default defineConfig({
   base: BASE,

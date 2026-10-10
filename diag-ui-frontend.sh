@@ -100,7 +100,7 @@ hr "⑤ 走网关（浏览器实际走的路径）"
 if ! command -v curl >/dev/null 2>&1; then
   no "本机没有 curl，跳过（不影响前面的结论）"
 else
-  URL="http://localhost:${GW_PORT}/design_ui/"
+  URL="http://localhost:${GW_PORT}/ui_agent/"
   inf "GET $URL"
   HTML=$(curl -s --max-time 10 "$URL" 2>/dev/null || true)
   if [ -z "$HTML" ]; then
@@ -109,7 +109,7 @@ else
     JS=$(printf '%s' "$HTML" | grep -o 'assets/[^"]*\.js' | head -1)
     inf "返回的 index.html 引用：${JS:-<没解析到>}"
     if [ -n "$JS" ]; then
-      N=$(curl -s --max-time 20 "http://localhost:${GW_PORT}/design_ui/${JS}" 2>/dev/null | grep -c "$MARK" || true)
+      N=$(curl -s --max-time 20 "http://localhost:${GW_PORT}/ui_agent/${JS}" 2>/dev/null | grep -c "$MARK" || true)
       if [ "${N:-0}" -gt 0 ]; then
         ok "该 js 含「$MARK」—— 服务器整条链路是新的，问题在浏览器缓存/标签页"
       else
@@ -140,7 +140,7 @@ cat <<EOF
                        docker compose -f $UI/docker-compose.yml restart
 
   F) ⑤ 的 js 含「$MARK」而页面依旧 → 服务器全是新的，纯浏览器侧：
-                       先用无痕窗口打开 http://<服务器>:${GW_PORT}/design_ui/
+                       先用无痕窗口打开 http://<服务器>:${GW_PORT}/ui_agent/
                        如果无痕正常 → 是普通缓存，清一下即可。
                        如果无痕也一样 → 你打开的可能是主前端：/design_agent/space
                        的面包屑也会显示「| 个人空间」，看最左边 logo 能不能点，

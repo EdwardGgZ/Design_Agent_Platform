@@ -1,7 +1,7 @@
 // 全局常量：白名单参数、WS 关闭码映射、心跳/重连/渲染节流参数等。
 
 /** 本服务入口前缀：所有对外请求（API / WS / 健康检查）都必须携带该前缀
- * （平台网关只路由带 /design_ui/ 前缀的请求，见平台仓库 nginx/gateway.conf）。
+ * （平台网关只路由带 /ui_agent/ 前缀的请求，见平台仓库 nginx/gateway.conf）。
  *
  * 取自 vite 的 BASE_URL（= vite.config.ts 的 BASE，含尾斜杠），与静态资源引用、
  * 路由 basename 同源：换入口前缀只改 BASE 一处，这里自动跟随。

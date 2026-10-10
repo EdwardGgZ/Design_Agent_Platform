@@ -61,11 +61,11 @@ function PlatformLayout() {
 
 export function AppRouter() {
   return (
-    // basename 对齐网关入口前缀（vite base=/design_ui/）。
-    // 必须保留结尾斜杠（/design_ui/）：网关 location /design_ui/
+    // basename 对齐网关入口前缀（vite base=/ui_agent/）。
+    // 必须保留结尾斜杠（/ui_agent/）：网关 location /ui_agent/
     // 仅匹配带尾斜杠的路径，若 basename 为裸 /design_ui，则 navigate('/')
     // 生成的 URL 为 /design_ui（无尾斜杠），网关不匹配 → 白屏；刷新
-    // 也会丢端口/前缀。保留尾部 / 后所有站内 URL 统一为 /design_ui/...。
+    // 也会丢端口/前缀。保留尾部 / 后所有站内 URL 统一为 /ui_agent/...。
     <BrowserRouter basename={import.meta.env.BASE_URL}>
       <Routes>
         <Route element={<PlatformLayout />}>

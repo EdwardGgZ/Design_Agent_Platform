@@ -5,8 +5,8 @@
 
 | 项 | 值 |
 | --- | --- |
-| 入口前缀 | `/design_ui/`（vite `base`，见 [vite.config.ts](vite.config.ts)） |
-| 对外地址 | 经平台网关 `http://<host>:8848/design_ui/`；容器自身发布 `5176:80` |
+| 入口前缀 | `/ui_agent/`（vite `base`，见 [vite.config.ts](vite.config.ts)） |
+| 对外地址 | 经平台网关 `http://<host>:8848/ui_agent/`；容器自身发布 `5176:80` |
 | 镜像 | `design-agent-ui-frontend:latest`（[Dockerfile](Dockerfile)） |
 | 目标架构 | **`linux/amd64`** —— 构建时必须带 `--platform linux/amd64`（见下） |
 | 容器名 | `design-ui-frontend` |
@@ -96,7 +96,7 @@ cd design-ui-frontend && docker compose up -d
   名全部与平台错开，可独立重启/回滚，`docker compose down` 不影响平台任何服务。
 - **源码已分叉**：本目录自 2026-09-23 拆分后**独立演进**，与平台 `frontend/` 不再
   自动同步；两边的改动需要各自维护。
-- 平台侧的网关配置（把 `/design_ui/` 路由到本服务）在平台的 `nginx/gateway.conf`，
+- 平台侧的网关配置（把 `/ui_agent/` 路由到本服务）在平台的 `nginx/gateway.conf`，
   属平台仓库内容，不在本目录内。
 
 ## 换前缀

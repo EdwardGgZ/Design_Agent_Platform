@@ -155,7 +155,7 @@ export type ClientFrame = SubmitFrame | ApproveFrame | RetryFrame | PingFrame;
 
 import { API_BASE_PATH } from '../utils/constants';
 
-/** 构建 WS URL：/design_ui/v1/sessions/{sid}/ws?last_turn_index=N&user_login=...&resume=true */
+/** 构建 WS URL：/ui_agent/v1/sessions/{sid}/ws?last_turn_index=N&user_login=...&resume=true */
 export function buildWsUrl(
   sid: string,
   lastTurnIndex: number | null,

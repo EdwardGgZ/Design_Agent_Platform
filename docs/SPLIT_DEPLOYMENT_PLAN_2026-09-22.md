@@ -125,7 +125,7 @@ for c in existing:
 ```
                         ┌─ /design_agent/ ─→ design-frontend(5175:80) ─┐
 浏览器 → gateway :8848 ─┤                                               ├─→ backend:8001 ─→ 池容器(共享)
-                        └─ /design_ui/    ─→ design-ui-frontend(5176:80)┘
+                        └─ /ui_agent/    ─→ design-ui-frontend(5176:80)┘
                                                                         └─→ postgres / minio（同一份）
 ```
 
@@ -137,17 +137,17 @@ for c in existing:
 `/design_agent/` 同一个 upstream —— 前端、后端、compose 全部零改动。限制：两条入口共用同一份
 dist，UI 上一模一样。
 
-### 4.3 A2：独立前缀 `/design_ui/`（已实施；下表是**初版机制**，已被「实施记录②」取代）
+### 4.3 A2：独立前缀 `/ui_agent/`（已实施；下表是**初版机制**，已被「实施记录②」取代）
 
 改动点与落地结果：
 
 | # | 文件 | 改动 |
 |---|---|---|
-| 1 | [frontend/vite.config.ts:20-22](../frontend/vite.config.ts#L20-L22) | `base` 改为按 `--mode` 查表：`production → /design_agent/`、`design_ui → /design_ui/`（[:32](../frontend/vite.config.ts#L32)） |
+| 1 | [frontend/vite.config.ts:20-22](../frontend/vite.config.ts#L20-L22) | `base` 改为按 `--mode` 查表：`production → /design_agent/`、`design_ui → /ui_agent/`（[:32](../frontend/vite.config.ts#L32)） |
 | 2 | [frontend/src/utils/constants.ts:10](../frontend/src/utils/constants.ts#L10) | `API_BASE_PATH` 由字面量改为 `import.meta.env.BASE_URL.replace(/\/$/, '')` |
 | 3 | [frontend/package.json:9](../frontend/package.json#L9) | 新增 `build:ui` 脚本 |
 | 4 | [docker-compose-ui.yml](../docker-compose-ui.yml) | **新增**单服务栈 |
-| 5 | [nginx/gateway.conf](../nginx/gateway.conf) | 新增 upstream 与 `location /design_ui/` |
+| 5 | [nginx/gateway.conf](../nginx/gateway.conf) | 新增 upstream 与 `location /ui_agent/` |
 
 **为什么只要改这两处常量**：其余前缀引用全部从 `base` 派生 —— [router.tsx:66](../frontend/src/router.tsx#L66) 的
 `basename={import.meta.env.BASE_URL}`、`registry.tsx` 的 `stripBasePath`、`index.html` 的 `%BASE_URL%`
@@ -308,17 +308,17 @@ container_config["HostConfig"]["PortBindings"][f"{slot.ws_port}/tcp"] = [
 
 ```bash
 # 1) 新入口通
-curl -sI  http://localhost:8848/design_ui/            # 200 + text/html
-curl -s   http://localhost:8848/design_ui/healthz      # 后端健康（证明反代链路通）
+curl -sI  http://localhost:8848/ui_agent/            # 200 + text/html
+curl -s   http://localhost:8848/ui_agent/healthz      # 后端健康（证明反代链路通）
 # 2) 老入口没被弄坏
 curl -sI  http://localhost:8848/design_agent/          # 200
 # 3) 「没有多给容器」的证据
 docker ps --format '{{.Names}}' | grep -c '^oh-pool-'  # 应与改动前一致
-# 4) 浏览器：/design_ui/ → 建会话 → 真实一轮生成
-#    Network 面板里请求路径应为 /design_ui/v1/...（若是 404，见 §4.3 那处常量）
+# 4) 浏览器：/ui_agent/ → 建会话 → 真实一轮生成
+#    Network 面板里请求路径应为 /ui_agent/v1/...（若是 404，见 §4.3 那处常量）
 ```
 
-**回滚**：删掉 gateway 的 `location /design_ui/` → recreate gateway → `docker compose -f docker-compose-ui.yml down`。
+**回滚**：删掉 gateway 的 `location /ui_agent/` → recreate gateway → `docker compose -f docker-compose-ui.yml down`。
 
 ### 8.2 路线 C 的关键回归（若日后采用）
 
@@ -371,7 +371,7 @@ SELECT session_type, count(*) FROM conversations GROUP BY session_type;
 | [frontend/package.json:9](../frontend/package.json#L9) | 改 | 新增 `build:ui` = `tsc -b && vite build --mode design_ui --outDir dist-ui` |
 | [frontend/.gitignore](../frontend/.gitignore)、[.dockerignore](../frontend/.dockerignore) | 改 | 忽略 `dist-ui`（不进 git；也不进镜像构建上下文，只经 compose 挂载） |
 | [docker-compose-ui.yml](../docker-compose-ui.yml) | **新增** | 单服务栈 `design-agent-ui`：`design-ui-frontend`（复用 `design-agent-frontend:latest`），挂 `dist-ui`，`5176:80`，`external: true` 加入主栈网络 |
-| [nginx/gateway.conf](../nginx/gateway.conf) | 改 | 新增 `upstream design_ui_frontend`（`host.docker.internal:5176`）与 `location /design_ui/`，与主入口逐行一致（含 WS 升级与 86400s 超时） |
+| [nginx/gateway.conf](../nginx/gateway.conf) | 改 | 新增 `upstream design_ui_frontend`（`host.docker.internal:5176`）与 `location /ui_agent/`，与主入口逐行一致（含 WS 升级与 86400s 超时） |
 | [README.md](../README.md) | 改 | 架构图、仓库结构、端口表、快速开始新增「5. UI 服务独立入口」 |
 
 ### 三处实现细节（与 §4.3 草稿的差异）
@@ -418,7 +418,7 @@ docker compose -f docker-compose-ui.yml config
 | 项 | 值 |
 |---|---|
 | 源码 | `design-ui-frontend/`（自 `frontend/` 整体复制，此后独立演进） |
-| 入口前缀 | `/design_ui/`（vite `base` 常量，单入口，**无 mode 表**） |
+| 入口前缀 | `/ui_agent/`（vite `base` 常量，单入口，**无 mode 表**） |
 | 镜像 | `design-agent-ui-frontend:latest`（自带 [`design-ui-frontend/Dockerfile`](../design-ui-frontend/Dockerfile)） |
 | 容器 / 端口 | `design-ui-frontend` / `5176:80` |
 | compose | `design-ui-frontend/docker-compose.yml`（单服务栈，`name: design-ui-frontend`，external 加入后端网络） |
@@ -427,7 +427,7 @@ docker compose -f docker-compose-ui.yml config
 平台侧改动收敛为两处：
 
 - [nginx/gateway.conf](../nginx/gateway.conf)：新增 `upstream design_ui_frontend`（`host.docker.internal:5176`）
-  与 `location /design_ui/`，与主入口逐行一致（含 WS 升级与 86400s 超时）。**这是唯一把两个入口串起来的文件**。
+  与 `location /ui_agent/`，与主入口逐行一致（含 WS 升级与 86400s 超时）。**这是唯一把两个入口串起来的文件**。
 - [frontend/](../frontend/)：还原为单一 `/design_agent/` 前缀（撤掉 ① 的 mode 表与 `build:ui`），
   仅保留 `src/utils/constants.ts` 的 `API_BASE_PATH` 从 `BASE_URL` 派生这一处改进。
 
@@ -440,7 +440,7 @@ docker compose -f docker-compose-ui.yml config
 |---|---|
 | `design-ui-frontend`：`npm ci` → `npm run build`（`tsc -b` 全量类型检查 + vite build） | 通过，产出 `dist/` 11 个文件 |
 | 产物前缀污染 | `dist` 里 `/design_agent` **0** 处、`/design_ui` **9** 处 |
-| `dist/index.html` 实际注入 | `src="/design_ui/assets/index-*.js"`、`/design_ui/GuipAPI.xc2.js`、`/design_ui/favicon.svg` |
+| `dist/index.html` 实际注入 | `src="/ui_agent/assets/index-*.js"`、`/ui_agent/GuipAPI.xc2.js`、`/ui_agent/favicon.svg` |
 | `frontend`：还原后重建 | 通过；产物里 `/design_ui` **0** 处（主入口未被污染） |
 | 三个 compose 的 YAML 解析（`ruby -E UTF-8 -ryaml`） | 全部 OK |
 | 交付包 `design-ui-frontend-2026-09-23.tar.gz` | 524K / 130 文件；解包后 `diff -r` 逐字节一致；无 `._*` / `.DS_Store` |
@@ -454,11 +454,11 @@ docker compose -f docker-compose-ui.yml config
 |---|---|
 | `docker build --platform linux/amd64 -t design-agent-ui-frontend:latest .` | 成功（基础镜像经 daocloud 镜像源拉取 —— Docker Hub 在本机不可达） |
 | 首版交付镜像的架构 | ❌ **错**：在 Apple Silicon 上构建时未指定 `--platform`，产出 arm64；服务器（amd64）报 `The requested image's platform (linux/arm64) does not match the detected host platform (linux/amd64/v4)`。已重建为 amd64 并复验 |
-| 重建后冒烟（本机 `--platform linux/amd64` 模拟运行） | 容器内 `uname -m` = `x86_64`；`GET /` → 200；`/design_ui/` 前缀正确；上游 `server backend:8001;` |
+| 重建后冒烟（本机 `--platform linux/amd64` 模拟运行） | 容器内 `uname -m` = `x86_64`；`GET /` → 200；`/ui_agent/` 前缀正确；上游 `server backend:8001;` |
 | 容器启动（`--add-host backend:127.0.0.1` 伪造后端名） | entrypoint 渲染模板 → `nginx -t` 通过 → worker 起来 |
 | 容器内渲染出的上游 | `server backend:8001;`（与 `SESSION_HOST`/`SESSION_PORT` 一致） |
 | 静态资源 | `GET /` → 200；`GET /assets/index-*.js` → 200 |
-| `index.html` 前缀 | `src="/design_ui/assets/..."`、`/design_ui/GuipAPI.xc2.js` |
+| `index.html` 前缀 | `src="/ui_agent/assets/..."`、`/ui_agent/GuipAPI.xc2.js` |
 | `/healthz` | 502 —— 该测试里没有后端，502 恰好证明反代已接线 |
 | 安全头 | CSP / X-Frame-Options / X-Content-Type-Options 均在 |
 | 镜像导出 + `docker load` 往返 | `--provenance=false --sbom=false` 构建，28M tar；删掉本地镜像后重新载入并跑通 |
@@ -471,7 +471,7 @@ docker compose -f docker-compose-ui.yml config
 
 ### 仍未验证
 
-真实后端联调：浏览器打开 `/design_ui/`、WS 流式对话、会话创建 —— 需要平台栈在运行。
+真实后端联调：浏览器打开 `/ui_agent/`、WS 流式对话、会话创建 —— 需要平台栈在运行。
 
 ### 仍未处理（与本次拆分无关）
 

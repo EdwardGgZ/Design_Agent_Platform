@@ -98,7 +98,7 @@ up() {
   echo
   info "入口（把 <服务器IP> 换成实际地址）"
   echo "    老前端  http://<服务器IP>:8848/design_agent/"
-  echo "    新前端  http://<服务器IP>:8848/design_ui/"
+  echo "    新前端  http://<服务器IP>:8848/ui_agent/"
   echo
   echo "    直连前端端口也通：5175（老）/ 5176（新），绕过网关"
 }
