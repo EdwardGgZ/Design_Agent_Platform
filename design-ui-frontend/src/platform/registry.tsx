@@ -75,6 +75,11 @@ export function getAgent(id: string): AgentDescriptor | undefined {
   return byId.get(id);
 }
 
+/** 按 session_type 反查能力域（跨模块并发占用者文案用；本工程只含 ui，未知域返回 undefined）。 */
+export function getAgentBySessionType(sessionType: string): AgentDescriptor | undefined {
+  return AGENTS.find((a) => a.sessionType === sessionType);
+}
+
 /** 剥离 BrowserRouter basename（vite BASE_URL，含尾斜杠，如 /ui_agent/）前缀，
  * 得到路由匹配用路径（除去前缀后以 / 开头）。
  * 注：basename 只影响路由匹配，useLocation().pathname 仍含完整前缀。 */

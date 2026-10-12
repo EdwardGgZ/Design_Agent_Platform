@@ -178,3 +178,42 @@ export function releaseSessionWithGate(
   releasing.set(sid, task);
   return task;
 }
+
+/**
+ * 释放「本模块列表看不到」的跨模块占用者（预检命中的其他模块生成中会话）。
+ *
+ * 不能走 releaseSessionWithGate：它先查本模块 store，占用者不在列表里会被
+ * 「session 缺失」短路跳过 deactivate。本函数不依赖 store 存在性：
+ * ①开闸门（目标 WS 等它释放完再建连）→ ②deactivate(force)（REST 按 sid +
+ * login 归属，跨模块可达）→ ③轮询确认非 live（槽位已归还）→ ④开闸。
+ * 列表刷新按**调用方模块**（refreshSessionType），绝不用占用者的 session_type
+ *（否则会把别的域会话灌进本模块列表，串味）。
+ */
+export function releaseExternalOccupant(
+  sid: string,
+  provider: SessionProvider,
+  opts: { refreshSessionType?: string } = {},
+): Promise<void> {
+  const inflight = releasing.get(sid);
+  if (inflight) return inflight;
+  useSessionHandoffStore.getState().begin(sid);
+  useWsStore.getState().setStatus(sid, 'idle');
+  const task = (async () => {
+    try {
+      await withTimeout(provider.deactivate(sid, { force: true }), RELEASE_CONFIRM_TIMEOUT_MS);
+    } catch {
+      // deactivate 失败/超时不视为已释放，是否放行由确认轮询按服务端事实裁决
+    }
+    try {
+      await confirmReleased(provider, sid);
+    } catch {
+      // 确认异常：保守放行，避免把目标会话永久挡在门外
+    }
+    releasing.delete(sid);
+    useSessionHandoffStore.getState().end(sid);
+    useWsStore.getState().setStatus(sid, 'idle');
+    if (opts.refreshSessionType) requestSessionListRefresh(opts.refreshSessionType);
+  })();
+  releasing.set(sid, task);
+  return task;
+}

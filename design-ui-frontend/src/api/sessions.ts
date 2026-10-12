@@ -59,6 +59,29 @@ export async function getSession(sid: string): Promise<SessionResponse> {
   return api.get(`${API_BASE_PATH}/v1/sessions/${sid}`).json<SessionResponse>();
 }
 
+/** 并发占用预检结果：本登录名下正占用全局槽位的「正在生成」会话（跨模块）。 */
+export interface SessionOccupant {
+  session_id: string;
+  session_type: string;
+  title: string | null;
+}
+
+/**
+ * 切换/新建前的并发占用预检（GET /v1/sessions/occupant）。
+ *
+ * 并发按 login_name 全局计（跨模块），本模块列表看不到其他模块的占用者，
+ * 故由后端权威返回「本登录名下正在生成的会话」及其模块。``excludeSid`` 传切换
+ * 目标（正被别处生成的目标会话不算占用者）。预检失败由调用方容错（不阻断切换）。
+ */
+export async function getBusyOccupant(excludeSid?: string): Promise<SessionOccupant | null> {
+  const searchParams = new URLSearchParams();
+  if (excludeSid) searchParams.set('exclude', excludeSid);
+  const resp = await api
+    .get(`${API_BASE_PATH}/v1/sessions/occupant`, { searchParams })
+    .json<{ occupant: SessionOccupant | null }>();
+  return resp.occupant;
+}
+
 /** 轮次历史（§2.7，按 turn_index 升序，after_index 游标分页）。 */
 export async function listTurns(
   sid: string,

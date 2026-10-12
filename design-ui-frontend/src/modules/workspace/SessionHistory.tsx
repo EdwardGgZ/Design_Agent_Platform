@@ -14,10 +14,12 @@ import { loadMoreSessions, refreshSessionList } from '../../hooks/useSessionList
 import { useCloseSession } from '../../hooks/useCloseSession';
 import { useRenameSession } from '../../hooks/useRenameSession';
 import { RenameSessionDialog } from './RenameSessionDialog';
+import { getBusyOccupant } from '../../api/sessions';
+import type { SessionOccupant } from '../../api/sessions';
 import { useAuthStore } from '../../store/authStore';
 import { useConversationStore } from '../../store/conversationStore';
-import { getAgentByRoute } from '../../platform/registry';
-import { releaseSessionWithGate } from '../../platform/sessionRelease';
+import { getAgentByRoute, getAgentBySessionType } from '../../platform/registry';
+import { releaseExternalOccupant, releaseSessionWithGate } from '../../platform/sessionRelease';
 import { useSessionHandoffStore } from '../../store/sessionHandoffStore';
 import { useSessionStore } from '../../store/sessionStore';
 import { useWsStore } from '../../store/wsStore';
@@ -146,7 +148,7 @@ export function SessionHistory({
   // ── 离开守卫：当前会话正在生成（轮次执行中）时，切换 / 新建需先确认「中止会话」──
   // 空闲会话直接切换不打扰；确认后执行原动作（切走即释放容器，执行中任务被中断）。
   const [pendingLeave, setPendingLeave] = useState<
-    { kind: 'switch'; sid: string } | { kind: 'new' } | null
+    { kind: 'switch'; sid: string; occupant?: SessionOccupant } | { kind: 'new' } | null
   >(null);
   const isGenerating = useConversationStore((s) =>
     currentId ? (s.conversations[currentId]?.turnActive ?? false) : false,
@@ -179,7 +181,7 @@ export function SessionHistory({
   const handoffLocked = creating || pendingCount > 0 || currentConnecting;
 
   /** 打开历史会话：选中并同步 URL（/route/:sid），URL 为选中会话唯一真相。 */
-  const openSession = (sid: string) => {
+  const openSession = async (sid: string) => {
     // 乐观占位（创建中）：仅是列表反馈，不可进入
     if (useSessionStore.getState().sessions[sid]?.optimistic) return;
     // 交接锁定（创建中 / 释放中 / 当前会话接入未就绪）：样式只挡住了鼠标
@@ -187,8 +189,28 @@ export function SessionHistory({
     // 这里 —— 必须在此同样拦下，否则切换会绕过串行闸门，与正在进行的释放 /
     // 创建踩踏（超并发回归）。当前会话自身不受限（无操作）。
     if (handoffLocked && sid !== currentId) return;
-    if (sid !== currentId && (isGenerating || currentBusy)) {
+    if (sid === currentId) {
+      selectSession(sid);
+      if (agent) navigate(`${agent.route}/${sid}`);
+      return;
+    }
+    // ①切走自己正在生成的会话：本地 turnActive/busy 即时判据（免一次网络往返），
+    // 占用者即当前会话，确认时对 currentId 强制让位。
+    if (isGenerating || currentBusy) {
       setPendingLeave({ kind: 'switch', sid });
+      return;
+    }
+    // ②当前会话空闲：占用者可能是本模块另一会话、也可能是「其他模块」（平台主
+    // 前端承载的 drawio/video）的会话——tenant_max_concurrent=1 按登录名全局计、
+    // 跨模块，本模块列表看不到。走后端权威预检，命中则弹「另一模块会话正在生成」。
+    let occupant: SessionOccupant | null = null;
+    try {
+      occupant = await getBusyOccupant(sid);
+    } catch {
+      occupant = null; // 预检失败不阻断切换：交给建连准入与自愈兜底
+    }
+    if (occupant) {
+      setPendingLeave({ kind: 'switch', sid, occupant });
       return;
     }
     selectSession(sid);
@@ -202,6 +224,28 @@ export function SessionHistory({
     }
     onNewSession?.();
   };
+
+  // 切换确认弹窗正文：预检命中占用者时，按其所属模块给出「另一模块/本模块会话
+  // 正在生成」的针对性提示；无占用者（切走自己生成中的会话）用默认文案。
+  const switchOccupant = pendingLeave?.kind === 'switch' ? pendingLeave.occupant : undefined;
+  const leaveMessage = switchOccupant ? (
+    (() => {
+      const occAgent = getAgentBySessionType(switchOccupant.session_type);
+      const crossModule = occAgent?.sessionType !== agent?.sessionType;
+      const moduleLabel = occAgent?.spaceTabLabel ?? occAgent?.title ?? '其他';
+      const where = crossModule ? `「${moduleLabel}」模块` : '本模块';
+      const titleHint = switchOccupant.title ? `「${switchOccupant.title}」` : '';
+      return (
+        <>
+          {where}有会话{titleHint}
+          <span className="slc-highlight">正在生成中</span>
+          ，继续将中止该会话（任务中断，可稍后恢复）。
+          <br />
+          是否继续切换？
+        </>
+      );
+    })()
+  ) : undefined;
 
   return (
     <>
@@ -326,8 +370,12 @@ export function SessionHistory({
                 className={`history-item${sid === currentId ? ' active' : ''}${
                   handoffLocked && sid !== currentId ? ' locked' : ''
                 }`}
-                onClick={() => openSession(sid)}
-                onKeyDown={(e) => e.key === 'Enter' && openSession(sid)}
+                onClick={() => {
+                  void openSession(sid);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') void openSession(sid);
+                }}
                 role="button"
                 tabIndex={0}
                 aria-current={sid === currentId}
@@ -427,6 +475,7 @@ export function SessionHistory({
         {/* live 会话切换 / 新建前的「中止会话」确认（UI 照搬原型） */}
         <SessionLeaveConfirm
           open={pendingLeave !== null}
+          message={leaveMessage}
           onCancel={() => setPendingLeave(null)}
           onConfirm={() => {
             const p = pendingLeave;
@@ -444,6 +493,14 @@ export function SessionHistory({
               }
             }
             if (p.kind === 'switch') {
+              // 预检命中的占用者（本模块另一会话或「其他模块」会话）：经授权强制
+              // 让位。走跨模块专用入口（不依赖本模块 store 存在性），deactivate 按
+              // sid + login 归属隔离，只中断该用户名下会话容器，绝不影响其他用户。
+              if (p.occupant && agent) {
+                void releaseExternalOccupant(p.occupant.session_id, agent.providers.session, {
+                  refreshSessionType: agent.sessionType,
+                });
+              }
               selectSession(p.sid);
               if (agent) navigate(`${agent.route}/${p.sid}`);
             } else {

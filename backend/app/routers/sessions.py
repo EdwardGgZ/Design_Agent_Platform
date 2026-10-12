@@ -312,6 +312,43 @@ async def list_sessions(
     return SessionListResponse(items=items, total=total, limit=limit, offset=offset)
 
 
+# ── 并发占用预检（切换/新建前征询）──
+# 必须注册在 ``/{sid}`` 之前：``sid: uuid.UUID`` 不匹配 "occupant"，但静态路由
+# 优先声明使匹配显式确定（与 /skill-types、/model-types 同一约定）。
+@router.get("/occupant")
+async def get_busy_occupant(
+    exclude: uuid.UUID | None = Query(
+        default=None,
+        description="排除的会话 id（切换目标）：正被别处生成的目标会话不计为占用者",
+    ),
+    user: GuipUserInfo = Depends(get_guip_user_info),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, object]:
+    """切换/新建预检：本登录名下是否有「正在生成」的会话占用全局并发槽位，
+    以及它在哪个模块（session_type）。
+
+    ``tenant_max_concurrent=1`` 按登录名跨模块计，故占用者可能在**其他能力域**
+    （本模块列表看不到）。前端据此弹「另一模块会话正在生成」确认，授权后对该
+    sid ``deactivate(force)`` 再进入目标会话。严格按 login_name 隔离，不返回他人。
+    """
+    sup = get_supervisor()
+    live = sup.find_busy_occupant_for_login(user.login_name, exclude_sid=exclude)
+    if live is None:
+        return {"occupant": None}
+    conv = await db.get(Conversation, live.sid)
+    return {
+        "occupant": {
+            "session_id": str(live.sid),
+            "session_type": (
+                live.session_type.value
+                if hasattr(live.session_type, "value")
+                else str(live.session_type)
+            ),
+            "title": (conv.title if conv is not None else None),
+        }
+    }
+
+
 # ── 技能类型查询 —— 前端选择技能时调用 ──────────────────────────────
 
 

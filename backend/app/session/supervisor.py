@@ -218,6 +218,30 @@ class SessionSupervisor(TurnHandler):
             for s in self._sessions.values()
         )
 
+    def find_busy_occupant_for_login(
+        self, login_name: str, *, exclude_sid: uuid.UUID | str | None = None
+    ) -> LiveSession | None:
+        """该登录名下「正在生成」且占用并发槽位的 live 会话（切换/新建预检用）。
+
+        ``tenant_max_concurrent=1`` 按 login_name 全局计（跨模块）：切换目标虽属本
+        模块，但占用者可能在**其他模块**（本模块会话列表看不到）。供
+        ``GET /v1/sessions/occupant`` 预检，前端据此弹「另一模块会话正在生成」确认，
+        授权后对该 sid ``deactivate(force)`` 再进入目标会话。``exclude_sid`` 排除切换
+        目标自身（切到正被别处生成的会话时，它不当作占用者）。严格按 login_name
+        隔离，绝不返回他人会话。
+        """
+        excl: uuid.UUID | None = None
+        if exclude_sid is not None:
+            excl = (
+                uuid.UUID(str(exclude_sid))
+                if not isinstance(exclude_sid, uuid.UUID)
+                else exclude_sid
+            )
+        for s in self._sessions.values():
+            if s.login_name == login_name and s.is_live() and s.busy and s.sid != excl:
+                return s
+        return None
+
     async def register_live_session(
         self, live: LiveSession, *, db: AsyncSession
     ) -> LiveSession:

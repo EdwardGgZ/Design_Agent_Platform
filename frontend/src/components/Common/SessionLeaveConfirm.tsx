@@ -4,15 +4,18 @@
 
 import { useEffect } from 'react';
 import { createPortal } from 'react-dom';
+import type { ReactNode } from 'react';
 import './sessionLeaveConfirm.css';
 
 export interface SessionLeaveConfirmProps {
   open: boolean;
   onCancel: () => void;
   onConfirm: () => void;
+  /** 自定义正文（如「另一模块会话正在生成」）；缺省用「中止当前会话」默认文案。 */
+  message?: ReactNode;
 }
 
-export function SessionLeaveConfirm({ open, onCancel, onConfirm }: SessionLeaveConfirmProps) {
+export function SessionLeaveConfirm({ open, onCancel, onConfirm, message }: SessionLeaveConfirmProps) {
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -59,12 +62,16 @@ export function SessionLeaveConfirm({ open, onCancel, onConfirm }: SessionLeaveC
         </div>
 
         <div className="slc-body">
-          <p className="slc-desc">
-            该操作会<span className="slc-highlight">中止当前会话</span>
-            ，正在进行的任务将被中断，未保存的内容可能丢失。
-            <br />
-            是否继续该操作？
-          </p>
+          {message ? (
+            <p className="slc-desc">{message}</p>
+          ) : (
+            <p className="slc-desc">
+              该操作会<span className="slc-highlight">中止当前会话</span>
+              ，正在进行的任务将被中断，未保存的内容可能丢失。
+              <br />
+              是否继续该操作？
+            </p>
+          )}
           <div className="slc-warning">
             <span className="slc-warn-ico">
               <svg
