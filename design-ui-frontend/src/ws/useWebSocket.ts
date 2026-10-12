@@ -295,6 +295,13 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
               last_active_at: new Date().toISOString(),
             });
           }
+          // 轮次结束（正常完成或用户中断）即时清除 busy：busy 只随服务端列表
+          // 刷新增减，手动「中断当前轮次」后本地 turnActive 已归位、busy 却滞后
+          // 残留 true → 下一次「切换会话」会据此误弹「确认中止会话」。turn_complete
+          // 是全局终态帧，收到即代表该会话此刻无轮次在跑（任何标签页都不再 busy）。
+          if (useSessionStore.getState().sessions[sid]?.busy) {
+            useSessionStore.getState().patchSession(sid, { busy: false });
+          }
           break;
         }
         case 'tool_start':
