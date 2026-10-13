@@ -1,6 +1,6 @@
 // 消息内嵌产物：文件卡片（对齐「文件卡片优化.html」）。
 // 产物在对话中不再内嵌大预览，统一收敛为一张文件卡片：
-//   文件图标（按媒体类型取色）+ 「第 N 轮」+ 类型描述
+//   文件图标（按媒体类型取色）+ 「第 N 轮产物」+ 类型描述
 //   + [预览][下载] 按钮；点击卡片/预览按钮 → 打开右栏详情预览。
 // 渲染逻辑：mediaType 由 AgentRegistry.artifactMediaTypes 派生，
 // 决定图标与描述（video / image / html 三域）。
@@ -13,14 +13,9 @@ import { downloadArtifact } from '../../api/sessions';
 export interface ArtifactCardProps {
   sid: string;
   turnIndex: number;
-  /**
-   * 展示用产物序号（第 N 轮）—— 由上层按产物序列（artifactTurns）计算，
-   * 避免直接拿会话 turnIndex+1 误导用户（部分轮不产出产物）。缺省回退 turnIndex+1。
-   */
-  round?: number;
   /** 产物媒体类型（默认 video/mp4，由上层按能力域派生）。 */
   mediaType?: string;
-  /** 产物真实文件名（WS complete 帧 / 历史回显下发）；缺省回退「第 N 轮」。 */
+  /** 产物真实文件名（WS complete 帧 / 历史回显下发）；缺省回退「第 N 轮产物」。 */
   filename?: string | null;
   /** 点击卡片/预览按钮打开右栏详情预览。 */
   onOpen?: (turnIndex: number) => void;
@@ -68,7 +63,6 @@ function fileMeta(mediaType?: string): { Icon: LucideIcon; desc: string; color: 
 export function ArtifactCard({
   sid,
   turnIndex,
-  round,
   mediaType,
   filename,
   onOpen,
@@ -76,12 +70,10 @@ export function ArtifactCard({
 }: ArtifactCardProps): ReactElement {
   const { Icon, desc, color, bg } = fileMeta(mediaType);
   const openPreview = () => onOpen?.(turnIndex);
-  // 展示序号优先用「第 N 轮」（产物序列位置）；缺省回退会话轮次。
-  const n = round ?? turnIndex + 1;
   // 主标题优先真实文件名；缺省回退轮次文案（旧消息/帧未带 filename）。
-  const title = filename ?? `第 ${n} 轮`;
-  // 副标题：有文件名时仅类型描述（不重复「第 N 轮」）；无文件名时带序号区分同名产物。
-  const sub = filename ? desc : `第 ${n} 轮 · ${desc}`;
+  // 「第 N 轮」始终保留 —— 多轮同名产物（如都叫 index.html）靠它区分。
+  const title = filename ?? `第 ${turnIndex + 1} 轮`;
+  const sub = filename ? `第 ${turnIndex + 1} 轮 · ${desc}` : desc;
 
   // 独立模式：对齐「文件卡片优化.html」，限宽 520 + 白底圆角边框；
   // embedded：产物区嵌在智能体正文气泡内 —— 浅灰圆角底（区别于正文白底）、
@@ -119,7 +111,7 @@ export function ArtifactCard({
       }}
       role="button"
       tabIndex={0}
-      aria-label={`展开第 ${n} 轮预览`}
+      aria-label={`展开第 ${turnIndex + 1} 轮预览`}
     >
         {/* 文件图标 */}
         <div
