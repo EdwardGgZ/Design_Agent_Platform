@@ -22,6 +22,40 @@ export const OH_MODEL_OPTIONS: readonly ModelOption[] = [
 ];
 
 /**
+ * 多模态模型名（下拉项需标注「(多模态)」并对悬停说明「可选图片」的模型）。
+ * 名单来自 MODELS 注册表中的实际模型名；比对时统一 trim + 小写 + 去空白，
+ * 容忍网关侧的大小写/空格书写差异（如 `qwen3.8-27b-ipe`）。
+ */
+const MULTIMODAL_MODEL_NAMES = ['Qwen3.8-27B-IPE', 'Qwen3.8-27B'];
+
+/** 多模态模型在下拉项名称后的标注（前导空格是文案的一部分）。 */
+const MULTIMODAL_SUFFIX = ' (多模态)';
+
+/** 悬停多模态模型项时浮出的提示文案。 */
+export const MULTIMODAL_MODEL_HINT = '如上传信息中包含图片，请选用QWEN模型';
+
+function normalizeModelName(name: string): string {
+  return name.trim().toLowerCase().replace(/\s+/g, '');
+}
+
+/** 是否为多模态模型（按模型名精确匹配，不区分大小写）。 */
+export function isMultimodalModel(name: string | null | undefined): boolean {
+  if (!name) return false;
+  const normalized = normalizeModelName(name);
+  return MULTIMODAL_MODEL_NAMES.some((m) => normalizeModelName(m) === normalized);
+}
+
+/**
+ * 下拉展示用的模型名：多模态模型在原名后追加「(多模态)」。
+ * 只影响显示态 —— 提交给后端的 `--model` / `/model` 仍是原始 value，
+ * 已带后缀的入参不重复追加（避免「(多模态) (多模态)」）。
+ */
+export function modelDisplayLabel(label: string): string {
+  if (!isMultimodalModel(label)) return label;
+  return label.endsWith(MULTIMODAL_SUFFIX.trim()) ? label : `${label}${MULTIMODAL_SUFFIX}`;
+}
+
+/**
  * 通道①（建会话）：向 extra_oh_args 注入 `--model <name>`。
  * 用户已在高级参数中手写 --model 时以用户输入优先，不重复注入。
  */

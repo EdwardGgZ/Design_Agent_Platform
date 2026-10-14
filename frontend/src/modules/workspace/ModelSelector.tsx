@@ -9,7 +9,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { ChevronDown, Loader2 } from 'lucide-react';
 import { useUiStore } from '../../store/uiStore';
-import { DEFAULT_MODEL_LABEL } from '../../utils/model';
+import {
+  DEFAULT_MODEL_LABEL,
+  MULTIMODAL_MODEL_HINT,
+  isMultimodalModel,
+  modelDisplayLabel,
+} from '../../utils/model';
 import { SelectPopup } from '../../components/Chat/SelectPopup';
 
 export interface ModelSelectorProps {
@@ -62,10 +67,13 @@ export function ModelSelector({ disabled, onRuntimeSwitch }: ModelSelectorProps)
     return () => document.removeEventListener('pointerdown', onPointerDown);
   }, [open]);
 
-  const currentLabel =
+  // 显示名统一经 modelDisplayLabel：多模态模型带「(多模态)」后缀
+  // （与下拉项一致，避免选中项在按钮与列表里两种写法）
+  const currentLabel = modelDisplayLabel(
     modelOptions.find((o) => o.value === selectedModel)?.label ??
-    selectedModel ??
-    DEFAULT_MODEL_LABEL;
+      selectedModel ??
+      DEFAULT_MODEL_LABEL,
+  );
 
   const handleSelect = (value: string | null) => {
     setOpen(false);
@@ -148,21 +156,30 @@ export function ModelSelector({ disabled, onRuntimeSwitch }: ModelSelectorProps)
             <span className="model-option-label">模型列表加载中…</span>
           </div>
         ) : (
-          modelOptions.map((option) => (
-            <div
-              key={option.value ?? 'default'}
-              role="option"
-              aria-selected={option.value === selectedModel}
-              className={`model-option${option.value === selectedModel ? ' active' : ''}`}
-              onClick={(e) => {
-                e.stopPropagation();
-                handleSelect(option.value);
-              }}
-            >
-              <span className="model-option-dot" />
-              <span className="model-option-label">{option.label}</span>
-            </div>
-          ))
+          modelOptions.map((option) => {
+            // 多模态判据看模型名本身（value / label 后端同值），不依赖后缀
+            const multimodal = isMultimodalModel(option.value) || isMultimodalModel(option.label);
+            return (
+              <div
+                key={option.value ?? 'default'}
+                role="option"
+                aria-selected={option.value === selectedModel}
+                className={`model-option${option.value === selectedModel ? ' active' : ''}${
+                  multimodal ? ' model-option-multimodal' : ''
+                }`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleSelect(option.value);
+                }}
+              >
+                <span className="model-option-dot" />
+                <span className="model-option-label">{modelDisplayLabel(option.label)}</span>
+                {/* 悬停说明（纯 CSS 触发，见 demo.css .model-option-tip）：
+                    常驻 DOM、hover 时浮出，避开额外状态与重渲染 */}
+                {multimodal && <span className="model-option-tip">{MULTIMODAL_MODEL_HINT}</span>}
+              </div>
+            );
+          })
         )}
       </SelectPopup>
     </div>
