@@ -876,7 +876,11 @@ async def upload_doc(
         )
     data = await file.read(MAX_UPLOAD_SIZE + 1)
     if len(data) > MAX_UPLOAD_SIZE:
-        raise HTTPException(status_code=413, detail="文件过大（上限 20MB）")
+        # 上限数字直接从 MAX_UPLOAD_SIZE 推导，避免文案与常量漂移
+        raise HTTPException(
+            status_code=413,
+            detail=f"文件过大（上限 {MAX_UPLOAD_SIZE // (1024 * 1024)}MB）",
+        )
 
     req_dir = requirement_dir(Path(live.cwd), session_id=_runtime_req_session_id(live))
     await run_in_threadpool(req_dir.mkdir, parents=True, exist_ok=True)

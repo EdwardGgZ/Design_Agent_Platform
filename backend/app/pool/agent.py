@@ -78,7 +78,7 @@ _buffered_stdout_max = 500
 # "Separator is not found, and chunk exceed the limit" → 读取器崩溃 → 误判
 # 进程退出 → 后端 turn_error。调大上限并防御性恢复（见 _buffer_stdout）。
 _OH_STDOUT_LIMIT = 64 * 1024 * 1024  # 64MB
-# 需求文档同步包大小上限（源文件可能多份 20MB 文档，放宽到 256MB）
+# 需求文档同步包大小上限（源文件可能多份 10MB 文档，放宽到 256MB）
 _MAX_REQ_SYNC_BYTES = 256 * 1024 * 1024
 # 会话 id 与用户标识白名单。注意 `tenant_id` 只是池控制面协议的**字段名**，
 # 其值就是 backend 的 `login_name`（admission.py 以 tenant_id=login_name 透传，
