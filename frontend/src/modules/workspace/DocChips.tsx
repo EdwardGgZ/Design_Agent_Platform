@@ -2,7 +2,7 @@
 // - DocChip：单个文件卡片，样式对齐「聊天输入框文件上传优化.html」的 .file-chip
 // - UploadButton：「上传文档」按钮；有 sid 时直接上传并入库，
 //   无 sid 时（StartView：首条消息即建会话，此时还没有会话）改为把 File 交给
-//   调用方暂存，待会话创建后再统一上传。
+//   调用方暂存，待会话创建后再统一上传。悬停时经 HoverTip 浮出上传须知。
 
 import { useRef, useState } from 'react';
 import type { ChangeEvent } from 'react';
@@ -10,9 +10,21 @@ import { FileText, Loader2, X } from 'lucide-react';
 import { deleteSessionFile, uploadSessionFile } from '../../api/sessions';
 import { extractErrorDetail } from '../../api/client';
 import { useConversationStore } from '../../store/conversationStore';
+import { HoverTip } from '../../components/Common/HoverTip';
 
 /** 允许的需求文档类型（与后端 read-document 技能一致）。 */
 export const UPLOAD_ACCEPT = '.pdf,.docx,.pptx,.html,.md,.txt';
+
+/**
+ * 「上传文档」悬停须知（逐行展示）。
+ * 第 1 行的 10MB 与后端硬拦截同源：`document_parser.MAX_UPLOAD_SIZE`（超限
+ * 返回 413）；调整那一侧时需同步本文案。
+ */
+export const UPLOAD_TIP_LINES = [
+  '1、文件大小<10MB',
+  '2、请勿上传涉密文件',
+  '3、若需上传图片或文档内含有较多图片，选用QWEN模型',
+] as const;
 
 /** 字节数 → 展示文案（附件卡副标题用，格式对齐原型 formatSize）。 */
 export function formatDocSize(n: number): string {
@@ -117,6 +129,9 @@ export function DocChipList({ children }: { children: React.ReactNode }) {
 /**
  * 「上传文档」按钮：有 sid → 上传并写入会话状态（随每次消息提交注入 Agent）；
  * 无 sid → 交给 onPickFile 暂存（StartView 建会话前）。
+ * 外层 HoverTip 展示上传须知（大小 / 涉密 / 图片选 QWEN）：卡片走 Portal，
+ * 因为按钮所在的 .upload-wrap 与 .chat-input-box 都带 overflow:hidden；
+ * 按钮上原有的原生 title 同时移除，避免与说明卡重叠出两层悬浮提示。
  */
 export function UploadButton({
   sid,
@@ -153,26 +168,27 @@ export function UploadButton({
   };
 
   return (
-    <div className="upload-wrap">
-      <input
-        ref={inputRef}
-        type="file"
-        accept={UPLOAD_ACCEPT}
-        className="upload-input-hidden"
-        onChange={(e) => void handlePick(e)}
-        disabled={uploading || disabled}
-      />
-      <button
-        type="button"
-        className="btn-toolbar btn-upload"
-        onClick={() => inputRef.current?.click()}
-        disabled={uploading || disabled}
-        title="上传需求说明文档（pdf/docx/pptx/html），Agent 将在对话中调用文档解析技能解析"
-      >
-        {uploading ? <Loader2 size={14} className="animate-spin" /> : <FileText size={14} />}
-        {uploading ? '上传中…' : '上传文档'}
-      </button>
-    </div>
+    <HoverTip lines={UPLOAD_TIP_LINES} ariaLabel="上传须知">
+      <div className="upload-wrap">
+        <input
+          ref={inputRef}
+          type="file"
+          accept={UPLOAD_ACCEPT}
+          className="upload-input-hidden"
+          onChange={(e) => void handlePick(e)}
+          disabled={uploading || disabled}
+        />
+        <button
+          type="button"
+          className="btn-toolbar btn-upload"
+          onClick={() => inputRef.current?.click()}
+          disabled={uploading || disabled}
+        >
+          {uploading ? <Loader2 size={14} className="animate-spin" /> : <FileText size={14} />}
+          {uploading ? '上传中…' : '上传文档'}
+        </button>
+      </div>
+    </HoverTip>
   );
 }
 

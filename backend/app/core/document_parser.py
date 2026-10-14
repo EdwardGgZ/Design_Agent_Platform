@@ -37,8 +37,9 @@ SUPPORTED_DOC_EXTS = (".pdf", ".docx", ".pptx", ".html", ".md", ".txt")
 # module 级：{workspace_root}/{module}/{REQ_DIR_NAME}/{sid}/
 REQ_DIR_NAME = "requirement-docs"
 
-# 单个上传文件大小上限（20MB，解析后文本一般远小于源文件）
-MAX_UPLOAD_SIZE = 20 * 1024 * 1024
+# 单个上传文件大小上限（10MB，解析后文本一般远小于源文件）
+# 与前端「上传文档」悬停须知的第一行同源（DocChips.UPLOAD_TIP_LINES），改动需两侧同步。
+MAX_UPLOAD_SIZE = 10 * 1024 * 1024
 
 # 保留需求文档目录的提示（注入给 Agent 的固定约束）
 _KEEP_REQ_DIR_NOTE = (
