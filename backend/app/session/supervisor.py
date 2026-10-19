@@ -797,9 +797,10 @@ class SessionSupervisor(TurnHandler):
                     str(live.sid), "error",
                     f"[lifecycle] backend exited during startup (exit={code}){detail}",
                 )
-                raise BackendProcessError(
-                    f"后端启动期间退出（退出码={code}）{detail}"
-                )
+                # 退出码与 oh 启动输出只进日志：recent output 基本是英文日志（还
+                # 可能含路径/参数），经 503 detail 或 turn_error 直达用户既读不懂
+                # 也是信息泄露。
+                raise BackendProcessError("会话启动失败，请稍后重试")
             if event.type == "ready":
                 # oh 回报的 model 必须等于会话请求的 --model，不一致写告警
                 # （池容器按 settings.json 取模型，profile.last_model 脏值会静默

@@ -6,8 +6,8 @@
   /网络类）必须返回 None，否则用户要白等一整轮催答预算；
 - ``_retrying_message``：重试进行中提示的文案与「第 N/上限 次」计数；
 - ``_oh_error_zh``：空回复原文经特征匹配映射为 ``EMPTY_REPLY_LABEL``；
-- 终态文案常量：催答耗尽后统一为「模型异常，请稍后重试」，旧的空回复专用
-  终态文案已删除（不留残留常量）；
+- 终态文案常量：催答耗尽后统一为「模型异常，已自动重试 N 次仍未响应，请稍后重试」，
+  旧的空回复专用终态文案与静态终态常量均已删除；
 - ``TurnHandler._note_model_error_event``：纯问答轮次（无工具、无 assistant 文本）
   补一条 ``kind=model_error`` 占位事件；有工具事件 / 有回答 / 末尾已是占位时跳过；
 - ``_tool_context_lines``：占位事件复述成「本轮未收到模型回复」而非「已发起的调用」；
@@ -44,13 +44,14 @@ from app.session.recovery_context import (
 from app.session.turn import (
     EMPTY_REPLY_LABEL,
     MODEL_ERROR_LABEL,
-    MODEL_RETRY_EXHAUSTED_HINT,
     RESUME_EXHAUSTED_MSG,
     RESUME_RETRY_HINT,
     TurnHandler,
+    _OH_UNEXPECTED_BACKEND_ERROR_ZH,
     _is_empty_reply,
     _oh_error_zh,
     _retriable_model_error_kind,
+    _retry_exhausted_hint,
     _retrying_message,
 )
 
@@ -123,7 +124,7 @@ def test_retriable_kind_matches_model_error_family() -> None:
         )
         == "model_error"
     )
-    assert _retriable_model_error_kind(MODEL_ERROR_LABEL) == "model_error"
+    assert _retriable_model_error_kind(_OH_UNEXPECTED_BACKEND_ERROR_ZH) == "model_error"
 
 
 def test_retriable_kind_rejects_non_retriable_errors() -> None:
@@ -144,15 +145,22 @@ def test_retriable_kind_rejects_non_retriable_errors() -> None:
         assert _retriable_model_error_kind(msg) is None, msg
 
 
-def test_retriable_kind_matches_whole_substring_only() -> None:
-    """已知边界：只有含「模型异常」这四个**连续字**的文案才被判为 model_error。
+def test_retriable_kind_uses_full_sentence_marker() -> None:
+    """已翻译文本的催答判据只用**整句**，不用「模型异常」四个连续字。
 
-    子串匹配是有意为之（要接住 oh 错误事件的已翻译文本），因此任何带「异常」但
-    字眼不同的中文（如「模型响应异常」「模型响应失败」）都不能落进催答表——
-    后续改兜底文案时必须守这条界（见 docs/EN_COPY_LOCALIZATION_PLAN_2026-10-19.md 第六节）。
+    这四个字是面向用户的高频词头（终态「模型异常，已自动重试 2 次…」、通用
+    兜底「模型异常，请稍后重试或切换其它模型」都含它），拿它当判据会把不可重试
+    的错误误扫进催答表，让用户白等一整轮预算。
     """
-    assert _retriable_model_error_kind("模型响应异常，请重试") is None
-    assert _retriable_model_error_kind(MODEL_RETRY_EXHAUSTED_HINT) == "model_error"
+    for text in (
+        MODEL_ERROR_LABEL,                                  # 裸标签不再算判据
+        _retry_exhausted_hint(2),                            # 终态句
+        "模型异常，请稍后重试或切换其它模型",            # 通用异常兜底
+        "模型响应异常，请重试",
+    ):
+        assert _retriable_model_error_kind(text) is None, text
+    # 真正的判据：oh catch-all 错误的完整中文翻译
+    assert _retriable_model_error_kind(_OH_UNEXPECTED_BACKEND_ERROR_ZH) == "model_error"
 
 
 def test_retrying_message_carries_attempt_and_limit() -> None:
@@ -163,12 +171,17 @@ def test_retrying_message_carries_attempt_and_limit() -> None:
     assert _retrying_message("model_error", 2, 2) == "模型异常，正在重试（第 2/2 次）…"
 
 
-def test_exhausted_hint_is_unified_and_old_constant_gone() -> None:
-    """催答耗尽后的终态文案已统一，不再按空回复/其它异常分文案。"""
-    assert MODEL_RETRY_EXHAUSTED_HINT == "模型异常，请稍后重试"
+def test_exhausted_hint_counts_retries() -> None:
+    """催答耗尽终态：带「已自动重试 N 次」计数，与「一次都没重试」的兜底句拉开差别。"""
+    assert (
+        _retry_exhausted_hint(2)
+        == "模型异常，已自动重试 2 次仍未响应，请稍后重试"
+    )
+    # 旧常量已删除（终态不再是静态文案）
     import app.session.turn as turn_module
 
     assert not hasattr(turn_module, "EMPTY_REPLY_HINT")
+    assert not hasattr(turn_module, "MODEL_RETRY_EXHAUSTED_HINT")
 
 
 # ── 占位事件写入 ────────────────────────────────────────────────────

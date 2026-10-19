@@ -90,6 +90,15 @@ _FILENAME_SAFE = re.compile(r"[^\w\-.]")
 _CREATE_YIELD_WAIT_SECONDS = 8.0
 _CREATE_YIELD_POLL_SECONDS = 0.5
 
+# SessionStatus → 用户可读中文：枚举值（creating/live/cold/closed）不得直接
+# 出现在接口回报里，用户看不懂也无法据此操作。
+_SESSION_STATUS_ZH = {
+    SessionStatus.CREATING: "创建中",
+    SessionStatus.LIVE: "进行中",
+    SessionStatus.COLD: "已冷却",
+    SessionStatus.CLOSED: "已关闭",
+}
+
 
 def _sanitize_filename(name: str) -> str:
     return _FILENAME_SAFE.sub("_", name)
@@ -1160,7 +1169,7 @@ async def activate_session(
     if conv.status != SessionStatus.COLD:
         raise HTTPException(
             status_code=409,
-            detail=f"无法激活处于 {conv.status.value} 状态的会话",
+            detail=f"无法激活{_SESSION_STATUS_ZH.get(conv.status, conv.status.value)}的会话，请刷新页面后重试",
         )
 
     try:

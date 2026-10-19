@@ -66,10 +66,13 @@ EMPTY_REPLY_LABEL = "模型未返回内容（空回复）"
 # 非空回复、但同样「模型没吐出任何内容」的兜底异常（oh 轮次内意外异常、流结束
 # 却无最终消息）与空回复共用同一条自动催答链路，见 _RETRIABLE_MODEL_ERRORS。
 MODEL_ERROR_LABEL = "模型异常"
-# 催答额度用尽后回报用户的终态文案：不再区分空回复还是其它模型侧异常，也不
-# 复述平台内部重试细节 —— 用户只需知道「这次没出来，稍后再试」。技术原文（含
-# 状态码）已由 [oh-error] 落会话日志（recovery_context._event_log_line）。
-MODEL_RETRY_EXHAUSTED_HINT = f"{MODEL_ERROR_LABEL}，请稍后重试"
+# oh catch-all 错误的完整中文句（同时是 _OH_ERROR_PATTERNS 与催答判据的唯一
+# 来源）。催答判据故意用**整句**而不是「模型异常」四个连续字：后者太短，会让
+# 任何带这四字的终态/兜底文案（如「模型异常，已自动重试 2 次…」「模型异常，请
+# 稍后重试或切换其它模型」）被误扫成可催答。
+_OH_UNEXPECTED_BACKEND_ERROR_ZH = (
+    f"{MODEL_ERROR_LABEL}，请重新发送或尝试切换其它可用模型"
+)
 
 # 「模型没吐字」自动催答（settings.empty_reply_retry_limit）：oh 只丢弃了空的 assistant
 # 消息，本轮用户诉求仍在进程内存里，故一句短提示就能让模型在原上下文上重答。
@@ -97,8 +100,8 @@ RESUME_EXHAUSTED_MSG = (
 _CONTEXT_OVERFLOW_ZH = "对话内容已超出模型上下文上限，请开启新会话继续"
 _RATE_LIMIT_ZH = "模型调用过于频繁（429），请稍后重试或切换其它模型"
 _OVERLOADED_ZH = "模型服务当前过载，请稍后重试或切换其它模型"
-# 密钥/鉴权类：切模型无效，只有管理员改配置能解决，因此比通用 401 更可行动。
-_BAD_KEY_ZH = "模型鉴权失败，请联系管理员检查网关配置"
+# 密钥/鉴权类：与其余鉴权文案统一给「切换模型」建议（平台上确实只能靠切模恢复）。
+_BAD_KEY_ZH = "模型鉴权失败，请尝试切换其它可用模型"
 
 # 上游/网关错误特征串 → 面向用户的**一句话**提示。判据取自真实网关响应：模型名
 # 不存在时返回 404 model_not_found，403 AccessDenied.Unpurchased 则是「模型名有效
@@ -110,7 +113,7 @@ _OH_ERROR_PATTERNS: tuple[tuple[str, str], ...] = (
     # 1-2：两类「模型没吐字」，必须留在最前 —— 催答分类判据依赖原文先命中（
     # 自动催答见 _RETRIABLE_MODEL_ERRORS；两条的中文均与 MODEL_ERROR_LABEL 同词表）。
     ("empty assistant message", EMPTY_REPLY_LABEL),
-    ("Unexpected backend error", f"{MODEL_ERROR_LABEL}，请重新发送或尝试切换其它可用模型"),
+    ("Unexpected backend error", _OH_UNEXPECTED_BACKEND_ERROR_ZH),
     # 3-5：模型可用性类，比通用状态码更具体
     ("AccessDenied.Unpurchased", "模型未开通（403），请尝试切换其它可用模型"),
     ("Access to model denied", "模型无访问权限，请尝试切换其它可用模型"),
@@ -238,10 +241,10 @@ _RETRIABLE_MODEL_ERRORS: tuple[tuple[str, str], ...] = (
     (EMPTY_REPLY_LABEL, "empty_reply"),
     ("Model stream finished without a final message", "model_error"),
     ("Unexpected backend error", "model_error"),
-    # 警示：下面这条靠「模型异常」四个连续字做子串匹配。以后改任何面向用户的
-    # 错误文案，都要避开这四个连续字（如「模型响应异常」安全），否则未知错误
-    # 会被误扫成可催答。详见 docs/EN_COPY_LOCALIZATION_PLAN_2026-10-19.md 第六节。
-    (MODEL_ERROR_LABEL, "model_error"),
+    # 已翻译文本的判据用**完整句**（而非「模型异常」四字）：否则任何含这四字
+    # 的终态/兜底文案都会被误判成可催答。改 _OH_UNEXPECTED_BACKEND_ERROR_ZH 时
+    # 本条自动跟随（两者引用同一常量）。
+    (_OH_UNEXPECTED_BACKEND_ERROR_ZH, "model_error"),
 )
 
 
@@ -268,6 +271,17 @@ def _retrying_message(kind: str, attempt: int, limit: int) -> str:
     """
     label = EMPTY_REPLY_LABEL if kind == "empty_reply" else MODEL_ERROR_LABEL
     return f"{label}，正在重试（第 {attempt}/{limit} 次）…"
+
+
+def _retry_exhausted_hint(attempt: int) -> str:
+    """催答额度用尽后的终态文案：明说已经自动重试过几次。
+
+    与「一次都没重试」的兜底句（「模型响应异常…」）拉开差别，避免用户无法
+    判断平台到底做过什么。技术原文（含状态码）仍由 [oh-error] 落会话日志。
+    """
+    return (
+        f"{MODEL_ERROR_LABEL}，已自动重试 {attempt} 次仍未响应，请稍后重试"
+    )
 
 
 def _is_empty_reply(message: str | None) -> bool:
@@ -1241,11 +1255,12 @@ class TurnHandler:
                                 continue
                             # 催答后仍失败（或额度被配为 0、本轮一次都没重试过）：
                             # 本分支自行产出终态帧（不等 _map_event），否则界面只看到
-                            # 首次的「重试中」标短、不知道已经重试过。曾真的重试过才
-                            # 给「模型异常，请稍后重试」；否则落回原翻译文案，避免向
-                            # 用户谎称重试过。
+                            # 首次的「重试中」标短、不知道已经重试过。曾真的重试过就
+                            # 把次数写进文案；否则落回原翻译文案，避免向用户谎称重试过。
                             if kind is not None and live._model_retry_nudges:
-                                turn_error_message = MODEL_RETRY_EXHAUSTED_HINT
+                                turn_error_message = _retry_exhausted_hint(
+                                    live._model_retry_nudges
+                                )
                             else:
                                 turn_error_message = zh or "后端错误"
                             self._note_model_error_event(live, turn_error_message)
@@ -1294,8 +1309,15 @@ class TurnHandler:
                     str(live.sid), "error",
                     f"[turn] 轮次失败 轮次={turn_index}: {exc}",
                 )
-                await self._finalize_turn(live, turn, db, TurnStatus.FAILED, str(exc))
-                yield {"type": "turn_error", "message": str(exc), "turn_index": turn_index}
+                # 异常原文只进日志（上面两行）：直接给用户看既是一整段英文，
+                # 又可能带内部路径/参数；历史页因此也不再出现无法执行的英文错误。
+                generic_error = "模型异常，请稍后重试或切换其它模型"
+                await self._finalize_turn(live, turn, db, TurnStatus.FAILED, generic_error)
+                yield {
+                    "type": "turn_error",
+                    "message": generic_error,
+                    "turn_index": turn_index,
+                }
             finally:
                 live._busy = False
                 # 轮次输出也算真实活跃：重置「无操作驱逐」计时（页面开着超时不操作

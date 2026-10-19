@@ -25,8 +25,8 @@ from app.core.protocol import BackendEvent
 from app.session.live_session import LiveSession
 from app.session.turn import (
     EMPTY_REPLY_LABEL,
-    MODEL_ERROR_LABEL,
-    MODEL_RETRY_EXHAUSTED_HINT,
+    _OH_UNEXPECTED_BACKEND_ERROR_ZH,
+    _retry_exhausted_hint,
     TurnHandler,
     _extract_status_code,
     _oh_error_zh,
@@ -76,7 +76,7 @@ def test_new_error_markers_map_to_chinese() -> None:
         "API error: Error code: 503 - Service Unavailable: too many requests": "429",
         "API error: {'error': {'type': 'overloaded_error'}}": "过载",
         "API error: Error code: 401 - {'error': {'message': "
-        "'Incorrect API key provided'}}": "管理员",
+        "'Incorrect API key provided'}}": "切换其它可用模型",
     }
     for raw, expect_fragment in cases.items():
         text = _assert_chinese(_oh_error_zh(raw))
@@ -115,15 +115,26 @@ def test_empty_reply_label_still_first_in_table() -> None:
 # ── 遮蔽回归：表内顺序即优先级 ────────────────────────────────────
 
 def test_status_code_shadowing() -> None:
-    """带码 401 不能被无码 unauthorized 抢先；反之 unauthorized 要能兜住。"""
-    assert "401" in _oh_error_zh("API error: Error code: 401 - Unauthorized")
-    # 无码的鉴权串落「找管理员」文案（切模型对密钥问题无效）
-    assert "管理员" in _oh_error_zh("API error: Unauthorized")
-    # 密钥原文优先于通用 401：切模型解决不了密钥问题
-    assert "管理员" in _oh_error_zh(
+    """带码 401 不能被无码 unauthorized 抢先；密钥串比通用 401 更具体。
+
+    鉴权类文案的行动建议已统一为「尝试切换其它可用模型」（B-3 已定），因此
+    三条之间的区分点是**带不带码号**，而不是找谁。
+    """
+    assert "（401）" in _oh_error_zh("API error: Error code: 401 - Unauthorized")
+    # 没带码的鉴权串：统一鉴权文案，不含码号
+    assert _oh_error_zh("API error: Unauthorized") == "模型鉴权失败，请尝试切换其它可用模型"
+    # 密钥原文优先于通用 401（命中更具体的条目）
+    assert _oh_error_zh(
         "API error: Error code: 401 - {'error': {'message': "
         "'Incorrect API key provided'}}"
-    )
+    ) == "模型鉴权失败，请尝试切换其它可用模型"
+    # 所有鉴权类文案的建议动作已统一
+    for raw in (
+        "API error: Error code: 401 - Unauthorized",
+        "API error: Unauthorized",
+        "API error: Incorrect API key provided",
+    ):
+        assert "尝试切换其它可用模型" in _oh_error_zh(raw), raw
 
 
 def test_specific_semantics_shadow_generic_codes() -> None:
@@ -161,7 +172,11 @@ def test_generic_shell_is_not_registered_so_code_survives() -> None:
 # ── 跨方案约束：兜底句不得撞催答判据 ─────────────────────────────
 
 def test_fallbacks_do_not_match_retriable_table() -> None:
-    """未知错误的中文兜底不能含「模型异常」四个连续字，否则会被误判成可催答。"""
+    """用户可见的中文错误文案一律不得被当成可催答错料。
+
+    催答判据已窄化为「oh catch-all 错误的完整中文句」，因此即使终态/兜底文案
+    含「模型异常」四个连续字也不会进催答表（否则不可重试错误会白等预算）。
+    """
     for raw in (
         "API error: Error code: 404 - {'error': {'type': 'weird_shape'}}",
         "Some brand new upstream failure wording",
@@ -170,9 +185,12 @@ def test_fallbacks_do_not_match_retriable_table() -> None:
         zh = _oh_error_zh(raw)
         assert _retriable_model_error_kind(raw) is None, raw
         assert _retriable_model_error_kind(zh) is None, f"{raw!r} → {zh!r} 被误判可催答"
-    # 有意留作可催答的两类仍然命中
-    assert _retriable_model_error_kind(MODEL_RETRY_EXHAUSTED_HINT) == "model_error"
-    assert _retriable_model_error_kind(MODEL_ERROR_LABEL) == "model_error"
+    # 平台自己产生的中文文案（终态计数句 / 通用异常兜底）同样不能算判据
+    assert _retriable_model_error_kind(_retry_exhausted_hint(2)) is None
+    assert _retriable_model_error_kind("模型异常，请稍后重试或切换其它模型") is None
+    # 真正有意可催答的两类仍然命中
+    assert _retriable_model_error_kind(_OH_UNEXPECTED_BACKEND_ERROR_ZH) == "model_error"
+    assert _retriable_model_error_kind(EMPTY_REPLY_LABEL) == "empty_reply"
 
 
 def test_dead_exact_match_dict_removed() -> None:
