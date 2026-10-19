@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
 import uuid
 
@@ -51,11 +52,11 @@ from app.session.recovery_context import (
 
 
 # ── oh 透传错误消息中文化 ──────────────────────────────────────────────
-# error 事件的 message 来自 oh 进程（英文原文），无法穷举翻译：
-# 已知高频文案做映射，未命中的保留原文兜底，避免信息丢失。
-_OH_ERROR_ZH: dict[str, str] = {
-    "API error": "模型接口调用失败，请稍后重试",
-}
+# error 事件的 message 来自 oh 进程（英文原文），无法穷举翻译：已知高频文案做特征
+# 映射，未命中**也不原样透传英文**（见 _oh_error_zh）—— 界面只出中文，原始英文与
+# 状态码由 [oh-error] 落会话日志。
+# 这里原有一张 _OH_ERROR_ZH 精确匹配字典（"API error" → 中文）：oh 实际发的是
+# "API error: {异常原文}"，整串精确匹配永不命中，属死代码，已并入 _OH_ERROR_PATTERNS。
 
 # 「模型没吐字」类错误（空回复 + 同类模型侧异常）面向用户的一句话提示。
 # oh 的空回复原文是 "Model returned an empty assistant message. The turn
@@ -90,43 +91,138 @@ RESUME_EXHAUSTED_MSG = (
     "（本会话的历史与已生成产物仍会保留）。"
 )
 
-# 网关鉴权 / 模型开通 / 网络类错误的特征串 → 面向用户的**一句话**提示。
-# 判据来自真实网关响应：模型名不存在时返回 404 model_not_found，403
-# AccessDenied.Unpurchased 则是「模型名有效但该密钥未开通」。技术细节（原始英文
-# 报错 + 状态码）已由 [oh-error] 落会话日志（recovery_context._event_log_line），
-# 故此处只给「什么错 + 下一步做什么」，避免消息流里出现大段文案。
+# 面向用户的中文文案常量（错误与权限说明共用一套匹配口径）。
+# 上下文超长：OpenAI 兼容网关有两种措辞，归为一句「开新会话」—— 原地重发只会
+# 再撞一次同样的上限。
+_CONTEXT_OVERFLOW_ZH = "对话内容已超出模型上下文上限，请开启新会话继续"
+_RATE_LIMIT_ZH = "模型调用过于频繁（429），请稍后重试或切换其它模型"
+_OVERLOADED_ZH = "模型服务当前过载，请稍后重试或切换其它模型"
+# 密钥/鉴权类：切模型无效，只有管理员改配置能解决，因此比通用 401 更可行动。
+_BAD_KEY_ZH = "模型鉴权失败，请联系管理员检查网关配置"
+
+# 上游/网关错误特征串 → 面向用户的**一句话**提示。判据取自真实网关响应：模型名
+# 不存在时返回 404 model_not_found，403 AccessDenied.Unpurchased 则是「模型名有效
+# 但该密钥未开通」。
+# 顺序即优先级：**具体语义串 > 显式状态码串 > 通用串**。同一句原文常同时含多个
+# 特征（如 "API error: Error code: 400 - {...maximum context length...}"），排在
+# 前面的赢 —— 挪动顺序等于改行为，必须与测试里的「遮蔽回归」用例一起改。
 _OH_ERROR_PATTERNS: tuple[tuple[str, str], ...] = (
+    # 1-2：两类「模型没吐字」，必须留在最前 —— 催答分类判据依赖原文先命中（
+    # 自动催答见 _RETRIABLE_MODEL_ERRORS；两条的中文均与 MODEL_ERROR_LABEL 同词表）。
     ("empty assistant message", EMPTY_REPLY_LABEL),
-    # oh backend_host::_run_active_request 兜底 catch-all 发出的通用错误（轮次内
-    # 意外异常，进程未崩）：与空回复同走自动催答（见 _RETRIABLE_MODEL_ERRORS），
-    # 催答仍失败才落本条中文，并补占位事件 + INTERRUPTED/FAILED 定格，使下次
-    # 提交可接回上下文。文案必须与 MODEL_ERROR_LABEL 同词表 —— 已翻译文本还要
-    # 参与催答判定，两套字眼（响应异常 / 异常）会漏匹配。
     ("Unexpected backend error", f"{MODEL_ERROR_LABEL}，请重新发送或尝试切换其它可用模型"),
+    # 3-5：模型可用性类，比通用状态码更具体
     ("AccessDenied.Unpurchased", "模型未开通（403），请尝试切换其它可用模型"),
     ("Access to model denied", "模型无访问权限，请尝试切换其它可用模型"),
     ("model_not_found", "模型不存在，请尝试切换其它可用模型"),
+    # 6-10：容量与流量类
+    ("maximum context length", _CONTEXT_OVERFLOW_ZH),
+    ("context_length_exceeded", _CONTEXT_OVERFLOW_ZH),
+    ("rate limit", _RATE_LIMIT_ZH),
+    ("too many requests", _RATE_LIMIT_ZH),
+    ("overloaded", _OVERLOADED_ZH),
+    # 11-12：密钥类，排在通用 401 之前（401 原文常与 Incorrect API key 同现）
+    ("invalid api key", _BAD_KEY_ZH),
+    ("incorrect api key", _BAD_KEY_ZH),
+    # 13-15：显式状态码（保留码号便于排查）
     ("Error code: 401", "模型鉴权失败（401），请尝试切换其它可用模型"),
     ("Error code: 403", "模型访问被拒绝（403），请尝试切换其它可用模型"),
     ("Network error:", "模型响应失败，请尝试切换其它可用模型"),
+    # 16：没带码的鉴权串（显式状态码已在上面）
+    ("unauthorized", _BAD_KEY_ZH),
+    # 注意：**不登记** oh 的统一外壳 "API error"。它是所有上游调用错误的前缀，
+    # 一旦入表就会抢在 HTTP 码兜底之前命中（_oh_error_zh 是先匹表、后取码），
+    # 使 5xx/4xx 丢掉码号线索。未命中的 "API error: ..." 自然落到带码兜底。
 )
+
+# 只认这两种显式形态，并排除后接更多数字的情况（"Error code: 1000 tokens" 不是
+# 状态码），避开把 token 数/行数/端口等三位以上数字当状态码。
+_STATUS_CODE_RE = re.compile(
+    r"(?:error code|status[_ ]code)[\s:=]+(\d{3})(?!\d)", re.IGNORECASE
+)
+
+# oh 权限引擎（OpenHarness permissions/checker.py）的说明文字是英文，会随
+# approval_request 帧原样进审批卡片（前端只渲染、不翻译）—— 这里按特征串映射成
+# 「为什么要确认 / 被什么规则挡住」。allowed=True 的说明（read-only / auto mode）
+# 不进审批卡片，故不登记。
+_OH_PERMISSION_REASON_ZH: tuple[tuple[str, str], ...] = (
+    ("sensitive credential path", "该路径属于敏感凭据文件，平台已拒绝访问"),
+    ("is explicitly denied", "该工具已被禁用，需要管理员放开配置"),
+    ("matches deny rule", "该操作命中了禁止规则，已拒绝"),
+    ("matches deny pattern", "该操作命中了禁止规则，已拒绝"),
+    ("plan mode blocks mutating tools", "规划模式下不允许修改文件，退出规划模式后可继续"),
+    # 措辞跟 UI 标签对齐：default 模式在下拉里叫「交互审批」（PolicySelector 的
+    # label），说「默认模式」用户在界面上找不到对应项。oh 还会在本条原文尾部追加
+    # bash 提示，不单独翻译，随 [oh-event] 日志留原文。
+    (
+        "mutating tools require user confirmation",
+        "交互审批模式下修改类操作需要你确认；点「允许一次」继续，或切到「全自动」免确认",
+    ),
+)
+_PERMISSION_REASON_FALLBACK_ZH = "该操作需要你确认后才会执行"
+
+
+def _match_marker_zh(
+    text: str | None, table: tuple[tuple[str, str], ...]
+) -> str | None:
+    """按表内顺序做大小写无关的子串匹配，返回首个命中的中文（未命中返回 None）。
+
+    错误文案表与权限说明表共用：oh 原文首字母大写、登记串全小写，两张表各自
+    写匹配逻辑迟早有人漏掉小写化，统一到一处。
+    """
+    if not text:
+        return None
+    lowered = text.strip().lower()
+    for marker, zh in table:
+        if marker.lower() in lowered:
+            return zh
+    return None
+
+
+def _extract_status_code(text: str | None) -> int | None:
+    """从上游英文错误原文里取显式 HTTP 状态码，只认 4xx/5xx。"""
+    if not text:
+        return None
+    match = _STATUS_CODE_RE.search(text)
+    if not match:
+        return None
+    code = int(match.group(1))
+    return code if 400 <= code < 600 else None
 
 
 def _oh_error_zh(message: str | None) -> str | None:
-    """把 oh error 事件的英文 message 映射为中文；未知或空原文原样返回。"""
+    """把 oh error 事件的英文原文映射为中文一句话。
+
+    未命中特征表时**不再原样透传英文**（那是界面出现整段英文的根因）：能取到
+    状态码就带码，取不到给一句通用中文。原始英文仍由 [oh-error] 落会话日志
+    （按 _EVENT_LOG_CHARS 截断），排查线索不丢。
+    """
     if not message:
         return message
-    text = message.strip()
-    exact = _OH_ERROR_ZH.get(text)
-    if exact:
-        return exact
-    # 特征匹配兜底：这类错误原文是「API error: Error code: 4xx - {...一整段 JSON}」，
-    # 精确匹配命中不了，原样透传用户既看不懂也无从下手（如网关未开通模型的 403）。
-    # 顺序敏感：更具体的 AccessDenied 必须排在通用 403 之前。
-    for marker, zh in _OH_ERROR_PATTERNS:
-        if marker in text:
-            return zh
-    return message
+    known = _match_marker_zh(message, _OH_ERROR_PATTERNS)
+    if known:
+        return known
+    code = _extract_status_code(message)
+    if code is not None:
+        return f"模型接口调用失败（HTTP {code}），请稍后重试或切换其它模型"
+    # 兜底句刻意用「模型响应异常」而不是「模型异常」四个连续字 —— 后者是
+    # _RETRIABLE_MODEL_ERRORS 的催答判据，撞进去会让 404/网络/协议类不可重试的
+    # 错误被误判成可催答，用户白等一整轮预算（见该表上方警示）。
+    return "模型响应异常，请稍后重试或切换其它模型"
+
+
+def _oh_permission_reason_zh(reason: str | None) -> tuple[str | None, bool]:
+    """把权限说明映射为中文，返回 (文案, 是否命中特征)。
+
+    未命中给一句通用中文：审批卡片对用户只出中文，原文由调用方告警与 [oh-event]
+    日志留存。question 类文案由模型自产，不经本函数。
+    """
+    if not reason or not reason.strip():
+        return reason, False
+    hit = _match_marker_zh(reason, _OH_PERMISSION_REASON_ZH)
+    if hit:
+        return hit, True
+    return _PERMISSION_REASON_FALLBACK_ZH, False
 
 
 # 可自动催答的 error 事件特征 → 催答类别（oh 英文原文与本模块已翻译中文双登记：
@@ -1269,6 +1365,20 @@ class TurnHandler:
                 return {"type": "turn_complete", "turn_index": turn_index}
             if t == "modal_request":
                 modal = event.modal or {}
+                # 权限类（kind=permission）的 reason 是 oh 权限引擎给的英文说明，
+                # 审批卡片原样渲染 → 在此统一中文化。question（模型自产提问）与
+                # edit_diff（无 reason）不动。用**拷贝**而非原地改：modal 是
+                # BackendEvent 的引用，改写它会污染事件对象本身。
+                # 告警挂这里而不是 _await_approval：full_auto 的 permission 走
+                # _auto_approve_modal，根本不进 _await_approval，挂那边会漏整条路径。
+                if (modal.get("kind") or "") == "permission" and modal.get("reason"):
+                    zh_reason, matched = _oh_permission_reason_zh(modal.get("reason"))
+                    if not matched:
+                        log.warning(
+                            "未识别权限说明 请求=%s 原文=%s",
+                            modal.get("request_id"), modal.get("reason"),
+                        )
+                    modal = {**modal, "reason": zh_reason}
                 return {
                     "type": "approval_request",
                     "request_id": modal.get("request_id"),
