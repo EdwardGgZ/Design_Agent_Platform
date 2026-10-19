@@ -169,12 +169,13 @@ export interface ContextRecoveredFrame {
 }
 
 /**
- * 本轮自动重试帧（非失败）：模型返回空回复后后端已下发催答、轮次继续由 agent
- * 重答。前端保持 turnActive（不显示「失败」），仅给一条进行中的轻提示。
+ * 本轮自动重试帧（非失败）：模型返回空回复等「没吐字」类错误后，后端已下发
+ * 催答、轮次继续由 agent 重答。前端保持 turnActive（不显示「失败」），
+ * 仅给一条进行中的轻提示（文案已带「第 N/上限 次」计数）。
  */
 export interface TurnRetryingFrame {
   type: 'turn_retrying';
-  /** 重试原因；当前唯一取值 empty_reply（模型空回复）。 */
+  /** 重试原因：empty_reply（模型空回复）/ model_error（同类模型侧兜底异常）。 */
   reason?: string;
   /** 第几次重试（从 1 起）。 */
   attempt?: number;

@@ -70,11 +70,11 @@ class LiveSession:
         # 本轮已累积事件的字符数（体积硬上界判定，见 recovery_context
         # .append_turn_event；每轮开始随 _turn_events 一并清零）。
         self._turn_event_chars: int = 0
-        # 本轮已用掉的「空回复自动催答」次数（上限见 settings
-        # .empty_reply_retry_limit）。放在 live 上而非 stream_turn 局部：
-        # 终态化（_finalize_turn）也要判断「本轮是否曾被催答过」，据此决定
-        # 错误文案与是否留占位事件。每轮开始时随 _assistant_buf 一并清零。
-        self._empty_reply_nudges: int = 0
+        # 本轮已用掉的「模型异常自动催答」次数（上限见 settings
+        # .empty_reply_retry_limit，涵盖空回复与同类「模型没吐字」的兜底异常）。
+        # 放在 live 而非 stream_turn 局部：催答是多轮次事件泵循环里的重入，局部
+        # 变量会被下一帧重置。每轮开始时随 _assistant_buf 一并清零。
+        self._model_retry_nudges: int = 0
         # 当前活跃轮次 DB 行引用：interrupt 时据此把它定格为 INTERRUPTED
         # 并落库 recovered_context（stream_turn 创建 turn 后写入）。
         self._current_turn: "Any | None" = None
