@@ -19,7 +19,7 @@ import uuid
 
 log = logging.getLogger(__name__)
 from datetime import datetime, timezone
-from typing import Any, AsyncGenerator
+from typing import Any, AsyncGenerator, Literal
 
 from sqlalchemy import update
 
@@ -322,6 +322,10 @@ def _discard_pending_events(live: LiveSession) -> int:
 
     残留的 EOF 哨兵 ``None`` 会让下一次提交被当成「后端进程意外退出」直接判失败，
     残留的 delta 会污染下一次提交的回答（输出串轮）。
+
+    注意：这只适用于**确认没有 pending 行**的场景（提交前清理、teardown/crash
+    收尾）。如果 ``live._line_pending`` 为真，队列里的 ``line_complete`` 属于
+    待收尾的行，盲扫会把唯一的边界哨兵丢掉（见 _await_line_complete）。
     """
     events = getattr(live.adapter, "events", None)
     if events is None:
@@ -337,6 +341,109 @@ def _discard_pending_events(live: LiveSession) -> int:
 
 
 class TurnHandler:
+        async def _submit_oh_line(
+            self, live: LiveSession, text: str, *, kind: str, track: bool = True
+        ) -> None:
+            """向 oh 提交一行；track=True 时登记 line 状态。
+
+            用户文本/催答必须 track=True；内部命令（/permissions、/model、恢复
+            上下文）由各自的 drain 逻辑消费 line_complete，track=False，避免
+            与用户轮次的行状态互相覆盖。
+            """
+            adapter = live.adapter
+            if adapter is None:
+                raise SessionNotFound(live.sid)
+            if track:
+                live._line_seq += 1
+                live._line_pending = True
+                live._line_kind = kind
+                live._line_started_at = time.monotonic()
+            try:
+                await adapter.submit_line(text)
+            except BaseException:
+                if track:
+                    live._line_pending = False
+                    live._line_kind = None
+                raise
+
+        async def _await_line_complete(
+            self, live: LiveSession, deadline: float, *, reason: str
+        ) -> Literal["complete", "eof", "tearing_down", "timeout"]:
+            """排空当前行的尾部事件，直到 line_complete；不 finalize 本轮。
+
+            空回复 error 之后，oh 还会补发 status_snapshot / tasks_snapshot /
+            line_complete。必须先消费掉这条 line_complete，再提交催答；否则它
+            会被当前轮次当作“本轮完成”（方案 P0-A）。
+            """
+            loop = asyncio.get_running_loop()
+            while True:
+                if live._tearing_down:
+                    return "tearing_down"
+                adapter = live.adapter
+                if adapter is None:
+                    return "tearing_down" if live._tearing_down else "eof"
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    await log_stream.log_event(
+                        str(live.sid), "warning",
+                        f"[turn] 等待 line_complete 超时（{reason}）",
+                    )
+                    return "timeout"
+                try:
+                    event = await asyncio.wait_for(
+                        adapter.events.get(), timeout=max(0.1, remaining)
+                    )
+                except asyncio.TimeoutError:
+                    await log_stream.log_event(
+                        str(live.sid), "warning",
+                        f"[turn] 等待 line_complete 超时（{reason}）",
+                    )
+                    return "timeout"
+                if live._tearing_down:
+                    return "tearing_down"
+                if event is None:
+                    return "tearing_down" if live._tearing_down else "eof"
+                if event.type == "line_complete":
+                    if not live._line_pending:
+                        live._stale_line_completes += 1
+                    live._line_pending = False
+                    live._line_kind = None
+                    await log_stream.log_event(
+                        str(live.sid), "info",
+                        f"[turn] 行已收尾（{reason} line_seq={live._line_seq}）",
+                    )
+                    return "complete"
+                if event.type == "assistant_delta":
+                    live._assistant_buf.append(event.message or "")
+                    continue
+                if event.type == "assistant_complete":
+                    live._assistant_buf = [event.message or ""]
+                    continue
+                if event.type == "tool_started":
+                    append_turn_event(
+                        live,
+                        {
+                            "role": "tool",
+                            "kind": "call",
+                            "tool": event.tool_name,
+                            "input": _trim_tool_input(event.tool_input),
+                        },
+                    )
+                elif event.type == "tool_completed":
+                    append_turn_event(
+                        live,
+                        {
+                            "role": "tool",
+                            "kind": "result",
+                            "tool": event.tool_name,
+                            "is_error": bool(event.is_error),
+                            "output": _trim_tool_output(event.output),
+                        },
+                    )
+                summary = _event_log_line(event)
+                if summary:
+                    await log_stream.log_event(str(live.sid), "info", summary)
+
         async def pump_ready(self, sid: uuid.UUID | str) -> AsyncGenerator[dict[str, Any], None]:
             """WS 连接握手就绪泵：把 oh 的 ready 事件转发为 session_ready 帧。
     
@@ -374,9 +481,14 @@ class TurnHandler:
             """
             loop = asyncio.get_running_loop()
             while not live.ready:
+                if live._tearing_down:
+                    return "会话已关闭"
+                adapter = live.adapter
+                if adapter is None:
+                    return "会话已释放"
                 timeout = max(0.1, deadline - loop.time())
                 try:
-                    event = await asyncio.wait_for(live.adapter.events.get(), timeout=timeout)
+                    event = await asyncio.wait_for(adapter.events.get(), timeout=timeout)
                 except asyncio.TimeoutError:
                     return "容器启动超时，请重试"
                 if event is None:
@@ -443,6 +555,8 @@ class TurnHandler:
             """
             loop = asyncio.get_running_loop()
             while True:
+                if live._tearing_down:
+                    return False
                 adapter = live.adapter
                 if adapter is None:
                     return False
@@ -555,7 +669,9 @@ class TurnHandler:
                 try:
                     if live.adapter is None or not live.ready:
                         raise RuntimeError("会话后端未就绪")
-                    await live.adapter.submit_line(f"/model {name}")
+                    await self._submit_oh_line(
+                        live, f"/model {name}", kind="command", track=False
+                    )
                     # 必须排空命令自身的回显（见 _drain_command_echo）：否则残留的
                     # line_complete 会被下一条用户消息的轮次消费，把那一轮判成
                     # 「秒完成、零输出」，真实回答串到再下一轮。
@@ -589,7 +705,9 @@ class TurnHandler:
                     raise RuntimeError("会话未占用预暖池容器")
                 # 按槽位索引定位（槽位登记的是派生会话 id，与 DB sid 不同）
                 await self.pool.set_model(live.warm_pool_index, name)
-                await live.adapter.submit_line(f"/model {name}")
+                await self._submit_oh_line(
+                    live, f"/model {name}", kind="command", track=False
+                )
                 loop = asyncio.get_running_loop()
                 drained = await self._drain_command_echo(
                     live, loop.time() + _COMMAND_ECHO_TIMEOUT_SECONDS
@@ -778,6 +896,9 @@ class TurnHandler:
             live._turn_event_chars = 0
             # 模型异常催答额度随轮次重置（跨轮累计会让第二次提问直接失去自动重试）。
             live._model_retry_nudges = 0
+            # 终态化互斥/幂等标记随新轮次重置。
+            live._turn_finalizing = False
+            live._turn_finalized = False
             # 落库/恢复保存点用原始用户文本：text 可能已由平台注入需求文档
             # 解析提示等内部内容（prompt 会回显给前端历史、写 turns.json
             # 存档、作为中断恢复上下文），内部拼接内容不得落库暴露。
@@ -860,6 +981,9 @@ class TurnHandler:
     
             loop = asyncio.get_running_loop()
             deadline = loop.time() + settings.turn_timeout_seconds
+            # 登记本轮消费任务：teardown 时据此 cancel/await，避免 adapter
+            # 置空后事件泵继续解引用 live.adapter.events。
+            live._turn_task = asyncio.current_task()
             try:
                 with track_turn():
                     if live.adapter is None:
@@ -883,6 +1007,57 @@ class TurnHandler:
                             yield {"type": "turn_error", "message": startup_err, "turn_index": turn_index}
                             return
                         yield {"type": "session_ready"}
+                    # 上一行未收尾（消费端提前 break / teardown 边界）：先等它
+                    # 收尾，再发权限命令/恢复上下文/用户文本。pending 为真时
+                    # 禁止 _discard_pending_events 盲扫。
+                    if live._line_pending:
+                        await log_stream.log_event(
+                            str(live.sid), "info",
+                            f"[turn] 提交前等待上一行收尾 轮次={turn_index}"
+                            f" line_seq={live._line_seq}",
+                        )
+                        yield {
+                            "type": "system",
+                            "message": "正在收尾上一轮，请稍候…",
+                        }
+                        pending_res = await self._await_line_complete(
+                            live,
+                            loop.time() + settings.line_complete_drain_seconds,
+                            reason="pending-before-submit",
+                        )
+                        if pending_res != "complete":
+                            await log_stream.log_event(
+                                str(live.sid), "error",
+                                f"[turn] 上一行未收尾（{pending_res}）轮次={turn_index}，"
+                                "拒绝提交并重置会话",
+                            )
+                            if pending_res == "timeout" and live.process:
+                                await live.process.kill_group()
+                            has_artifact = await self._finalize_turn(
+                                live, turn, db,
+                                TurnStatus.INTERRUPTED
+                                if pending_res == "tearing_down"
+                                else TurnStatus.FAILED,
+                                None if pending_res == "tearing_down"
+                                else "上一轮未收尾，会话已重置，请重试",
+                            )
+                            if pending_res in ("eof", "timeout"):
+                                await self._handle_crash(live)
+                            if pending_res == "tearing_down":
+                                yield {
+                                    "type": "turn_complete", "turn_index": turn_index,
+                                    "interrupted": True,
+                                    "has_artifact": has_artifact,
+                                    "filename": (turn.artifacts or {}).get("filename"),
+                                }
+                            else:
+                                yield {
+                                    "type": "turn_error",
+                                    "message": "上一轮未收尾，会话已重置，请重试",
+                                    "turn_index": turn_index,
+                                    "has_artifact": has_artifact,
+                                }
+                            return
                     # 静默切换执行策略：先于用户文本下发内部命令并丢弃其回显，
                     # 再提交用户消息（切换配置不暴露给前端）。
                     # 对比基准是容器实际模式（container_permission_mode，初始
@@ -920,6 +1095,10 @@ class TurnHandler:
                     # 会重述一遍进度）；再次中断会产生更高的轮次索引，水位被超过
                     # 即重新触发注入 —— 保证**每次**中断都能接回，而不会变成
                     # 「一次注入、终身免疫」。
+                    # 恢复上下文不再单独 submit（那会多出一条 oh 行，其
+                    # line_complete 可能晚到并污染用户轮次），而是拼在用户
+                    # 文本前面作为同一条行提交。
+                    recovery_prefix: str | None = None
                     if live._turn_index > 0:
                         # 仅「非首轮」才尝试恢复上下文：全新会话首轮（_turn_index==0）
                         # 没有任何前置轮次，查询 INTERRUPTED 上下文既无意义、也可能误
@@ -947,34 +1126,47 @@ class TurnHandler:
                                 )
                             else:
                                 live._recovery_consumed_turn = interrupt_turn
-                                await live.adapter.submit_line(recovery_ctx)
+                                # 不在这里单独 submit；拼到用户文本前面，作为
+                                # 同一条 oh 行提交，避免多出一条 line_complete。
+                                recovery_prefix = recovery_ctx
                                 yield {"type": "context_recovered", "message": recovery_ctx}
                                 # 把注入的恢复上下文内容落会话日志，便于排查「是否注入 /
                                 # 注入了什么」。与 [turn] / [oh-assistant] 日志同源。
                                 await log_stream.log_event(
                                     str(live.sid), "info",
-                                    f"[recovery] 已注入中断上下文 轮次={turn_index}"
+                                    f"[recovery] 已并入用户行 轮次={turn_index}"
                                     f"（接回轮次={interrupt_turn}）\n"
                                     f"{recovery_ctx}",
                                 )
-                                await asyncio.sleep(0.3)  # 让 oh 先消化上下文指令
+                    # 恢复上下文与用户文本合并为一条行：只有一个 line_complete，
+                    # 不会再出现“恢复行的哨兵晚到、被用户轮次消费”的错配。
+                    submit_text = (
+                        f"{recovery_prefix}\n\n{text}"
+                        if recovery_prefix
+                        else text
+                    )
                     # 本轮尚未提交，队列里已到达的帧必然属于更早的输入（上一条消息的
                     # 余帧、/model 与 /permissions 的命令回显等）；留着会被本轮的收尾
                     # 判定消费 —— 首帧 line_complete 会把本轮判成「秒完成、零输出」。
-                    dropped = _discard_pending_events(live)
-                    if dropped:
-                        await log_stream.log_event(
-                            str(live.sid), "warning",
-                            f"[turn] 提交前丢弃残留事件 {dropped} 条（轮次={turn_index}）",
-                        )
-                    await live.adapter.submit_line(text)
+                    # 只有确认无 pending 行时才允许盲扫；队列里的 line_complete
+                    # 属于待收尾的行，盲扫会把唯一边界哨兵丢掉。
+                    if not live._line_pending:
+                        dropped = _discard_pending_events(live)
+                        if dropped:
+                            await log_stream.log_event(
+                                str(live.sid), "warning",
+                                f"[turn] 提交前丢弃残留事件 {dropped} 条（轮次={turn_index}）",
+                            )
+                    await self._submit_oh_line(live, submit_text, kind="user")
                     log.info(
-                        "轮次已提交 (sid=%s 轮次=%d 字符数=%d)",
-                        live.sid, turn_index, len(text),
+                        "轮次已提交 (sid=%s 轮次=%d 字符数=%d line_seq=%d recovery=%s)",
+                        live.sid, turn_index, len(submit_text), live._line_seq,
+                        bool(recovery_prefix),
                     )
                     await log_stream.log_event(
                         str(live.sid), "info",
-                        f"[turn] 已提交 轮次={turn_index} 字符数={len(text)} "
+                        f"[turn] 已提交 轮次={turn_index} 字符数={len(submit_text)} "
+                        f"line_seq={live._line_seq} recovery={bool(recovery_prefix)} "
                         f"提示词={_clip_text(text)}",
                     )
                     # 内联事件泵，确保在终态 yield 之前完成收尾。
@@ -985,11 +1177,81 @@ class TurnHandler:
                     # oh 之后仍会补发 line_complete 收尾，若不记住它，本轮会被按
                     # COMPLETED 落库（界面已弹错误、DB 却记成功，失败信息丢失）。
                     turn_error_message: str | None = None
+                    # 结构化终态码（目前仅 approval_timeout；供前端优先按 code 判定）。
+                    turn_error_code: str | None = None
+
+                    async def _fail_terminal(
+                        message: str, *, interrupted: bool = False
+                    ) -> dict[str, Any]:
+                        """finalize 本轮并返回终态帧；turn_error 只在 finalize 之后发。"""
+                        has_artifact = await self._finalize_turn(
+                            live, turn, db,
+                            TurnStatus.INTERRUPTED
+                            if (interrupted or live._interrupting)
+                            else TurnStatus.FAILED,
+                            None if interrupted else message,
+                        )
+                        if interrupted:
+                            return {
+                                "type": "turn_complete",
+                                "turn_index": turn_index,
+                                "interrupted": True,
+                                "has_artifact": has_artifact,
+                                "filename": (turn.artifacts or {}).get("filename"),
+                            }
+                        return {
+                            "type": "turn_error",
+                            "message": message,
+                            "turn_index": turn_index,
+                            "has_artifact": has_artifact,
+                        }
+
+                    # "Session is busy" 说明这一行根本没被 oh 接受：最多重试一次，
+                    # 避免在错误分支里无限重提。
+                    session_busy_retries = 0
                     while True:
+                        if live._tearing_down:
+                            if delta_buf:
+                                await log_stream.log_event(
+                                    str(live.sid), "info",
+                                    f"[oh-assistant] "
+                                    f"{_clip_text(''.join(delta_buf), _DELTA_LOG_CHARS)}",
+                                )
+                            if turn.status is TurnStatus.RUNNING:
+                                has_artifact = await self._finalize_turn(
+                                    live, turn, db, TurnStatus.INTERRUPTED, None
+                                )
+                                yield {
+                                    "type": "turn_complete", "turn_index": turn_index,
+                                    "interrupted": True, "has_artifact": has_artifact,
+                                    "filename": (turn.artifacts or {}).get("filename"),
+                                }
+                            return
+                        adapter = live.adapter
+                        if adapter is None:
+                            # teardown 竞态：adapter 已被置空。绝不在这里解引用
+                            # live.adapter.events（NoneType 的直接来源）。
+                            await log_stream.log_event(
+                                str(live.sid), "warning",
+                                f"[turn] 轮次中 adapter 已释放 轮次={turn_index}，按中断收尾",
+                            )
+                            has_artifact = await self._finalize_turn(
+                                live, turn, db,
+                                TurnStatus.INTERRUPTED if live._interrupting
+                                else TurnStatus.FAILED,
+                                "会话已释放，请重试",
+                            )
+                            yield {
+                                "type": "turn_error",
+                                "message": "会话已释放，请重试",
+                                "turn_index": turn_index,
+                                "has_artifact": has_artifact,
+                            }
+                            return
                         timeout = max(0.1, deadline - loop.time())
                         try:
                             event = await asyncio.wait_for(
-                                live.adapter.events.get(), timeout=timeout
+                                adapter.events.get(), timeout=timeout
                             )
                         except asyncio.TimeoutError:
                             if delta_buf:
@@ -1019,6 +1281,25 @@ class TurnHandler:
                             yield {"type": "turn_error", "message": "轮次超时"}
                             return
                         if event is None:
+                            # teardown 主动注入的 EOF 哨兵：按中断收尾，不要走
+                            # _handle_crash（否则会与拆除路径双重收尾）。
+                            if live._tearing_down:
+                                if delta_buf:
+                                    await log_stream.log_event(
+                                        str(live.sid), "info",
+                                        f"[oh-assistant] "
+                                        f"{_clip_text(''.join(delta_buf), _DELTA_LOG_CHARS)}",
+                                    )
+                                if turn.status is TurnStatus.RUNNING:
+                                    has_artifact = await self._finalize_turn(
+                                        live, turn, db, TurnStatus.INTERRUPTED, None
+                                    )
+                                    yield {
+                                        "type": "turn_complete", "turn_index": turn_index,
+                                        "interrupted": True, "has_artifact": has_artifact,
+                                        "filename": (turn.artifacts or {}).get("filename"),
+                                    }
+                                return
                             # stdout EOF —— 崩溃 → FAILED + COLD。
                             if delta_buf:
                                 await log_stream.log_event(
@@ -1153,15 +1434,30 @@ class TurnHandler:
                             else:
                                 await self._await_approval(live, event)
                         if event.type == "line_complete":
-                            # 在 yield 终态帧之前完成收尾。
+                            # 只认「有 pending 行」的 line_complete。旧行/重复
+                            # 哨兵直接丢弃，绝不用它结束当前轮次（P0-A）。
+                            if not live._line_pending:
+                                live._stale_line_completes += 1
+                                await log_stream.log_event(
+                                    str(live.sid), "warning",
+                                    f"[turn] 忽略陈旧 line_complete 轮次={turn_index}"
+                                    f"（无 pending 行，累计 "
+                                    f"{live._stale_line_completes}）",
+                                )
+                                continue
+                            if live._line_kind == "command":
+                                # 内部命令的收尾由 _drain_command_echo 消费；
+                                # 漏到这里也不能结束用户轮次。
+                                live._line_pending = False
+                                live._line_kind = None
+                                continue
+                            live._line_pending = False
+                            live._line_kind = None
                             # 本轮出现过上游错误时，line_complete 只是 oh 的收尾哨兵、
                             # 不代表执行成功。模型侧错误（error 事件，进程仍活着）
                             # 归为 INTERRUPTED：与用户主动中断同走「保留上下文、下次
                             # 提交自动接回」路径（进程崩溃/超时另走 EOF/Timeout 分支，
-                            # 仍为 FAILED/TIMED_OUT）。同时补一条占位事件，使纯问答轮次
-                            # （无任何工具调用）也能被 _load_recovery_context 查到并拼出
-                            # 续接叙述 —— 否则该查询因 tool_events 为空直接跳过，
-                            # 用户重发时模型只拿到残缺历史（占位事件已在 error 分支记入）。
+                            # 仍为 FAILED/TIMED_OUT）。
                             if turn_error_message is not None:
                                 await log_stream.log_event(
                                     str(live.sid), "error",
@@ -1173,11 +1469,17 @@ class TurnHandler:
                                     else TurnStatus.FAILED,
                                     turn_error_message,
                                 )
-                                yield {
-                                    "type": "turn_complete", "turn_index": turn_index,
+                                # 终态帧：turn_error 只在 finalize 之后发出，
+                                # 与消费端 break 语义一致（P1-C）。
+                                frame = {
+                                    "type": "turn_error",
+                                    "message": turn_error_message,
+                                    "turn_index": turn_index,
                                     "has_artifact": has_artifact,
-                                    "filename": (turn.artifacts or {}).get("filename"),
                                 }
+                                if turn_error_code is not None:
+                                    frame["code"] = turn_error_code
+                                yield frame
                                 return
                             await log_stream.log_event(
                                 str(live.sid), "info",
@@ -1204,10 +1506,19 @@ class TurnHandler:
                                     "filename": (turn.artifacts or {}).get("filename"),
                                 }
                             return
-                        # 模型侧 error 事件：「模型没吐字」类（空回复及同类兜底异常）
-                        # 先自动催答，不向客户端报失败；额度用尽或不可重试错误才按
-                        # 轮次错误透传。error 只是中间帧：oh 随后仍补发 line_complete
-                        # 收尾，故拦在这里 return，后面的统一透传不会执行。
+                        # 审批超时：合成事件先到、oh 行稍后才收尾。只挂起终态
+                        # 文案，等 line_complete 到了再 finalize + turn_error。
+                        if event.type == "approval_timeout":
+                            turn_error_message = event.message or "审批请求超时，已视为拒绝"
+                            turn_error_code = "approval_timeout"
+                            await log_stream.log_event(
+                                str(live.sid), "warning",
+                                f"[turn] 审批超时 轮次={turn_index}，等待行收尾",
+                            )
+                            continue
+                        # 模型侧 error 事件：先收尾失败行，再决定催答/终态。
+                        # 不再做「非阻塞 discard + 立刻 nudge」——那会把失败行的
+                        # line_complete 留给当前轮次收尾（P0-A 的根因）。
                         if event.type == "error":
                             # 先用**原文**分类，再翻译：_RETRIABLE_MODEL_ERRORS 靠
                             # oh 英文原文命中（翻译表同时登记了中文，作兜底）。
@@ -1215,20 +1526,50 @@ class TurnHandler:
                             zh = _oh_error_zh(event.message)
                             if kind is None:
                                 kind = _retriable_model_error_kind(zh)
+
+                            # Session is busy：本次 submit 没被 oh 接受，不能把
+                            # 随后到达的 line_complete 当成它的收尾。
+                            if "session is busy" in (event.message or "").lower():
+                                live._line_pending = False
+                                live._line_kind = None
+                                session_busy_retries += 1
+                                await log_stream.log_event(
+                                    str(live.sid), "warning",
+                                    f"[turn] oh 返回 Session is busy 轮次={turn_index}"
+                                    f"（第 {session_busy_retries} 次），等待后重提",
+                                )
+                                if session_busy_retries <= 1:
+                                    await asyncio.sleep(0.2)
+                                    await self._submit_oh_line(
+                                        live, submit_text, kind="user"
+                                    )
+                                    continue
+                                msg = "会话状态已重置，请重试"
+                                self._note_model_error_event(live, msg)
+                                frame = await _fail_terminal(msg)
+                                # 重试仍 busy：强制收敛 COLD，下一次提交走干净
+                                # rehydrate，避免新行继续撞在未收尾的 oh 进程上。
+                                await self._handle_crash(live)
+                                yield frame
+                                return
+
+                            # 先消费失败行自己的 line_complete（P0-A 的关键）。
+                            res = await self._await_line_complete(
+                                live,
+                                loop.time() + settings.line_complete_drain_seconds,
+                                reason="failed-line",
+                            )
+
                             if (
                                 kind is not None
                                 and live._model_retry_nudges < settings.empty_reply_retry_limit
+                                and res == "complete"
                             ):
                                 live._model_retry_nudges += 1
-                                # 先排空上一次尝试的残留帧（那次 error 的回显与其
-                                # line_complete 收尾哨兵）：否则本轮收尾会被旧哨兵
-                                # 抢先判成「秒完成、零输出」。
-                                _discard_pending_events(live)
-                                await live.adapter.submit_line(EMPTY_REPLY_NUDGE)
-                                # 重答至少留一份独立预算，但**不夺走本轮剩余时间**：
-                                # 直接赋 loop.time() + retry_timeout 会把本轮（部署
-                                # 实际 7200s）压缩成 300s，设计类长轮次的重答会被误
-                                # 掐成 timeout。
+                                await self._submit_oh_line(
+                                    live, EMPTY_REPLY_NUDGE, kind="nudge"
+                                )
+                                # 重答至少留一份独立预算，但不夺走本轮剩余时间。
                                 deadline = max(
                                     deadline,
                                     loop.time()
@@ -1253,27 +1594,46 @@ class TurnHandler:
                                     "turn_index": turn_index,
                                 }
                                 continue
-                            # 催答后仍失败（或额度被配为 0、本轮一次都没重试过）：
-                            # 本分支自行产出终态帧（不等 _map_event），否则界面只看到
-                            # 首次的「重试中」标短、不知道已经重试过。曾真的重试过就
-                            # 把次数写进文案；否则落回原翻译文案，避免向用户谎称重试过。
+
+                            # 不可催答 / 额度用尽 / 失败行收尾异常：统一终态。
                             if kind is not None and live._model_retry_nudges:
-                                turn_error_message = _retry_exhausted_hint(
-                                    live._model_retry_nudges
-                                )
+                                msg = _retry_exhausted_hint(live._model_retry_nudges)
                             else:
-                                turn_error_message = zh or "后端错误"
-                            self._note_model_error_event(live, turn_error_message)
-                            yield {
-                                "type": "turn_error",
-                                "message": turn_error_message,
-                                "turn_index": turn_index,
-                            }
-                            continue
+                                msg = zh or "后端错误"
+                            self._note_model_error_event(live, msg)
+                            await log_stream.log_event(
+                                str(live.sid), "error",
+                                f"[turn] 失败 轮次={turn_index}: {msg}"
+                                f"（失败行收尾={res}）",
+                            )
+                            if res == "timeout" and live.process:
+                                await live.process.kill_group()
+                            if res in ("eof", "timeout"):
+                                frame = await _fail_terminal(msg)
+                                await self._handle_crash(live)
+                                yield frame
+                                return
+                            if res == "tearing_down":
+                                yield await _fail_terminal(msg, interrupted=True)
+                                return
+                            # res == "complete"：失败行已收尾，立即 finalize 终态。
+                            yield await _fail_terminal(msg)
+                            return
                         frame = self._map_event(live, event, turn_index)
                         if frame is not None:
-                            if frame.get("type") == "turn_error" and turn_error_message is None:
-                                turn_error_message = frame.get("message") or "模型调用失败"
+                            if frame.get("type") == "turn_error":
+                                # 兜底：turn_error 必须等当前行 line_complete 后
+                                # 由统一收尾发出，不能在这里中途 yield（否则消费端
+                                # 会提前 break，留下 RUNNING 行）。
+                                turn_error_message = (
+                                    frame.get("message") or "模型调用失败"
+                                )
+                                await log_stream.log_event(
+                                    str(live.sid), "warning",
+                                    f"[turn] 收到中途 turn_error 轮次={turn_index}，"
+                                    "延后到行收尾",
+                                )
+                                continue
                             yield frame
             except asyncio.CancelledError:
                 await log_stream.log_event(
@@ -1318,7 +1678,20 @@ class TurnHandler:
                     "message": generic_error,
                     "turn_index": turn_index,
                 }
+            except GeneratorExit:
+                # 消费端提前关闭生成器（例如在中间帧 break）：兜底把 RUNNING
+                # 行落成 INTERRUPTED，避免 DB 永久卡「执行中」、_turn_index 不前进。
+                try:
+                    if turn.status is TurnStatus.RUNNING:
+                        await self._finalize_turn(
+                            live, turn, db, TurnStatus.INTERRUPTED, None
+                        )
+                except Exception as exc:  # noqa: BLE001 — 收尾失败只告警
+                    log.warning("GeneratorExit 收尾失败 (sid=%s): %s", live.sid, exc)
+                raise
             finally:
+                if live._turn_task is asyncio.current_task():
+                    live._turn_task = None
                 live._busy = False
                 # 轮次输出也算真实活跃：重置「无操作驱逐」计时（页面开着超时不操作
                 # 也释放，见 _no_activity_watch）。有连接时重启计时，无连接时无意义。
@@ -1349,7 +1722,9 @@ class TurnHandler:
             if live.adapter is None:
                 return
             try:
-                await live.adapter.submit_line(f"/permissions set {mode}")
+                await self._submit_oh_line(
+                    live, f"/permissions set {mode}", kind="command", track=False
+                )
             except Exception as exc:
                 log.warning("权限切换提交失败 (sid=%s): %s", live.sid, exc)
                 return
@@ -1443,17 +1818,18 @@ class TurnHandler:
             """
             modal = getattr(event, "modal", None) or {}
             rid = modal.get("request_id")
-            if not rid or live.adapter is None:
+            adapter = live.adapter
+            if not rid or adapter is None:
                 return
             try:
                 if (modal.get("kind") or "") == "question":
                     # 无人值守无法作答：以「按你推荐的来」自动作答关闭，避免
                     # 轮次卡死（空答案会让模型拿到 "(no response)" 后空转）。
-                    await live.adapter.respond_question(
+                    await adapter.respond_question(
                         rid, settings.question_auto_answer_text
                     )
                 else:
-                    await live.adapter.respond_permission(rid, True, None)
+                    await adapter.respond_permission(rid, True, None)
                 await log_stream.log_event(
                     str(live.sid), "info",
                     f"[approval] 全自动 自动批准 请求={rid}",
@@ -1497,14 +1873,15 @@ class TurnHandler:
                         )
                         live._pending_approvals.pop(rid, None)
                         try:
-                            if live.adapter is not None:
+                            adapter = live.adapter
+                            if adapter is not None:
                                 # 转发响应，使子进程解除阻塞。
                                 if is_question:
-                                    await live.adapter.respond_question(rid, answer)
+                                    await adapter.respond_question(rid, answer)
                                     # 自动作答不是失败：只通知前端卡片回显，不下发
                                     # turn_error（否则轮次被误标失败并提示重试）。
                                     if auto_answer:
-                                        await live.adapter.events.put(
+                                        await adapter.events.put(
                                             BackendEvent(
                                                 type="question_auto_answered",
                                                 item={"request_id": rid, "answer": answer},
@@ -1512,17 +1889,17 @@ class TurnHandler:
                                             )
                                         )
                                     else:
-                                        await live.adapter.events.put(
+                                        await adapter.events.put(
                                             BackendEvent(
                                                 type="approval_timeout",
                                                 message="审批请求超时，已视为拒绝",
                                             )
                                         )
                                 else:
-                                    await live.adapter.respond_permission(rid, False, "reject")
+                                    await adapter.respond_permission(rid, False, "reject")
                                     # 向客户端推送结构化的 turn_error 帧
                                     #（code=approval_timeout，在 _map_event 中映射）。
-                                    await live.adapter.events.put(
+                                    await adapter.events.put(
                                         BackendEvent(
                                             type="approval_timeout",
                                             message="审批请求超时，已视为拒绝",
@@ -1553,7 +1930,8 @@ class TurnHandler:
             )
             # 未挂接后端时 adapter 可能为 None；
             # assert 在 python -O 下会被移除，因此显式检查。
-            if live.adapter is None:
+            adapter = live.adapter
+            if adapter is None:
                 raise SessionNotFound(sid)
             modal_kind = None
             # fut 为 None：该 request_id 不存在，或已被审批超时任务接管（超时
@@ -1570,14 +1948,15 @@ class TurnHandler:
                 fut.set_result({"allowed": allowed, "reply": reply, "answer": answer})
             # 转发给子进程。
             if answer is not None:
-                await live.adapter.respond_question(request_id, answer)
+                await adapter.respond_question(request_id, answer)
             else:
-                await live.adapter.respond_permission(request_id, allowed, reply)
+                await adapter.respond_permission(request_id, allowed, reply)
     
         async def interrupt(self, sid: uuid.UUID | str) -> None:
             """中断当前活跃的对话轮次。"""
             live = self.get(sid)
-            if live.adapter is None:
+            adapter = live.adapter
+            if adapter is None:
                 raise SessionNotFound(sid)
             # 守卫：仅当存在「正在运行」的轮次时才走向中断。轮次已终态化（COMPLETED/
             # FAILED/INTERRUPTED，_finalize_turn 后会清空 _current_turn）时不应再
@@ -1597,7 +1976,7 @@ class TurnHandler:
             # 后事件泵在 line_complete/EOF 分支会改以 INTERRUPTED 终态化本轮
             # （而非 COMPLETED/FAILED），保证 recovered_context 写入。
             live._interrupting = True
-            await live.adapter.interrupt()
+            await adapter.interrupt()
             # 被中断的 oh 进程运行时内存含未闭合的 assistant tool_calls，直接继续
             # 会触发 LLM API 400。标记以便下次提交前重建进程丢弃该脏状态。
             live._interrupt_reset_pending = True
@@ -1775,13 +2154,12 @@ class TurnHandler:
             轮次记录是 best-effort。返回本轮是否登记了产物（
             ``turn_complete`` 帧携带 ``has_artifact``）。
             """
+            # 只允许一次终态化：teardown/crash/GeneratorExit 可能并发触发
+            # 同一轮的收尾，重复执行会让 _turn_index 多加一次。
+            if live._turn_finalized or live._turn_finalizing:
+                return False
+            live._turn_finalizing = True
             has_artifact = False
-            # 每个终态轮次都会消耗其索引：轮次开始时提交的 RUNNING 行占用
-            # ``turn_index``（uq_turns_conv_idx），因此 FAILED/
-            # TIMED_OUT/INTERRUPTED 轮次也必须推进，否则下一次提交会
-            # 违反唯一约束。这与 ``conv.turn_count``（轮次开始时自增）
-            # 以及重启路径（``_turn_index = conv.turn_count``）保持一致。
-            live._turn_index += 1
             try:
                 turn.status = status
                 turn.error_message = error
@@ -1800,6 +2178,12 @@ class TurnHandler:
                     # 按技能保留策略裁剪超额的旧轮次产物（页面设计 10 轮、视频 1 轮等）
                     await self._prune_artifact_turns(live, db)
                 await db.commit()
+                # 每个终态轮次都会消耗其索引：轮次开始时提交的 RUNNING 行占用
+                # ``turn_index``（uq_turns_conv_idx），因此 FAILED/
+                # TIMED_OUT/INTERRUPTED 轮次也必须推进。放在 commit 之后：
+                # commit 失败时索引不前进，允许后续重试。
+                live._turn_index += 1
+                live._turn_finalized = True
             except Exception as exc:
                 log.warning("轮次终态化失败 (sid=%s): %s", live.sid, exc)
                 try:
@@ -1813,5 +2197,6 @@ class TurnHandler:
                 # INTERRUPTED 并写出伪恢复上下文（见 interrupt 的 RUNNING 守卫）。
                 if live._current_turn is turn:
                     live._current_turn = None
+                live._turn_finalizing = False
             return has_artifact
     

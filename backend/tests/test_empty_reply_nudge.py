@@ -299,6 +299,9 @@ def test_empty_reply_retry_config_defaults() -> None:
     assert type(settings).model_fields["empty_reply_retry_limit"].default == 2
     assert settings.empty_reply_retry_limit >= 0
     assert settings.empty_reply_retry_timeout_seconds > 0
+    # 单行 line_complete 排空上限（空回复催答前先收尾失败行）
+    assert type(settings).model_fields["line_complete_drain_seconds"].default == 15
+    assert settings.line_complete_drain_seconds > 0
 
 
 # ── 重建失败升级：引导开新会话 ──────────────────────────────────

@@ -123,6 +123,10 @@ class Settings(BaseSettings):
     # 催答后重答的等待上限（秒）。催答是一次新的 submit_line，等价于给本轮
     # 补一段独立预算，避免长回答被原 deadline 掐断。
     empty_reply_retry_timeout_seconds: int = 300
+    # 单条 oh 行的 line_complete 排空上限（秒）。空回复催答前先等失败行
+    # 收尾，避免旧行的 line_complete 被当前轮次消费；超时按协议失配处理
+    # （杀进程 + 重建），不再向未收尾的进程提交新行。
+    line_complete_drain_seconds: int = 15
     # 会话重度降级后的重连截止窗口（秒），超时即彻底关闭 WS（SS-11）
     session_dead_seconds: int = 60
     # 会话恢复最大重试次数

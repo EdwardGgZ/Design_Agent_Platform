@@ -751,7 +751,8 @@ class SessionSupervisor(TurnHandler):
         - 在 ``timeout`` 内未收到 ``ready`` -> 杀掉进程组，然后
           抛出 :class:`BackendProcessError`。
         """
-        if live.adapter is None or live.process is None:
+        adapter = live.adapter
+        if adapter is None or live.process is None:
             raise RuntimeError(
                 "等待就绪前会话适配器/进程未初始化"
             )
@@ -761,14 +762,15 @@ class SessionSupervisor(TurnHandler):
         while True:
             remaining = max(0.1, deadline - loop.time())
             try:
-                event = await asyncio.wait_for(live.adapter.events.get(), timeout=remaining)
+                event = await asyncio.wait_for(adapter.events.get(), timeout=remaining)
             except asyncio.TimeoutError:
                 log.warning("session %s: no ready event within timeout", live.sid)
                 await log_stream.log_event(
                     str(live.sid), "error",
                     f"[lifecycle] backend produced no ready event within {timeout}s",
                 )
-                await live.process.kill_group()
+                if live.process is not None:
+                    await live.process.kill_group()
                 raise BackendProcessError(
                     "后端启动超时：未在期限内收到就绪事件"
                 )
@@ -776,6 +778,8 @@ class SessionSupervisor(TurnHandler):
                 # 桥接 EOF 可能是 teardown 打断（驱逐/停用/关闭会先发
                 # shutdown 帧再关 WS）而非进程真实启动失败 —— 先区分，
                 # 避免把“启动被打断”误报成“启动失败 (exit=-1)”。
+                if live.process is None:
+                    raise BackendProcessError("后端启动被会话拆除中断")
                 if getattr(live.process, "shutting_down", False):
                     await log_stream.log_event(
                         str(live.sid), "info",
@@ -815,7 +819,7 @@ class SessionSupervisor(TurnHandler):
                 while True:
                     try:
                         extra = await asyncio.wait_for(
-                            live.adapter.events.get(), timeout=0.25
+                            adapter.events.get(), timeout=0.25
                         )
                     except asyncio.TimeoutError:
                         break
@@ -824,7 +828,7 @@ class SessionSupervisor(TurnHandler):
                     if extra.type not in startup_types:
                         # 真正的对话轮次事件在启动排空中到达 ——
                         # 将其放回队列尾部而非丢弃。
-                        await live.adapter.events.put(extra)
+                        await adapter.events.put(extra)
                         break
                     if extra.type == "state_snapshot":
                         # 启动爆发里的 state 快照同样校验（ready 与快照间隔内
@@ -879,7 +883,14 @@ class SessionSupervisor(TurnHandler):
         退回到其等待队列）。"""
         candidates = [
             s for s in self._sessions.values()
-            if s.is_live() and not s.ws_connections and not s.busy and not s.evicting
+            if s.is_live()
+            and not s.ws_connections
+            and not s.busy
+            and not s.evicting
+            # 事件错配时 busy 可能已提前释放，但 turn task 仍在跑；
+            # 这种会话不能当空闲驱逐，否则会拆掉正在泵事件的 adapter。
+            and s._turn_task is None
+            and not s._tearing_down
         ]
         if not candidates:
             return False
@@ -906,6 +917,8 @@ class SessionSupervisor(TurnHandler):
                 and not s.ws_connections
                 and not s.busy
                 and not s.evicting
+                and s._turn_task is None
+                and not s._tearing_down
             ]
             if not candidates:
                 return False
@@ -1001,7 +1014,7 @@ class SessionSupervisor(TurnHandler):
         # recovered_context 落库，恢复会话时自动注入续接上下文），再优雅拆除；
         # 无进行中轮次时为无操作（interrupt 自带 RUNNING 守卫）。
         # interrupt 依赖注册表查找（内部 get），必须在摘除之前执行。
-        if live.busy:
+        if live.busy or live._turn_task is not None:
             try:
                 await self.interrupt(sid)
             except SessionNotFound:
@@ -1070,6 +1083,12 @@ class SessionSupervisor(TurnHandler):
         await self._spawn(
             live, resume=decision is recovery.ResumeDecision.RESUME
         )
+        # 新 oh 进程/新 adapter：清掉上一生命周期的行状态与拆除标记，否则
+        # 新进程的第一条事件会被旧 pending 误判。
+        live._tearing_down = False
+        live._line_pending = False
+        live._line_kind = None
+        live._line_started_at = 0.0
         # 重建成功：清零「轮内中断后重建连续失败」计数（stream_turn 早退守卫据此
         # 判定是否短路引导开新会话）。此处是轮内重建与重连 re-arm 两条路径的汇聚点，
         # 单一清零口避免两处重复。
@@ -1339,7 +1358,7 @@ class SessionSupervisor(TurnHandler):
                 # 也中断释放（没人在看，继续跑只会白占并发槽位）：走与
                 # deactivate 相同的中断路径，保证轮次定格 INTERRUPTED +
                 # recovered_context 落库，重开可续接。非 busy 时为无操作。
-                if live.busy:
+                if live.busy or live._turn_task is not None:
                     try:
                         await self.interrupt(live.sid)
                     except SessionNotFound:
@@ -1462,6 +1481,8 @@ class SessionSupervisor(TurnHandler):
             str(live.sid), "info",
             f"[lifecycle] teardown process graceful={graceful}",
         )
+        # 先置拆除标记：事件泵读到后按 INTERRUPTED 收尾，不再消费后续帧。
+        live._tearing_down = True
         if live.adapter is not None:
             try:
                 if graceful:
@@ -1479,6 +1500,29 @@ class SessionSupervisor(TurnHandler):
         await self._cancel_helpers(live)
 
     async def _cancel_helpers(self, live: LiveSession) -> None:
+        # 会话拆除中：事件泵看到后按 INTERRUPTED 干净退出，不再走 crash 收尾。
+        live._tearing_down = True
+        # 先 cancel/await 当前轮次消费任务，再拆 adapter。否则 adapter 置空后
+        # 事件泵下一轮解引用 live.adapter.events 会抛 NoneType。
+        turn_task = live._turn_task
+        if (
+            turn_task is not None
+            and turn_task is not asyncio.current_task()
+            and not turn_task.done()
+        ):
+            turn_task.cancel()
+            try:
+                # 不用 shield：超时后 wait_for 继续取消 task，避免 task 残留。
+                await asyncio.wait_for(turn_task, timeout=2.0)
+            except (asyncio.CancelledError, asyncio.TimeoutError):
+                pass
+            if not turn_task.done():
+                log.warning(
+                    "teardown: turn task 未在 2s 内退出 (sid=%s)，继续拆 adapter",
+                    live.sid,
+                )
+        if live._turn_task is not asyncio.current_task():
+            live._turn_task = None
         for task_attr in ("_idle_task", "_no_activity_task", "_heartbeat_task", "_log_task"):
             task = getattr(live, task_attr, None)
             if task is not None:
@@ -1502,6 +1546,12 @@ class SessionSupervisor(TurnHandler):
                 fut.cancel()
         live._pending_approvals.clear()
         if live.adapter is not None:
+            # 唤醒仍阻塞在 events.get() 的泵；配合 _tearing_down 按中断收尾，
+            # 而不是让它在 adapter 置空后继续循环。
+            try:
+                live.adapter.events.put_nowait(None)
+            except Exception:  # noqa: BLE001 — best-effort
+                pass
             await live.adapter.stop()
             live.adapter = None
         live.process = None

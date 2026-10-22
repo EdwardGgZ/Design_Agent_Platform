@@ -92,6 +92,27 @@ class LiveSession:
         # 永远无法再接回上下文。
         self._recovery_consumed_turn: int = -1
 
+        # ── oh 行状态（一次 submit_line 对应一条 line_complete）──────────
+        # 平台与 oh 之间没有行 ID，只能用「有没有 pending 行」+「行序号」做
+        # 最小归属：每次提交前等待上一条行收尾，避免旧行的 line_complete 被
+        # 当前轮次消费（空回复催答残留事件的根因）。
+        self._line_pending: bool = False
+        self._line_kind: str | None = None
+        self._line_seq: int = 0
+        self._line_started_at: float = 0.0
+        # 无 pending 行时仍收到 line_complete 的次数（重复/陈旧哨兵观测）。
+        self._stale_line_completes: int = 0
+        # 当前轮次的消费任务：teardown 前 cancel/await，避免 adapter 置空后
+        # 事件泵继续解引用 live.adapter.events。
+        self._turn_task: asyncio.Task[None] | None = None
+        # teardown 进行中：事件泵看到后按 INTERRUPTED 干净退出，不再走
+        # crash 收尾（否则会与拆除路径双重 finalize）。
+        self._tearing_down: bool = False
+        # 本轮终态化互斥/幂等：防止 teardown、GeneratorExit、错误分支并发
+        # 对同一 turn 调 _finalize_turn，导致 _turn_index 多加一次。
+        self._turn_finalizing: bool = False
+        self._turn_finalized: bool = False
+
         # 交互式审批：request_id → 等待客户端回复的 future。
         self._pending_approvals: dict[str, asyncio.Future[dict[str, Any]]] = {}
         # 待审批自动拒绝超时任务：保持引用防止中途被 GC
