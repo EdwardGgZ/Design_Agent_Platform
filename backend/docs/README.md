@@ -194,7 +194,8 @@ pytest -v        # 需要 dev 依赖与可达的 PostgreSQL（自动建独立测
 | 预暖池 | `WARM_POOL_SIZE` / `WARM_POOL_NETWORK` / `WARM_POOL_CONTAINER_PREFIX` | `3` / `design-agent-platform_default` / `oh-pool` | 池大小即最大并发；容器资源限额见 `CONTAINER_MEM_LIMIT` 等 |
 | | `HOST_SKILLS_DIR` / `HOST_BACKEND_DIR` | 空（自动发现） | 可选覆盖项；留空时后端启动从自身容器 bind 挂载自动反查 compose 解析出的宿主绝对路径，无需写死路径（热更新） |
 | 会话 | `TURN_TIMEOUT_SECONDS` | `900` | 单轮超时（compose 放宽到 `2700`，设计技能轮次常超 15 分钟） |
-| | `IDLE_GRACE_SECONDS` / `NO_ACTIVITY_EVICT_SECONDS` / `SESSION_TTL_SECONDS` | `60` / `300` / `86400` | 空闲驱逐 / 无交互驱逐 / 会话总生存期 |
+| | `IDLE_GRACE_SECONDS` / `NO_ACTIVITY_EVICT_SECONDS` / `SESSION_TTL_SECONDS` | `8` / `300` / `86400` | 重连宽限（到点驱逐）/ 无交互驱逐 / 会话总生存期 |
+| | `DETACHED_TURN_KEEP_RUNNING` / `DETACHED_TURN_MAX_SECONDS` | `true` / `0` | 关页后运行中的轮次是否继续后台执行（false 回退「到点中断」）/ 后台轮次最长秒数（0 = 仅受 `TURN_TIMEOUT_SECONDS` 约束） |
 | | `TENANT_MAX_CONCURRENT` / `TENANT_MAX_DAILY` | `1` / `200` | 每登录名并发 / 每日会话配额 |
 | | `APPROVAL_TIMEOUT_SECONDS` / `MAX_TURNS_PER_SESSION` | `300` / `50` | 审批超时（默认拒绝）/ 单会话最大轮次（过程明细随轮次增长，故收紧） |
 | 模型 | `MODELS` | 空（JSON 数组） | 模型注册表（唯一配置源）：每个模型独立 `base_url`/`api_key`/`api_format`，不同模型可共用同一 URL 也可各自独立（如 DeepSeek 与 GLM 官方 API）；省略 `base_url`/`api_key` 的条目自动继承第一个带 `base_url` 的条目（同网关多模型只需写 `name`）；`name` 即前端下拉/`--model` 取值 |

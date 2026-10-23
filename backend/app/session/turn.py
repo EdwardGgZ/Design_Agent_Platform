@@ -1701,7 +1701,15 @@ class TurnHandler:
                 # 轮次结束后若无 WS 连接，立即开始空闲倒计时：退出页面后的容器
                 # 在宽限期（idle_grace_seconds）后自动驱逐释放（归还槽位，方便
                 # 其他用户排队进入）；有连接（state 仍 HOT）则无需释放。
-                if not live.ws_connections and live.state == SessionState.WARM:
+                # state 放宽到 HOT|WARM：流式期间不会切到 HOT_STREAMING，detach 与
+                # 轮次结束存在时序竞争，只认 WARM 会漏掉「无连接但仍是 HOT」的窗口。
+                if not live.ws_connections and live.state in (
+                    SessionState.HOT, SessionState.WARM
+                ):
+                    # 只清后台标记，不 cancel watchdog：若是 watchdog 自己触发
+                    # 了 interrupt，此时取消它会把后续 _evict 一起打断，槽位
+                    # 不归还。让它醒来后按 busy/ws_connections 条件自行 no-op。
+                    live.detached_since = None
                     live.idle_since = time.monotonic()
                     self._start_idle_timer(live)
                 # 注：租户 stage-out 钩子已随 tenant 层移除（数据按 login_name
@@ -2178,6 +2186,14 @@ class TurnHandler:
                     # 按技能保留策略裁剪超额的旧轮次产物（页面设计 10 轮、视频 1 轮等）
                     await self._prune_artifact_turns(live, db)
                 await db.commit()
+                # 后台运行的可观测性：无连接期间进入终态时留一条生命周期日志，
+                # 便于区分「后台正常跑完」与「被上限中断」以及排查槽位回收时点。
+                if live.detached_since is not None:
+                    await log_stream.log_event(
+                        str(live.sid), "info",
+                        "[lifecycle] detached turn reached terminal state in background "
+                        f"(turn={turn.turn_index}, status={status.value})",
+                    )
                 # 每个终态轮次都会消耗其索引：轮次开始时提交的 RUNNING 行占用
                 # ``turn_index``（uq_turns_conv_idx），因此 FAILED/
                 # TIMED_OUT/INTERRUPTED 轮次也必须推进。放在 commit 之后：

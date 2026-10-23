@@ -121,6 +121,11 @@ class LiveSession:
         # WS 连接跟踪（用于空闲驱逐）
         self.ws_connections: set[Any] = set()
         self.idle_since: float | None = None  # 进入 IDLE 的 monotonic 时间（无 WS）
+        # 断连后台运行：最后一个 WS 断开、宽限期到点仍 busy 时，置为进入后台的
+        # monotonic 时间；attach_ws 清零。_detached_task 为可选的整体上限
+        # watchdog（detached_turn_max_seconds > 0 时才创建）。
+        self.detached_since: float | None = None
+        self._detached_task: asyncio.Task[None] | None = None
         # 「页面仍打开但无真实交互」驱逐：last_activity 为最近一次真实活跃的
         # monotonic 时间（提交 / 审批 / turn 输出；WS 心跳不算），由
         # _no_activity_watch 巡检，超时驱逐（supervisor._evict_idle_ws）。

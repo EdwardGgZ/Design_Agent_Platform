@@ -414,6 +414,14 @@ export function SessionHistory({
                   </button>
                 </div>
                 <div className="history-item-time">
+                  {session.busy && (
+                    <span
+                      className="history-item-busy"
+                      title="该会话正在生成中；关闭页面后仍会在后台继续"
+                    >
+                      生成中
+                    </span>
+                  )}
                   {formatRelativeTime(session.last_active_at)} · {session.turn_count} 轮
                 </div>
               </div>

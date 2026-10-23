@@ -84,7 +84,9 @@ FastAPI 标准结构：`{"detail": "..."}`；参数校验失败（`422`）时 `d
 
 | 环境变量 | 说明 | 默认值 |
 | --- | --- | --- |
-| `IDLE_GRACE_SECONDS` | 零 WS 连接后的空闲宽限期，超时驱逐到 COLD | `60` |
+| `IDLE_GRACE_SECONDS` | 零 WS 连接后的重连宽限期；宽限内回连则取消驱逐。到点后空闲会话驱逐到 COLD，运行中轮次按 `DETACHED_TURN_KEEP_RUNNING` 决定是否后台继续 | `8` |
+| `DETACHED_TURN_KEEP_RUNNING` | 关页后若轮次仍在生成：`true` 保持后台继续到终态再驱逐；`false` 回退旧语义（宽限到点即中断 + 驱逐） | `true` |
+| `DETACHED_TURN_MAX_SECONDS` | 单个后台轮次最长执行时间；`0` = 不额外限制（仅受 `TURN_TIMEOUT_SECONDS` 约束），`>0` 时到点中断并定格可恢复的中断状态 | `0` |
 | `NO_ACTIVITY_EVICT_SECONDS` | 「页面仍打开但无真实交互」驱逐阈值（WS 心跳不算活跃，仅 submit/approve 刷新） | `300` |
 | `SESSION_TTL_SECONDS` | 会话总生存期上限 | `86400` |
 | `TURN_TIMEOUT_SECONDS` | 单轮超时（超时杀进程组） | `900` |
@@ -498,7 +500,7 @@ Router 前缀：`/v1/sessions`，tag：`sessions`。**所有端点需要 `X-User
 | 本地 live 但归属不匹配 | `error` 帧 `"无权访问该会话"` + close `3003` |
 | `resume=true` 且 live 已为 COLD（停用/驱逐后） | 同 COLD 分支 re-arm 复活 |
 
-**连接生命周期**：连接退出自动 detach；无连接且过 `IDLE_GRACE_SECONDS`（默认 60s）宽限期后 supervisor 自动驱逐会话释放槽位；`resume=true` 且会话重度降级时启动重连截止倒计时（`SESSION_DEAD_SECONDS=60s`，超时 close `1001` reason `"重连截止已过"`）。
+**连接生命周期**：连接退出自动 detach；无连接且过 `IDLE_GRACE_SECONDS`（默认 8s）宽限期后，空闲会话由 supervisor 自动驱逐释放槽位；若此时轮次仍在生成，默认（`DETACHED_TURN_KEEP_RUNNING=true`）保持后台继续，跑完后走同一宽限期回收，可通过 `DETACHED_TURN_MAX_SECONDS` 设置整体上限；设为 `false` 则回退为「到点中断 + 驱逐」。`resume=true` 且会话重度降级时启动重连截止倒计时（`SESSION_DEAD_SECONDS=60s`，超时 close `1001` reason `"重连截止已过"`）。后台运行期间重开页面可重新接入，`pump_ready` 会下发 `session_ready{turn_active:true}`。
 
 #### 客户端 → 服务端消息（JSON 文本帧）
 
