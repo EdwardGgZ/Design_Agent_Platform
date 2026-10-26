@@ -502,6 +502,13 @@ Router 前缀：`/v1/sessions`，tag：`sessions`。**所有端点需要 `X-User
 
 **连接生命周期**：连接退出自动 detach；无连接且过 `IDLE_GRACE_SECONDS`（默认 8s）宽限期后，空闲会话由 supervisor 自动驱逐释放槽位；若此时轮次仍在生成，默认（`DETACHED_TURN_KEEP_RUNNING=true`）保持后台继续，跑完后走同一宽限期回收，可通过 `DETACHED_TURN_MAX_SECONDS` 设置整体上限；设为 `false` 则回退为「到点中断 + 驱逐」。`resume=true` 且会话重度降级时启动重连截止倒计时（`SESSION_DEAD_SECONDS=60s`，超时 close `1001` reason `"重连截止已过"`）。后台运行期间重开页面可重新接入，`pump_ready` 会下发 `session_ready{turn_active:true}`。
 
+**轮次终态迁移（CAS）**：轮次终态只能从 `running` 迁移一次。用户中断（WS `interrupt` 帧、`deactivate?force=true`、宽限到点后台上限）与事件泵收尾都经
+`UPDATE conversation_turns SET ... WHERE id = :id AND status = 'running'` 写入：
+
+- CAS 胜出（rowcount=1）的一方才是本轮终态写入者，在同一事务内完成产物登记与轮次索引前进，且只做一次；中断先赢时产物同样登记，不会丢预览/下载入口。
+- CAS 让位（rowcount=0）的一方不改状态、不重复登记、不叠加索引，并按 DB 实际终态生成 `turn_complete` 帧（`interrupted` 与 DB 一致）；已 COMPLETED 的轮次不会被后续中断伪造成 INTERRUPTED，也不会写入伪恢复上下文。
+- 会话日志（`data/logs/{sid}.log`）可审计每次裁决：`[turn] 覆盖为中断`（RUNNING 中被中断）、`[turn] 回写轮次终态`（内存已终态、DB 卡 running 的兜底）、`[turn] 跳过中断覆盖 reason=db_terminal|cas_lost`（已完成不被伪造成中断）、`[turn] 终态写入让位`；均含轮次号、前后状态、`finished_at` 与 rowcount。
+
 #### 客户端 → 服务端消息（JSON 文本帧）
 
 | `type` | 字段 | 说明 |

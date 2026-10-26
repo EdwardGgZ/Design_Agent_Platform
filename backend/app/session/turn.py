@@ -16,6 +16,7 @@ import logging
 import re
 import time
 import uuid
+from dataclasses import dataclass
 
 log = logging.getLogger(__name__)
 from datetime import datetime, timezone
@@ -49,6 +50,44 @@ from app.session.recovery_context import (
     _trim_tool_output,
     append_turn_event,
 )
+
+
+@dataclass(frozen=True)
+class FinalizeTurnResult:
+    """轮次终态化结果。
+
+    ``has_artifact`` 保持旧调用方可用的语义；``status`` / ``rowcount`` 暴露
+    CAS 实际胜出的终态，供事件泵生成与 DB 一致的终态帧。
+    """
+
+    has_artifact: bool
+    status: TurnStatus
+    rowcount: int
+
+
+def decide_interrupted_finalize_action(
+    in_memory_status: TurnStatus | None,
+    db_status: TurnStatus,
+    memory_finished_at: datetime | None,
+) -> Literal["skip", "reconcile", "overwrite"]:
+    """决定中断收尾对 DB 行的动作；最终竞态结果仍由 CAS rowcount 决定。
+
+    - DB 已终态：跳过，绝不把 COMPLETED/FAILED 伪造成 INTERRUPTED。
+    - DB 仍 RUNNING、内存仍 RUNNING：按用户中断意图覆盖为 INTERRUPTED。
+    - DB 仍 RUNNING、内存已终态：回写内存终态，避免 commit 失败后卡 RUNNING。
+    """
+    if db_status is not TurnStatus.RUNNING:
+        return "skip"
+    if in_memory_status is TurnStatus.RUNNING or in_memory_status is None:
+        return "overwrite"
+    if in_memory_status in (
+        TurnStatus.COMPLETED,
+        TurnStatus.FAILED,
+        TurnStatus.INTERRUPTED,
+        TurnStatus.TIMED_OUT,
+    ):
+        return "reconcile"
+    return "skip"
 
 
 # ── oh 透传错误消息中文化 ──────────────────────────────────────────────
@@ -1033,7 +1072,7 @@ class TurnHandler:
                             )
                             if pending_res == "timeout" and live.process:
                                 await live.process.kill_group()
-                            has_artifact = await self._finalize_turn(
+                            finalize_result = await self._finalize_turn(
                                 live, turn, db,
                                 TurnStatus.INTERRUPTED
                                 if pending_res == "tearing_down"
@@ -1043,11 +1082,20 @@ class TurnHandler:
                             )
                             if pending_res in ("eof", "timeout"):
                                 await self._handle_crash(live)
-                            if pending_res == "tearing_down":
+                            # 帧的 interrupted 以 DB 实际终态为准：另一路可能
+                            # 已抢先完成迁移，不能拿本分支的 target 冒充事实。
+                            if finalize_result.status is TurnStatus.INTERRUPTED:
                                 yield {
                                     "type": "turn_complete", "turn_index": turn_index,
                                     "interrupted": True,
-                                    "has_artifact": has_artifact,
+                                    "has_artifact": finalize_result.has_artifact,
+                                    "filename": (turn.artifacts or {}).get("filename"),
+                                }
+                            elif pending_res == "tearing_down":
+                                yield {
+                                    "type": "turn_complete", "turn_index": turn_index,
+                                    "interrupted": False,
+                                    "has_artifact": finalize_result.has_artifact,
                                     "filename": (turn.artifacts or {}).get("filename"),
                                 }
                             else:
@@ -1055,7 +1103,7 @@ class TurnHandler:
                                     "type": "turn_error",
                                     "message": "上一轮未收尾，会话已重置，请重试",
                                     "turn_index": turn_index,
-                                    "has_artifact": has_artifact,
+                                    "has_artifact": finalize_result.has_artifact,
                                 }
                             return
                     # 静默切换执行策略：先于用户文本下发内部命令并丢弃其回显，
@@ -1183,27 +1231,40 @@ class TurnHandler:
                     async def _fail_terminal(
                         message: str, *, interrupted: bool = False
                     ) -> dict[str, Any]:
-                        """finalize 本轮并返回终态帧；turn_error 只在 finalize 之后发。"""
-                        has_artifact = await self._finalize_turn(
+                        """finalize 本轮并返回终态帧；turn_error 只在 finalize 之后发。
+
+                        帧型以 DB 实际终态为准：并发中断可能已抢先把本轮写成
+                        INTERRUPTED，此时应发 turn_complete(interrupted) 而不是
+                        turn_error，否则前端显示失败、DB 却是中断。
+                        """
+                        finalize_result = await self._finalize_turn(
                             live, turn, db,
                             TurnStatus.INTERRUPTED
                             if (interrupted or live._interrupting)
                             else TurnStatus.FAILED,
                             None if interrupted else message,
                         )
-                        if interrupted:
+                        if finalize_result.status is TurnStatus.INTERRUPTED:
                             return {
                                 "type": "turn_complete",
                                 "turn_index": turn_index,
                                 "interrupted": True,
-                                "has_artifact": has_artifact,
+                                "has_artifact": finalize_result.has_artifact,
+                                "filename": (turn.artifacts or {}).get("filename"),
+                            }
+                        if interrupted:
+                            return {
+                                "type": "turn_complete",
+                                "turn_index": turn_index,
+                                "interrupted": False,
+                                "has_artifact": finalize_result.has_artifact,
                                 "filename": (turn.artifacts or {}).get("filename"),
                             }
                         return {
                             "type": "turn_error",
                             "message": message,
                             "turn_index": turn_index,
-                            "has_artifact": has_artifact,
+                            "has_artifact": finalize_result.has_artifact,
                         }
 
                     # "Session is busy" 说明这一行根本没被 oh 接受：最多重试一次，
@@ -1218,12 +1279,15 @@ class TurnHandler:
                                     f"{_clip_text(''.join(delta_buf), _DELTA_LOG_CHARS)}",
                                 )
                             if turn.status is TurnStatus.RUNNING:
-                                has_artifact = await self._finalize_turn(
+                                finalize_result = await self._finalize_turn(
                                     live, turn, db, TurnStatus.INTERRUPTED, None
                                 )
                                 yield {
                                     "type": "turn_complete", "turn_index": turn_index,
-                                    "interrupted": True, "has_artifact": has_artifact,
+                                    "interrupted": (
+                                        finalize_result.status is TurnStatus.INTERRUPTED
+                                    ),
+                                    "has_artifact": finalize_result.has_artifact,
                                     "filename": (turn.artifacts or {}).get("filename"),
                                 }
                             return
@@ -1235,18 +1299,27 @@ class TurnHandler:
                                 str(live.sid), "warning",
                                 f"[turn] 轮次中 adapter 已释放 轮次={turn_index}，按中断收尾",
                             )
-                            has_artifact = await self._finalize_turn(
+                            finalize_result = await self._finalize_turn(
                                 live, turn, db,
                                 TurnStatus.INTERRUPTED if live._interrupting
                                 else TurnStatus.FAILED,
                                 "会话已释放，请重试",
                             )
-                            yield {
-                                "type": "turn_error",
-                                "message": "会话已释放，请重试",
-                                "turn_index": turn_index,
-                                "has_artifact": has_artifact,
-                            }
+                            if finalize_result.status is TurnStatus.INTERRUPTED:
+                                yield {
+                                    "type": "turn_complete",
+                                    "turn_index": turn_index,
+                                    "interrupted": True,
+                                    "has_artifact": finalize_result.has_artifact,
+                                    "filename": (turn.artifacts or {}).get("filename"),
+                                }
+                            else:
+                                yield {
+                                    "type": "turn_error",
+                                    "message": "会话已释放，请重试",
+                                    "turn_index": turn_index,
+                                    "has_artifact": finalize_result.has_artifact,
+                                }
                             return
                         timeout = max(0.1, deadline - loop.time())
                         try:
@@ -1291,12 +1364,15 @@ class TurnHandler:
                                         f"{_clip_text(''.join(delta_buf), _DELTA_LOG_CHARS)}",
                                     )
                                 if turn.status is TurnStatus.RUNNING:
-                                    has_artifact = await self._finalize_turn(
+                                    finalize_result = await self._finalize_turn(
                                         live, turn, db, TurnStatus.INTERRUPTED, None
                                     )
                                     yield {
                                         "type": "turn_complete", "turn_index": turn_index,
-                                        "interrupted": True, "has_artifact": has_artifact,
+                                        "interrupted": (
+                                            finalize_result.status is TurnStatus.INTERRUPTED
+                                        ),
+                                        "has_artifact": finalize_result.has_artifact,
                                         "filename": (turn.artifacts or {}).get("filename"),
                                     }
                                 return
@@ -1316,11 +1392,11 @@ class TurnHandler:
                             was_interrupting = live._interrupting
                             if was_interrupting:
                                 live._interrupting = False
-                                has_artifact = await self._finalize_turn(
+                                finalize_result = await self._finalize_turn(
                                     live, turn, db, TurnStatus.INTERRUPTED, None
                                 )
                             else:
-                                has_artifact = await self._finalize_turn(
+                                finalize_result = await self._finalize_turn(
                                     live, turn, db, TurnStatus.FAILED,
                                     "后端进程意外退出",
                                 )
@@ -1329,18 +1405,28 @@ class TurnHandler:
                                 str(live.sid), "error",
                                 f"[turn] 轮次失败 轮次={turn_index}: 后端进程意外退出",
                             )
-                            if was_interrupting:
+                            if finalize_result.status is TurnStatus.INTERRUPTED:
                                 # 主动中断后 oh 以 EOF 收尾（SIGINT 后未正常发
                                 # line_complete）：中断语义优先，回 turn_complete
                                 # （interrupted=True），前端据此显示「轮次已中断」，
                                 # 不再下发 turn_error 崩溃报错。
                                 yield {
                                     "type": "turn_complete", "turn_index": turn_index,
-                                    "interrupted": True, "has_artifact": has_artifact,
+                                    "interrupted": True,
+                                    "has_artifact": finalize_result.has_artifact,
+                                    "filename": (turn.artifacts or {}).get("filename"),
+                                }
+                            elif was_interrupting:
+                                # 目标是中断但另一路已写成其他终态：按实际状态
+                                # 发完成帧，不谎报中断。
+                                yield {
+                                    "type": "turn_complete", "turn_index": turn_index,
+                                    "interrupted": False,
+                                    "has_artifact": finalize_result.has_artifact,
                                     "filename": (turn.artifacts or {}).get("filename"),
                                 }
                             else:
-                                yield {"type": "turn_error", "message": "后端进程意外退出", "turn_index": turn_index, "has_artifact": has_artifact}
+                                yield {"type": "turn_error", "message": "后端进程意外退出", "turn_index": turn_index, "has_artifact": finalize_result.has_artifact}
                             return
                         if event.type == "assistant_delta":
                             delta_buf.append(event.message or "")
@@ -1463,46 +1549,68 @@ class TurnHandler:
                                     str(live.sid), "error",
                                     f"[turn] 失败 轮次={turn_index}: {turn_error_message}",
                                 )
-                                has_artifact = await self._finalize_turn(
+                                finalize_result = await self._finalize_turn(
                                     live, turn, db,
                                     TurnStatus.INTERRUPTED if live._interrupting
                                     else TurnStatus.FAILED,
                                     turn_error_message,
                                 )
                                 # 终态帧：turn_error 只在 finalize 之后发出，
-                                # 与消费端 break 语义一致（P1-C）。
+                                # 与消费端 break 语义一致（P1-C）。并发中断已把
+                                # 本轮写成 INTERRUPTED 时改发 turn_complete，
+                                # 避免前端报失败而 DB 是中断。
+                                if finalize_result.status is TurnStatus.INTERRUPTED:
+                                    yield {
+                                        "type": "turn_complete", "turn_index": turn_index,
+                                        "interrupted": True,
+                                        "has_artifact": finalize_result.has_artifact,
+                                        "filename": (turn.artifacts or {}).get("filename"),
+                                    }
+                                    return
                                 frame = {
                                     "type": "turn_error",
                                     "message": turn_error_message,
                                     "turn_index": turn_index,
-                                    "has_artifact": has_artifact,
+                                    "has_artifact": finalize_result.has_artifact,
                                 }
                                 if turn_error_code is not None:
                                     frame["code"] = turn_error_code
                                 yield frame
                                 return
-                            await log_stream.log_event(
-                                str(live.sid), "info",
-                                f"[turn] 已完成 轮次={turn_index}",
-                            )
                             # 用户主动中断：line_complete 实为中断收尾，改以
                             # INTERRUPTED 终态化（写入 recovered_context，便于恢复
                             # 会话时接回上下文），而非 COMPLETED。
                             if live._interrupting:
                                 live._interrupting = False
-                                has_artifact = await self._finalize_turn(
+                                finalize_result = await self._finalize_turn(
                                     live, turn, db, TurnStatus.INTERRUPTED, None
                                 )
                                 yield {
                                     "type": "turn_complete", "turn_index": turn_index,
-                                    "interrupted": True, "has_artifact": has_artifact,
+                                    "interrupted": (
+                                        finalize_result.status is TurnStatus.INTERRUPTED
+                                    ),
+                                    "has_artifact": finalize_result.has_artifact,
                                     "filename": (turn.artifacts or {}).get("filename"),
                                 }
                             else:
-                                has_artifact = await self._finalize_turn(live, turn, db, TurnStatus.COMPLETED, None)
+                                finalize_result = await self._finalize_turn(
+                                    live, turn, db, TurnStatus.COMPLETED, None
+                                )
+                                if finalize_result.status is TurnStatus.COMPLETED:
+                                    # 「已完成」只在 DB 真的是 COMPLETED 时打；
+                                    # 不再抢在 _interrupting 判断前无条件输出，
+                                    # 避免中断收尾的日志里混入假「已完成」。
+                                    await log_stream.log_event(
+                                        str(live.sid), "info",
+                                        f"[turn] 已完成 轮次={turn_index}",
+                                    )
                                 yield {
                                     "type": "turn_complete", "turn_index": turn_index,
-                                    "has_artifact": has_artifact,
+                                    "interrupted": (
+                                        finalize_result.status is TurnStatus.INTERRUPTED
+                                    ),
+                                    "has_artifact": finalize_result.has_artifact,
                                     "filename": (turn.artifacts or {}).get("filename"),
                                 }
                             return
@@ -1636,14 +1744,22 @@ class TurnHandler:
                                 continue
                             yield frame
             except asyncio.CancelledError:
-                await log_stream.log_event(
-                    str(live.sid), "warning",
-                    f"[turn] 已中断 轮次={turn_index}",
+                # 先拿 CAS 结果再打日志：另一路（含 _finalize_interrupted_turn）
+                # 可能已把本轮写成其他终态，不能先喊「已中断」再发现 DB 不是。
+                finalize_result = await self._finalize_turn(
+                    live, turn, db, TurnStatus.INTERRUPTED, None
                 )
-                has_artifact = await self._finalize_turn(live, turn, db, TurnStatus.INTERRUPTED, None)
+                if finalize_result.status is TurnStatus.INTERRUPTED:
+                    await log_stream.log_event(
+                        str(live.sid), "warning",
+                        f"[turn] 已中断 轮次={turn_index}",
+                    )
                 yield {
                     "type": "turn_complete", "turn_index": turn_index,
-                    "interrupted": True, "has_artifact": has_artifact,
+                    "interrupted": (
+                        finalize_result.status is TurnStatus.INTERRUPTED
+                    ),
+                    "has_artifact": finalize_result.has_artifact,
                     "filename": (turn.artifacts or {}).get("filename"),
                 }
                 raise
@@ -1991,23 +2107,27 @@ class TurnHandler:
             # 把当前活跃轮次定格为 INTERRUPTED 并落库 recovered_context，
             # 否则中断轮次会被后续 cancel/EOF 错误地标成 FAILED/COMPLETED，
             # 导致 recovered_context 永不写入、恢复会话时丢失上下文。
-            # （此处 turn.status 已是 RUNNING，事件泵并发抢先终态化的边界由
-            # _finalize_interrupted_turn 基于 DB 行强制覆盖处理。）
+            # （事件泵并发抢先终态化的边界由 _finalize_interrupted_turn 的
+            # CAS 裁决处理：DB 行已是终态就让位，绝不把已完成伪造成中断。）
             await self._finalize_interrupted_turn(live)
     
         async def _finalize_interrupted_turn(self, live: LiveSession) -> None:
-            """把当前活跃轮次定格为 INTERRUPTED 并落库 recovered_context。
+            """中断收尾：按 CAS 裁决把轮次迁移到终态，绝不覆盖已完成的终态。
 
-            中断时 oh 取消当前轮次，但 adapter 的 cancel/EOF 会把它错误地标成
-            FAILED/COMPLETED，导致恢复时 INTERRUPTED 行查不到、recovered_context
-            永不写入、上下文丢失。此处在 interrupt 成功后立即把轮次定格。
+            中断时 oh 取消当前轮次，但 adapter 的 cancel/EOF 可能把它标成
+            FAILED/COMPLETED；因此 interrupt 成功后要主动定格本轮。并发安全
+            不再靠“强制覆盖 DB 行”——那会把已经 COMPLETED 的轮次伪造成
+            INTERRUPTED 并写出伪恢复上下文。改为三态裁决：
 
-            并发安全：stream_turn 事件泵（与 interrupt() 并发）可能因 line_complete/
-            EOF 抢先把同一轮次标成 COMPLETED/FAILED 并提交；因此这里不再以内存
-            ``turn.status is RUNNING`` 提前返回，而是直接按 DB 行强制覆盖为
-            INTERRUPTED + 写入 recovered_context（用户主动中断意图优先于被动终态）。
-            注意：不要在此时 live._turn_index += 1（索引已由 stream_turn 的
-            RUNNING 行占用），否则下一轮跳号违反唯一约束。
+            - DB 行已终态 → skip（保留另一路结果，不写伪恢复上下文）；
+            - DB 行 RUNNING、内存也 RUNNING → overwrite 为 INTERRUPTED；
+            - DB 行 RUNNING、内存已终态 → reconcile 回写内存终态
+              （修复 _finalize_turn 设值后 commit 失败导致的 RUNNING 残留）。
+
+            所有写入都是 ``WHERE status='running'`` 的条件更新（CAS）：
+            rowcount=1 的一方才是第一个终态写入者，负责产物登记、
+            ``_turn_index`` 前进与 ``_turn_finalized``；rowcount=0 直接让位。
+            每轮终态化恰好前进一次索引，由 CAS 胜出者执行，后到者不得执行。
             """
             turn = live._current_turn
             if turn is None:
@@ -2016,17 +2136,106 @@ class TurnHandler:
                 from app import db as _db  # 延迟导入避免循环依赖
 
                 async with _db.SessionLocal() as s:
-                    # 重新取托管实例，避免跨 session 的 detached 写。
                     db_turn = await s.get(ConversationTurn, turn.id)
                     if db_turn is None:
                         return
-                    db_turn.status = TurnStatus.INTERRUPTED
-                    db_turn.assistant_text = "".join(live._assistant_buf) or None
-                    db_turn.finished_at = datetime.now(timezone.utc)
-                    # 过程明细落列（与 _finalize_turn 同源）：恢复叙述由
-                    # _load_recovery_context 实时拼装，不再写 recovered_context。
-                    db_turn.tool_events = self._tool_events_json(live)
+                    action = decide_interrupted_finalize_action(
+                        turn.status, db_turn.status, turn.finished_at
+                    )
+                    if action == "skip":
+                        # 另一路已把本轮写成终态：中断意图已被满足（或已无
+                        # 可中断内容），清掉意向，避免后续 line_complete 再
+                        # 把已完成轮次拖回 INTERRUPTED。
+                        live._interrupting = False
+                        if db_turn.status is not TurnStatus.INTERRUPTED:
+                            live._interrupt_reset_pending = False
+                        await log_stream.log_event(
+                            str(live.sid), "info",
+                            f"[turn] 跳过中断覆盖 reason=db_terminal "
+                            f"轮次={turn.turn_index} db_status={db_turn.status.value} "
+                            f"memory_status={turn.status.value} "
+                            f"finished_at={db_turn.finished_at} rowcount=0",
+                        )
+                        return
+                    overwrite = action == "overwrite"
+                    target_status = TurnStatus.INTERRUPTED if overwrite else turn.status
+                    finished_at = (
+                        datetime.now(timezone.utc)
+                        if overwrite or turn.finished_at is None
+                        else turn.finished_at
+                    )
+                    assistant_text = (
+                        "".join(live._assistant_buf) or None
+                        if overwrite or turn.assistant_text is None
+                        else turn.assistant_text
+                    )
+                    tool_events = (
+                        self._tool_events_json(live)
+                        if overwrite or turn.tool_events is None
+                        else turn.tool_events
+                    )
+                    result = await s.execute(
+                        update(ConversationTurn)
+                        .where(
+                            ConversationTurn.id == turn.id,
+                            ConversationTurn.status == TurnStatus.RUNNING,
+                        )
+                        .values(
+                            status=target_status,
+                            error_message=None if overwrite else turn.error_message,
+                            assistant_text=assistant_text,
+                            tool_events=tool_events,
+                            finished_at=finished_at,
+                        )
+                    )
+                    if result.rowcount == 0:
+                        # 等行锁期间另一路抢先完成了 RUNNING → 终态迁移：让位。
+                        await s.refresh(db_turn)
+                        live._interrupting = False
+                        if db_turn.status is not TurnStatus.INTERRUPTED:
+                            live._interrupt_reset_pending = False
+                        await log_stream.log_event(
+                            str(live.sid), "info",
+                            f"[turn] 跳过中断覆盖 reason=cas_lost "
+                            f"轮次={turn.turn_index} db_status={db_turn.status.value} "
+                            f"memory_status={turn.status.value} "
+                            f"finished_at={db_turn.finished_at} rowcount=0",
+                        )
+                        return
+                    await s.refresh(db_turn)
+                    # 中断先赢时产物同样必须登记（否则已有 HTML 的轮次会丢
+                    # 下载入口）；内存或 DB 任一已登记过则不重复上传。
+                    has_artifact = False
+                    if target_status in (
+                        TurnStatus.COMPLETED, TurnStatus.INTERRUPTED, TurnStatus.FAILED
+                    ):
+                        if not (db_turn.artifacts or turn.artifacts):
+                            has_artifact = await self._register_artifacts(live, db_turn, s)
+                            await self._prune_artifact_turns(live, s)
+                        else:
+                            has_artifact = True
                     await s.commit()
+                    if live.detached_since is not None:
+                        await log_stream.log_event(
+                            str(live.sid), "info",
+                            "[lifecycle] detached turn reached terminal state in background "
+                            f"(turn={turn.turn_index}, status={target_status.value})",
+                        )
+                    # 本轮由 CAS 胜出：产物登记 + 索引前进 + 终态标记都在
+                    # 本事务内完成，且只做一次。
+                    live._turn_index += 1
+                    live._turn_finalized = True
+                    live._interrupting = False
+                    live._interrupt_reset_pending = target_status is TurnStatus.INTERRUPTED
+                    await log_stream.log_event(
+                        str(live.sid), "info",
+                        f"[turn] {'覆盖为中断' if overwrite else '回写轮次终态'} "
+                        f"轮次={turn.turn_index} target={target_status.value} "
+                        f"finished_at={finished_at} rowcount=1 "
+                        f"has_artifact={has_artifact}",
+                    )
+                    if live._current_turn is turn:
+                        live._current_turn = None
             except Exception as exc:
                 log.warning("中断轮次终态化失败 (sid=%s): %s", live.sid, exc)
     
@@ -2155,30 +2364,67 @@ class TurnHandler:
             db: AsyncSession,
             status: TurnStatus,
             error: str | None,
-        ) -> bool:
-            """持久化轮次行 + 登记产物（best-effort）。
-    
-            如此包装，使持久化失败绝不会阻止终态帧被投递给客户端 ——
-            轮次记录是 best-effort。返回本轮是否登记了产物（
-            ``turn_complete`` 帧携带 ``has_artifact``）。
+        ) -> FinalizeTurnResult:
+            """CAS 持久化轮次终态 + 登记产物（best-effort）。
+
+            终态只能从 RUNNING 迁移一次：写入是
+            ``UPDATE ... WHERE id=:id AND status='running'`` 的条件更新。
+            rowcount=1 才是本轮的终态写入者，负责产物登记、``_turn_index``
+            前进与 ``_turn_finalized``；rowcount=0（另一路已抢先，含
+            ``_finalize_interrupted_turn``）只读不写，并返回 DB 实际终态，
+            供事件泵生成与 DB 一致的终态帧。
+
+            绝不先给 ORM ``turn`` 赋状态再执行条件更新——SQLAlchemy 的
+            autoflush 会抢先把无条件的 ``UPDATE ... SET status=...`` 发出去，
+            正好把 CAS 变成“先覆盖再让位”。
             """
-            # 只允许一次终态化：teardown/crash/GeneratorExit 可能并发触发
-            # 同一轮的收尾，重复执行会让 _turn_index 多加一次。
             if live._turn_finalized or live._turn_finalizing:
-                return False
+                # 另一路（含中断收尾）已经完成/正在完成终态迁移：让位，
+                # 只刷新出实际终态给调用方。refresh 失败时退回内存状态，
+                # 至少不会把未提交的 target 当成事实广播给前端。
+                try:
+                    await db.refresh(turn)
+                except Exception:
+                    pass
+                await log_stream.log_event(
+                    str(live.sid), "info",
+                    f"[turn] 终态写入让位 reason=already_finalizing "
+                    f"轮次={turn.turn_index} target={status.value} "
+                    f"actual={turn.status.value} rowcount=0",
+                )
+                return FinalizeTurnResult(False, turn.status, 0)
             live._turn_finalizing = True
-            has_artifact = False
             try:
-                turn.status = status
-                turn.error_message = error
-                turn.assistant_text = "".join(live._assistant_buf) or None
-                turn.finished_at = datetime.now(timezone.utc)
-                # 工具过程明细落列（所有终态，不只异常态）—— 历史回显与恢复
-                # 叙述的统一数据源。一行即一轮完整记录：prompt + tool_events +
-                # assistant_text；恢复叙述由 _load_recovery_context 实时拼装，
-                # 不再写 recovered_context（该列仅保留兼容存量数据读取）。
-                turn.tool_events = self._tool_events_json(live)
-                db.add(turn)
+                result = await db.execute(
+                    update(ConversationTurn)
+                    .where(
+                        ConversationTurn.id == turn.id,
+                        ConversationTurn.status == TurnStatus.RUNNING,
+                    )
+                    .values(
+                        status=status,
+                        error_message=error,
+                        assistant_text="".join(live._assistant_buf) or None,
+                        finished_at=datetime.now(timezone.utc),
+                        # 工具过程明细落列（所有终态）——历史回显与恢复叙述的
+                        # 统一数据源；恢复叙述由 _load_recovery_context 实时拼装。
+                        tool_events=self._tool_events_json(live),
+                    )
+                )
+                if result.rowcount == 0:
+                    # 等行锁期间另一路抢先完成了迁移：重取实际终态后让位。
+                    await db.refresh(turn)
+                    await log_stream.log_event(
+                        str(live.sid), "info",
+                        f"[turn] 终态写入让位 reason=cas_lost "
+                        f"轮次={turn.turn_index} target={status.value} "
+                        f"actual={turn.status.value} rowcount=0",
+                    )
+                    return FinalizeTurnResult(False, turn.status, 0)
+                # CAS 后 ORM 实例已过期，refresh 回权威行（_register_artifacts
+                # 要读 started_at 等字段）。
+                await db.refresh(turn)
+                has_artifact = False
                 if status in (TurnStatus.COMPLETED, TurnStatus.INTERRUPTED, TurnStatus.FAILED):
                     # FAILED 也登记产物：崩溃可能发生在文件已写入之后，
                     # 此时产物仍应保存并推送预览。
@@ -2194,19 +2440,25 @@ class TurnHandler:
                         "[lifecycle] detached turn reached terminal state in background "
                         f"(turn={turn.turn_index}, status={status.value})",
                     )
-                # 每个终态轮次都会消耗其索引：轮次开始时提交的 RUNNING 行占用
-                # ``turn_index``（uq_turns_conv_idx），因此 FAILED/
+                # 每个 CAS 胜出的终态轮次消耗其索引：轮次开始时提交的 RUNNING 行
+                # 占用 ``turn_index``（uq_turns_conv_idx），因此 FAILED/
                 # TIMED_OUT/INTERRUPTED 轮次也必须推进。放在 commit 之后：
-                # commit 失败时索引不前进，允许后续重试。
+                # commit 失败时索引不前进，允许后续重试；后到者永远不再叠加。
                 live._turn_index += 1
                 live._turn_finalized = True
+                return FinalizeTurnResult(has_artifact, status, result.rowcount)
             except Exception as exc:
                 log.warning("轮次终态化失败 (sid=%s): %s", live.sid, exc)
                 try:
                     await db.rollback()
                 except Exception:
                     pass
-                return False
+                try:
+                    await db.refresh(turn)
+                    actual = turn.status
+                except Exception:
+                    actual = status
+                return FinalizeTurnResult(False, actual, 0)
             finally:
                 # 终态后清空当前轮次指针：避免「已完成轮次」仍挂在 live._current_turn
                 # 上，导致后续重连/误触发 interrupt() 把已 COMPLETED 的轮次覆盖成
@@ -2214,5 +2466,4 @@ class TurnHandler:
                 if live._current_turn is turn:
                     live._current_turn = None
                 live._turn_finalizing = False
-            return has_artifact
     

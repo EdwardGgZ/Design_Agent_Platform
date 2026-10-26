@@ -244,6 +244,9 @@ async def test_finalize_turn_is_idempotent(db_session, monkeypatch) -> None:
         prompt="继续",
         status=TurnStatus.RUNNING,
     )
+    # CAS 版 _finalize_turn 不再负责插入轮次行（生产链路在 stream_turn 开头
+    # 已 db.add + commit），测试同样先落库。
+    db_session.add(turn)
     await db_session.commit()
 
     handler = _handler()
@@ -265,7 +268,10 @@ async def test_finalize_turn_is_idempotent(db_session, monkeypatch) -> None:
     first = await handler._finalize_turn(
         live, turn, db_session, TurnStatus.FAILED, "模型异常"
     )
-    assert first is False
+    # 新契约：返回 FinalizeTurnResult，CAS 胜出 rowcount=1。
+    assert first.rowcount == 1
+    assert first.status is TurnStatus.FAILED
+    assert first.has_artifact is False
     assert live._turn_index == 1
     assert live._turn_finalized is True
     assert live._turn_finalizing is False
@@ -273,7 +279,9 @@ async def test_finalize_turn_is_idempotent(db_session, monkeypatch) -> None:
     second = await handler._finalize_turn(
         live, turn, db_session, TurnStatus.FAILED, "再次收尾"
     )
-    assert second is False
+    # 幂等：CAS 让位，rowcount=0，不再自增、不覆盖 error_message。
+    assert second.rowcount == 0
+    assert second.status is TurnStatus.FAILED
     assert live._turn_index == 1  # 幂等：不再自增
 
     row = (
