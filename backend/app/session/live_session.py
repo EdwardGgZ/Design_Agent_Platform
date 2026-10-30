@@ -70,11 +70,11 @@ class LiveSession:
         # 本轮已累积事件的字符数（体积硬上界判定，见 recovery_context
         # .append_turn_event；每轮开始随 _turn_events 一并清零）。
         self._turn_event_chars: int = 0
-        # 本轮已用掉的「空回复自动催答」次数（上限见 settings
-        # .empty_reply_retry_limit）。放在 live 上而非 stream_turn 局部：
-        # 终态化（_finalize_turn）也要判断「本轮是否曾被催答过」，据此决定
-        # 错误文案与是否留占位事件。每轮开始时随 _assistant_buf 一并清零。
-        self._empty_reply_nudges: int = 0
+        # 本轮已用掉的「模型异常自动催答」次数（上限见 settings
+        # .empty_reply_retry_limit，涵盖空回复与同类「模型没吐字」的兜底异常）。
+        # 放在 live 而非 stream_turn 局部：催答是多轮次事件泵循环里的重入，局部
+        # 变量会被下一帧重置。每轮开始时随 _assistant_buf 一并清零。
+        self._model_retry_nudges: int = 0
         # 当前活跃轮次 DB 行引用：interrupt 时据此把它定格为 INTERRUPTED
         # 并落库 recovered_context（stream_turn 创建 turn 后写入）。
         self._current_turn: "Any | None" = None
@@ -92,6 +92,27 @@ class LiveSession:
         # 永远无法再接回上下文。
         self._recovery_consumed_turn: int = -1
 
+        # ── oh 行状态（一次 submit_line 对应一条 line_complete）──────────
+        # 平台与 oh 之间没有行 ID，只能用「有没有 pending 行」+「行序号」做
+        # 最小归属：每次提交前等待上一条行收尾，避免旧行的 line_complete 被
+        # 当前轮次消费（空回复催答残留事件的根因）。
+        self._line_pending: bool = False
+        self._line_kind: str | None = None
+        self._line_seq: int = 0
+        self._line_started_at: float = 0.0
+        # 无 pending 行时仍收到 line_complete 的次数（重复/陈旧哨兵观测）。
+        self._stale_line_completes: int = 0
+        # 当前轮次的消费任务：teardown 前 cancel/await，避免 adapter 置空后
+        # 事件泵继续解引用 live.adapter.events。
+        self._turn_task: asyncio.Task[None] | None = None
+        # teardown 进行中：事件泵看到后按 INTERRUPTED 干净退出，不再走
+        # crash 收尾（否则会与拆除路径双重 finalize）。
+        self._tearing_down: bool = False
+        # 本轮终态化互斥/幂等：防止 teardown、GeneratorExit、错误分支并发
+        # 对同一 turn 调 _finalize_turn，导致 _turn_index 多加一次。
+        self._turn_finalizing: bool = False
+        self._turn_finalized: bool = False
+
         # 交互式审批：request_id → 等待客户端回复的 future。
         self._pending_approvals: dict[str, asyncio.Future[dict[str, Any]]] = {}
         # 待审批自动拒绝超时任务：保持引用防止中途被 GC
@@ -100,6 +121,11 @@ class LiveSession:
         # WS 连接跟踪（用于空闲驱逐）
         self.ws_connections: set[Any] = set()
         self.idle_since: float | None = None  # 进入 IDLE 的 monotonic 时间（无 WS）
+        # 断连后台运行：最后一个 WS 断开、宽限期到点仍 busy 时，置为进入后台的
+        # monotonic 时间；attach_ws 清零。_detached_task 为可选的整体上限
+        # watchdog（detached_turn_max_seconds > 0 时才创建）。
+        self.detached_since: float | None = None
+        self._detached_task: asyncio.Task[None] | None = None
         # 「页面仍打开但无真实交互」驱逐：last_activity 为最近一次真实活跃的
         # monotonic 时间（提交 / 审批 / turn 输出；WS 心跳不算），由
         # _no_activity_watch 巡检，超时驱逐（supervisor._evict_idle_ws）。

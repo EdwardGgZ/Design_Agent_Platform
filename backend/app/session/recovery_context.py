@@ -259,9 +259,13 @@ def _event_log_line(event) -> str | None:
         return "[oh-event] line_complete"
     if t == "modal_request":
         modal = event.modal or {}
+        # 权限说明（reason）原文一并入日志：turn._map_event 会把它换成中文（面向
+        # 用户），不留原文就无法回溯 oh 到底说了什么（未命中时尤其需要）。
+        reason = modal.get("reason")
         return (
             f"[oh-event] modal_request kind={modal.get('kind')} "
             f"rid={modal.get('request_id')}"
+            + (f" reason={_clip_text(reason)}" if reason else "")
         )
     if t == "shutdown":
         return "[oh-event] shutdown"

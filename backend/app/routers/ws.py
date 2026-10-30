@@ -331,7 +331,10 @@ async def session_ws(
                 await ws.send_json(
                     {
                         "type": "error",
-                        "message": "会话未活跃，请先调用 POST /v1/sessions/{sid}/activate",
+                        # 不把内部接口路径（POST /v1/sessions/{sid}/activate）
+                        # 报给用户：前端拿到 code=SESSION_COLD 本来就会自动唤醒，
+                        # 文案与前端 SESSION_COLD 提示保持一致。
+                        "message": "会话已冷却，正在自动唤醒（从快照重建容器，可能需要数十秒）…",
                         "code": "SESSION_COLD",
                     }
                 )

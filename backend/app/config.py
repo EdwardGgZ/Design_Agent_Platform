@@ -75,10 +75,22 @@ class Settings(BaseSettings):
     # 零 WebSocket 连接后的重连宽限期（秒），超时后驱逐到 COLD。
     # 前端离开页面（回到首页 / 切走 / 关闭页）会主动 deactivate（立即释放），
     # 本值仅作兜底（直接关标签页 / 断网 / 前端失效）：宽限内若有新 WS 回连
-    # （刷新/短暂抖动，通常 1~2s）则取消驱逐、无感续接；到点仍无人回连即判定
-    # 为真正关闭，即便本轮仍在生成也会中断并释放容器（没人看，继续跑只会白占
-    # 并发槽位）。8s 足够覆盖刷新重连，又比旧 60s 更快归还容器。
+    # （刷新/短暂抖动，通常 1~2s）则取消驱逐、无感续接。到点仍无人回连时：
+    # - 会话空闲 → 驱逐释放容器；
+    # - 本轮仍在生成 → 默认保持后台继续（detached_turn_keep_running），
+    #   跑完后走同一宽限期回收；设为 False 则恢复「立即中断」旧语义。
+    # 8s 足够覆盖刷新重连，又比旧 60s 更快归还空闲容器。
     idle_grace_seconds: int = 8
+
+    # 关页后若该会话仍有轮次在生成：True（默认）时不再到点中断，让轮次在
+    # 后台继续执行到终态（或达到 detached_turn_max_seconds），跑完后再驱逐
+    # 释放并发槽位；False 时恢复旧语义（宽限到点即 interrupt + 驱逐）。
+    # 部署侧可用同名环境变量随时回退，无需回滚代码。
+    detached_turn_keep_running: bool = True
+    # 单个后台轮次的最长执行时间（秒）。0（默认）= 不额外限制，仅受
+    # turn_timeout_seconds 约束；>0 时到点中断并定格 INTERRUPTED
+    # （保留 recovered_context）后驱逐，用于限制容器占用上限。
+    detached_turn_max_seconds: int = 0
 
     # 「页面仍打开但长时间无真实交互」的驱逐阈值（秒）。WS 心跳/连接保持不算
     # 活跃，只有提交消息、审批等真实交互才刷新 last_activity。超时后端主动
@@ -112,14 +124,21 @@ class Settings(BaseSettings):
         "（用户在 2 分钟内未回复）请按你推荐的默认方案继续执行，"
         "并在本轮回复中简要说明你所做的选择；用户可在后续轮次中纠正。"
     )
-    # 模型返回空回复时的自动催答重试次数（0 = 关闭，直接按失败回报前端）。
-    # oh 的空回复分支只丢弃 assistant 消息、不丢弃用户诉求，进程内存里本轮
-    # 上下文完好，故平台侧再喂一条短提示即可让模型在原上下文上重答，而不必
-    # 把「模型没吐字」当成整轮失败甩给用户。
-    empty_reply_retry_limit: int = 1
+    # 模型返回空回复（及同类「模型没吐字」的兜底异常）时的自动催答重试次数
+    # （0 = 关闭，直接按失败回报前端）。oh 的空回复分支只丢弃 assistant 消息、
+    # 不丢弃用户诉求，进程内存里本轮上下文完好，故平台侧再喂一条短提示即可让
+    # 模型在原上下文上重答，而不必把「模型没吐字」当成整轮失败甩给用户。
+    # 取 2：单次重试常受上游瞬时抖动影响，多给一次可避开绝大多数中断；每次催答
+    # 各带一段独立预算（见 empty_reply_retry_timeout_seconds），最坏额外等待
+    # ≈ 2 × 该预算。运维可在 compose 经 EMPTY_REPLY_RETRY_LIMIT 覆盖。
+    empty_reply_retry_limit: int = 2
     # 催答后重答的等待上限（秒）。催答是一次新的 submit_line，等价于给本轮
     # 补一段独立预算，避免长回答被原 deadline 掐断。
     empty_reply_retry_timeout_seconds: int = 300
+    # 单条 oh 行的 line_complete 排空上限（秒）。空回复催答前先等失败行
+    # 收尾，避免旧行的 line_complete 被当前轮次消费；超时按协议失配处理
+    # （杀进程 + 重建），不再向未收尾的进程提交新行。
+    line_complete_drain_seconds: int = 15
     # 会话重度降级后的重连截止窗口（秒），超时即彻底关闭 WS（SS-11）
     session_dead_seconds: int = 60
     # 会话恢复最大重试次数

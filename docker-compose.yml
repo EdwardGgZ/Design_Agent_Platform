@@ -117,6 +117,15 @@ services:
       # 单轮对话超时：设计技能完整轮次（模板探索+生成+截图验证）常超
       # 默认 900s，会被误杀成 timed out（默认 2700s = 45 分钟）
       - TURN_TIMEOUT_SECONDS=${TURN_TIMEOUT_SECONDS:-2700}
+      # 关页后台继续：最后一个 WS 断开 8s 宽限后若轮次仍在生成，默认继续
+      # 跑完再驱逐释放容器；设 false 可立即回退到「到点中断」旧语义。
+      - DETACHED_TURN_KEEP_RUNNING=${DETACHED_TURN_KEEP_RUNNING:-true}
+      # 后台轮次最长秒数（0 = 仅受 TURN_TIMEOUT_SECONDS 约束）
+      - DETACHED_TURN_MAX_SECONDS=${DETACHED_TURN_MAX_SECONDS:-0}
+      # 模型空回复/异常自动催答次数：命中「模型没吐字」类错误时，平台向同一 oh
+      # 进程补发一条催答让模型在原上下文上重答（0 = 关闭催答，直接报失败）。
+      # 每次催答另给 empty_reply_retry_timeout_seconds 预算，调高会拉长最坏等待。
+      - EMPTY_REPLY_RETRY_LIMIT=${EMPTY_REPLY_RETRY_LIMIT:-2}
       - PYTHONDONTWRITEBYTECODE=1
       # 宿主机技能目录（可选，可留空）：挂载到池容器 /skills（统一技能根，覆盖镜像内置，热更新）。
       # 留空（默认）时后端启动自动从自身容器挂载反查 compose 解析出的宿主绝对路径

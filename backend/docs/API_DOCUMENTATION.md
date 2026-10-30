@@ -84,7 +84,9 @@ FastAPI 标准结构：`{"detail": "..."}`；参数校验失败（`422`）时 `d
 
 | 环境变量 | 说明 | 默认值 |
 | --- | --- | --- |
-| `IDLE_GRACE_SECONDS` | 零 WS 连接后的空闲宽限期，超时驱逐到 COLD | `60` |
+| `IDLE_GRACE_SECONDS` | 零 WS 连接后的重连宽限期；宽限内回连则取消驱逐。到点后空闲会话驱逐到 COLD，运行中轮次按 `DETACHED_TURN_KEEP_RUNNING` 决定是否后台继续 | `8` |
+| `DETACHED_TURN_KEEP_RUNNING` | 关页后若轮次仍在生成：`true` 保持后台继续到终态再驱逐；`false` 回退旧语义（宽限到点即中断 + 驱逐） | `true` |
+| `DETACHED_TURN_MAX_SECONDS` | 单个后台轮次最长执行时间；`0` = 不额外限制（仅受 `TURN_TIMEOUT_SECONDS` 约束），`>0` 时到点中断并定格可恢复的中断状态 | `0` |
 | `NO_ACTIVITY_EVICT_SECONDS` | 「页面仍打开但无真实交互」驱逐阈值（WS 心跳不算活跃，仅 submit/approve 刷新） | `300` |
 | `SESSION_TTL_SECONDS` | 会话总生存期上限 | `86400` |
 | `TURN_TIMEOUT_SECONDS` | 单轮超时（超时杀进程组） | `900` |
@@ -498,7 +500,14 @@ Router 前缀：`/v1/sessions`，tag：`sessions`。**所有端点需要 `X-User
 | 本地 live 但归属不匹配 | `error` 帧 `"无权访问该会话"` + close `3003` |
 | `resume=true` 且 live 已为 COLD（停用/驱逐后） | 同 COLD 分支 re-arm 复活 |
 
-**连接生命周期**：连接退出自动 detach；无连接且过 `IDLE_GRACE_SECONDS`（默认 60s）宽限期后 supervisor 自动驱逐会话释放槽位；`resume=true` 且会话重度降级时启动重连截止倒计时（`SESSION_DEAD_SECONDS=60s`，超时 close `1001` reason `"重连截止已过"`）。
+**连接生命周期**：连接退出自动 detach；无连接且过 `IDLE_GRACE_SECONDS`（默认 8s）宽限期后，空闲会话由 supervisor 自动驱逐释放槽位；若此时轮次仍在生成，默认（`DETACHED_TURN_KEEP_RUNNING=true`）保持后台继续，跑完后走同一宽限期回收，可通过 `DETACHED_TURN_MAX_SECONDS` 设置整体上限；设为 `false` 则回退为「到点中断 + 驱逐」。`resume=true` 且会话重度降级时启动重连截止倒计时（`SESSION_DEAD_SECONDS=60s`，超时 close `1001` reason `"重连截止已过"`）。后台运行期间重开页面可重新接入，`pump_ready` 会下发 `session_ready{turn_active:true}`。
+
+**轮次终态迁移（CAS）**：轮次终态只能从 `running` 迁移一次。用户中断（WS `interrupt` 帧、`deactivate?force=true`、宽限到点后台上限）与事件泵收尾都经
+`UPDATE conversation_turns SET ... WHERE id = :id AND status = 'running'` 写入：
+
+- CAS 胜出（rowcount=1）的一方才是本轮终态写入者，在同一事务内完成产物登记与轮次索引前进，且只做一次；中断先赢时产物同样登记，不会丢预览/下载入口。
+- CAS 让位（rowcount=0）的一方不改状态、不重复登记、不叠加索引，并按 DB 实际终态生成 `turn_complete` 帧（`interrupted` 与 DB 一致）；已 COMPLETED 的轮次不会被后续中断伪造成 INTERRUPTED，也不会写入伪恢复上下文。
+- 会话日志（`data/logs/{sid}.log`）可审计每次裁决：`[turn] 覆盖为中断`（RUNNING 中被中断）、`[turn] 回写轮次终态`（内存已终态、DB 卡 running 的兜底）、`[turn] 跳过中断覆盖 reason=db_terminal|cas_lost`（已完成不被伪造成中断）、`[turn] 终态写入让位`；均含轮次号、前后状态、`finished_at` 与 rowcount。
 
 #### 客户端 → 服务端消息（JSON 文本帧）
 

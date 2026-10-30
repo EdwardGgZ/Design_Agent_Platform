@@ -859,11 +859,16 @@ def _build_control_app() -> FastAPI:
 
             # 第二步：启动 oh 子进程（resume 以快照恢复为准：--resume
             # 需要容器内有对话快照，仅有产物存档不足以恢复上下文）
-            await _start_oh(
-                session_id, tenant_id, session_type, llm_config,
-                env_vars=env_vars, extra_args=extra_args, resume=snapshot_restored,
-                resume_session_id=snapshot_sid,
-            )
+            try:
+                await _start_oh(
+                    session_id, tenant_id, session_type, llm_config,
+                    env_vars=env_vars, extra_args=extra_args, resume=snapshot_restored,
+                    resume_session_id=snapshot_sid,
+                )
+            except ValueError as exc:
+                # 模型不在容器 MODEL_GATEWAYS 注册表：拒绝静默错模。
+                logger.error("激活失败：%s", exc)
+                return JSONResponse({"error": str(exc)}, status_code=500)
 
             _pod_state.update(
                 tenant_id=tenant_id,
@@ -1267,7 +1272,13 @@ def _parse_model_gateways() -> list[dict[str, str]]:
 
 
 def _pick_gateway_entry(model_name: str | None) -> dict[str, str] | None:
-    """按模型名取网关条目；未指定或未命中时取首个条目（并告警）。"""
+    """按模型名取网关条目；未指定返回首个，显式未命中返回 None。
+
+    不能对“显式指定但注册表里没有”的模型回退 entries[0]：容器里的
+    MODEL_GATEWAYS 可能过期，或 --model 是显示名/别名而非注册表 name；
+    回退会把 last_model 静默写成第一个模型（例如 Glm5.1），而界面仍显示
+    用户选的模型（方案 P1-D）。
+    """
     entries = _parse_model_gateways()
     if not entries:
         return None
@@ -1275,7 +1286,11 @@ def _pick_gateway_entry(model_name: str | None) -> dict[str, str] | None:
         for entry in entries:
             if entry.get("name") == model_name:
                 return entry
-        logger.warning("MODEL_GATEWAYS 中无模型 %s，回退首个条目", model_name)
+        logger.error(
+            "MODEL_GATEWAYS 中无模型 %s（显式指定，拒绝回退首个条目）",
+            model_name,
+        )
+        return None
     return entries[0]
 
 
@@ -1389,7 +1404,13 @@ def _write_oh_settings(
 
     entries = _parse_model_gateways()
     if entries:
-        entry = _pick_gateway_entry(model_name) or {}
+        entry = _pick_gateway_entry(model_name)
+        if entry is None:
+            # 显式指定了模型但容器注册表里没有：拒绝写入旧 settings.json，
+            # 让 /activate 失败并上报“会话启动失败”，避免静默错模。
+            raise ValueError(
+                f"模型 {model_name!r} 不在容器 MODEL_GATEWAYS 注册表中"
+            )
         api_key = entry.get("api_key") or ""
         base_url = (entry.get("base_url") or "").rstrip("/")
         api_format = entry.get("api_format") or "openai"
@@ -1488,8 +1509,23 @@ def _write_oh_settings(
     except Exception as exc:
         logger.warning("写入 settings.json 失败：%s", exc)
         return
-    # settings 模式：凭据随网关一起切换（文件为权威，不依赖容器 env 的单值 key）
+    # settings 模式：写入后回读校验 last_model，避免“文件写了但 oh 仍读旧值”。
     if entries:
+        try:
+            written = json.loads(cfg_path.read_text(encoding="utf-8"))
+            last_model = (
+                written.get("profiles", {}).get(_OH_PROFILE, {}).get("last_model")
+            )
+        except Exception as exc:
+            logger.error("回读 settings.json 失败：%s", exc)
+            raise ValueError("settings.json 回读失败") from exc
+        if last_model != model:
+            logger.error(
+                "settings.json 回读校验失败：last_model=%r 目标=%r",
+                last_model, model,
+            )
+            raise ValueError("settings.json 写入后 last_model 与目标模型不一致")
+        # 凭据随网关一起切换（文件为权威，不依赖容器 env 的单值 key）
         _write_credentials(api_key)
 
 
