@@ -146,25 +146,60 @@ export function UploadButton({
   const [uploading, setUploading] = useState(false);
 
   const handlePick = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    // 必须先拷成真数组再清空 value：清空会让 FileList 立即变空，
+    // 顺序反了会拿到空列表，用户选了文件却一个都没传（且不报错）。
+    const picked = Array.from(e.target.files ?? []);
     e.target.value = ''; // 清空以允许重复选择同一文件
-    if (!file) return;
+    if (picked.length === 0) return;
+
+    // 同名去重：后端按 filename 落盘（req_dir / filename），同名直接覆盖
+    // 并删除旧 .md 解析产物；若不去重，后传的会静默盖掉先传的，
+    // 而前端会留下两个同名 chip，界面看起来两个都成功了。
+    const seen = new Set<string>();
+    const files = picked.filter((f) => {
+      if (seen.has(f.name)) return false;
+      seen.add(f.name);
+      return true;
+    });
+
+    // 无会话（StartView 首条消息前）：逐个交给调用方暂存，
+    // 建会话后由 ModuleWorkspacePage 统一上传。addPendingFile 是
+    // 函数式 setState，连续调用不会互相覆盖。
     if (!sid) {
-      onPickFile?.(file);
+      files.forEach((f) => onPickFile?.(f));
       return;
     }
+
     setUploading(true);
-    try {
-      const doc = await uploadSessionFile(sid, file);
-      const store = useConversationStore.getState();
-      store.addUploadedDoc(sid, doc);
-      store.addSystemMessage(sid, 'info', `需求文档「${doc.filename}」上传成功，Agent 将在对话中解析`);
-    } catch (err) {
-      const detail = (await extractErrorDetail(err)) ?? '上传失败';
-      useConversationStore.getState().addSystemMessage(sid, 'error', detail);
-    } finally {
-      setUploading(false);
+    const ok: string[] = [];
+    const failed: string[] = [];
+    // 串行而非并发：后端每次上传都会调 reconcile_requirement_docs，
+    // 把整个需求文档目录打包推给池容器；并发 N 个等于 N 份全量快照
+    // 同时覆盖同一目录，做重复的活且落地顺序不确定。
+    for (const file of files) {
+      try {
+        const doc = await uploadSessionFile(sid, file);
+        useConversationStore.getState().addUploadedDoc(sid, doc);
+        ok.push(doc.filename);
+      } catch (err) {
+        // 单个文件失败不影响其余文件（后端每次请求是独立事务）
+        failed.push(`${file.name}（${(await extractErrorDetail(err)) ?? '上传失败'}）`);
+      }
     }
+
+    const store = useConversationStore.getState();
+    // 单文件保留原文案（信息最足）；多文件合并成一条，避免刷屏
+    if (ok.length === 1 && failed.length === 0) {
+      store.addSystemMessage(sid, 'info', `需求文档「${ok[0]}」上传成功，Agent 将在对话中解析`);
+    } else {
+      if (ok.length > 0) {
+        store.addSystemMessage(sid, 'info', `已上传 ${ok.length} 个需求文档，Agent 将在对话中解析`);
+      }
+      if (failed.length > 0) {
+        store.addSystemMessage(sid, 'error', `上传失败：${failed.join('；')}`);
+      }
+    }
+    setUploading(false);
   };
 
   return (
@@ -174,6 +209,7 @@ export function UploadButton({
           ref={inputRef}
           type="file"
           accept={UPLOAD_ACCEPT}
+          multiple
           className="upload-input-hidden"
           onChange={(e) => void handlePick(e)}
           disabled={uploading || disabled}

@@ -62,3 +62,12 @@ sync_wmd.sh
 skills/hyperframes_backup_0.7.77_0831/
 # 模型缓存（由容器导出，~820MB，不进仓库）
 models/
+
+# 本机启动辅助文件（隔离目录，移植/提交时不带）
+_dev-boot-files/
+
+# 本机工作记录（非项目代码）
+.workbuddy/
+
+# 本机测试图片（临时）
+IMG_*.jpeg

@@ -22,16 +22,12 @@ import {
 import { Minus, Plus } from 'lucide-react';
 
 /**
- * 三端设备基准视口（px）：网页以桌面 1440×900 为基准。
+ * 固定视口（px）：网页以桌面 1440×900 为基准，不再提供设备切换。
  * 高度同样固定 —— 视口即「浏览器窗口」，页面超出部分在 iframe 内滚动，
  * 与真实浏览器一致。不可改用内容实测高度：页面里的 100vh / min-height:100vh
  * 会与 iframe 高度形成正反馈（越高→内容越高→越高），画布会被无限拉长。
  */
-const DEVICES = [
-  { key: 'web', label: '网页', width: 1440, height: 900, iconSize: 13 },
-  { key: 'tablet', label: '平板', width: 768, height: 1024, iconSize: 15 },
-  { key: 'phone', label: '手机', width: 375, height: 812, iconSize: 13 },
-] as const;
+const VIEWPORT = { width: 1440, height: 900 } as const;
 
 /** 顶层视图：预览（含三端切换）与源码各自独立成视图。
  *  纯文字、无图标 —— 对齐 v2 原型 .seg（其 HTML 按钮内只有文字）。 */
@@ -40,7 +36,6 @@ const VIEWS = [
   { key: 'source', label: '源码' },
 ] as const;
 
-type DeviceKey = (typeof DEVICES)[number]['key'];
 type ViewKey = (typeof VIEWS)[number]['key'];
 
 /**
@@ -66,57 +61,6 @@ const PROTO_COLOR = {
   /** --text-3：「设备」「缩放」label */
   text3: '#9aa0ad',
 } as const;
-
-/**
- * 设备图标：直接沿用 v2 原型的 SVG 路径。
- * lucide 的 Tablet / Smartphone 形状与原型不同（平板缺底部横线与 home 圆点、
- * 手机为 width=14 x=5 而非 width=10 x=7），故不使用图标库，按原型逐路径还原。
- */
-function DeviceIcon({
-  device,
-  size,
-  className,
-}: {
-  device: DeviceKey;
-  size: number;
-  className?: string;
-}) {
-  const svg = {
-    className,
-    width: size,
-    height: size,
-    viewBox: '0 0 24 24',
-    fill: 'none',
-    stroke: 'currentColor',
-    strokeWidth: 2,
-    strokeLinecap: 'round' as const,
-    strokeLinejoin: 'round' as const,
-  };
-  if (device === 'web') {
-    return (
-      <svg {...svg}>
-        <rect x="2" y="3" width="20" height="14" rx="2" />
-        <line x1="8" y1="21" x2="16" y2="21" />
-        <line x1="12" y1="17" x2="12" y2="21" />
-      </svg>
-    );
-  }
-  if (device === 'tablet') {
-    return (
-      <svg {...svg}>
-        <rect x="3.5" y="2.5" width="17" height="19" rx="2" />
-        <line x1="9.5" y1="20.5" x2="14.5" y2="20.5" />
-        <circle cx="12" cy="19" r="1.3" fill="currentColor" stroke="none" />
-      </svg>
-    );
-  }
-  return (
-    <svg {...svg}>
-      <rect x="7" y="2" width="10" height="20" rx="2" />
-      <circle cx="12" cy="19" r="1" />
-    </svg>
-  );
-}
 
 /** 浏览器仿制栏高度（px）：三个窗口圆点 + 地址条，随画布整体缩放。 */
 const MINI_BAR_H = 32;
@@ -333,13 +277,12 @@ export function HtmlPreview({
 }) {
   const src = streamUrl;
   const [view, setView] = useState<ViewKey>('preview');
-  const [device, setDevice] = useState<DeviceKey>('web');
   const [zoom, setZoom] = useState(1);
   const [loaded, setLoaded] = useState(false);
   // 画布可视区尺寸（已扣除内边距），用于自动适配缩放
   const viewportRef = useRef<HTMLDivElement>(null);
   const [avail, setAvail] = useState({ w: 0, h: 0 });
-  // 用户是否手动调过缩放：调过后不再被自动适配覆盖，直到切换设备
+  // 用户是否手动调过缩放：调过后不再被自动适配覆盖
   const userAdjustedRef = useRef(false);
   // iframe 内容自适应高度：页面真实内容高度（长自适应铺满，替代固定视口
   // 高度导致的 iframe 内部滚动）。onLoad 时读 contentDocument.scrollHeight
@@ -347,8 +290,8 @@ export function HtmlPreview({
   const frameRef = useRef<HTMLIFrameElement>(null);
   const [contentH, setContentH] = useState<number | null>(null);
 
-  const active = DEVICES.find((d) => d.key === device) ?? DEVICES[0];
-  const { width: deviceWidth, height: deviceHeight } = active;
+  // 固定视口：不再有设备切换，宽高为常量
+  const { width: deviceWidth, height: deviceHeight } = VIEWPORT;
   // 画布总高 = 仿制栏 + 页面内容高（自适应，未测得前回落设备基准高度）
   const frameW = deviceWidth;
   const frameH = MINI_BAR_H + (contentH ?? deviceHeight);
@@ -397,18 +340,6 @@ export function HtmlPreview({
     return () => window.clearTimeout(t);
   }, [loaded, measureContent]);
 
-  const selectDevice = useCallback((key: DeviceKey) => {
-    // 换设备即重新贴合（清除手动缩放标记）并重置内容高度（待新页面测量）
-    userAdjustedRef.current = false;
-    setDevice(key);
-    setContentH(null);
-    // iframe 带 key={device}，切换设备会重新挂载并重载页面：
-    // 视口尺寸变了，需让页面按新视口重新布局与播放入场动画。若不重载，
-    // 页面动画在首次加载时早已播完，切换后只剩静态终态（看起来「没有动画」）。
-    // 重载期间状态栏显示「加载中…」。
-    setLoaded(false);
-  }, []);
-
   const zoomBy = useCallback((delta: number) => {
     userAdjustedRef.current = true;
     setZoom((z) => clampZoom(Number((z + delta).toFixed(2))));
@@ -419,13 +350,6 @@ export function HtmlPreview({
   // 占位尺寸 = 画布 × 缩放比，使滚动区域与视觉一致，不产生多余空白或遮挡
   const holderW = Math.round(frameW * zoom);
   const holderH = Math.round(frameH * zoom);
-  // 为设备项挂上原型 SVG 图标（定义在 DEVICES 之外，避免静态数组里塞 JSX）
-  const deviceItems = DEVICES.map((d) => ({
-    ...d,
-    Icon: (p: { size: number; className?: string }) => (
-      <DeviceIcon device={d.key} size={p.size} className={p.className} />
-    ),
-  }));
 
   return (
     <div
@@ -493,18 +417,6 @@ export function HtmlPreview({
           aria-hidden
           className="h-[20px] w-px flex-none"
           style={{ background: PROTO_COLOR.borderStrong }}
-        />
-        {/* 「设备」弱化 label：原型 .lbl 12px → 11px */}
-        <span className="flex-none text-[11px]" style={{ color: PROTO_COLOR.text3 }}>
-          设备
-        </span>
-        {/* 设备组：原型 7px 12px / 13 / 图标 15·17 → 5px 8px / 12 / 图标 13·15 */}
-        <Segmented
-          items={deviceItems}
-          activeKey={device}
-          onSelect={selectDevice}
-          itemPadding="5px 8px"
-          itemFontSize={12}
         />
         {/* 「分辨率」胶囊：原型 padding 6/12、字号 13 → 3/8、字号 12 */}
         <div
@@ -634,10 +546,8 @@ export function HtmlPreview({
                 >
                   <MiniBar label={name ?? ''} />
                   <iframe
-                    // key 绑定设备：切换设备时重新挂载 iframe，页面重新加载，
-                    // 使入场动画（CSS keyframes / JS 动效）在新视口下重头播放。
-                    // 不重载的话页面仅在首次加载时播一次动画，切换后只剩终态。
-                    key={device}
+                    // 视口固定后 key 为常量，不再因切换设备重挂载
+                    key="viewport"
                     ref={frameRef}
                     title="产物预览"
                     src={src}
@@ -688,7 +598,7 @@ export function HtmlPreview({
             <span className="whitespace-nowrap tabular-nums">缩放 {zoomPct}%</span>
             <span className="flex-1" />
             <span className="whitespace-nowrap tabular-nums">
-              {active.label} · {deviceWidth} × {deviceHeight}
+              {deviceWidth} × {deviceHeight}
             </span>
           </div>
         </>

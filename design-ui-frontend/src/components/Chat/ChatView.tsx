@@ -2,7 +2,7 @@
 // 失败轮的「编辑」入口在用户消息旁（MessageBubble），不再占用输入栏上方横条。
 
 import { Loader2 } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { useLocation } from 'react-router-dom';
 import { getAgentByRoute } from '../../platform/registry';
 import { useConversationStore } from '../../store/conversationStore';
@@ -44,26 +44,53 @@ export interface ChatViewProps {
  *   思考行充当「回复开始」标识 —— 首行头像 + 「设计智能体」，跳动点单独成行在其下；
  * - 智能体已开始回复（组头已入流）后，仅显示跳动点，不重复头像。
  *
- * 提示形态带一个固定的「生成回复中」文案 + 三个闪烁的跳动点，
- * 文案在生成回复过程中常态化展示（渲染条件由 MessageList trailing 插槽控制）。
+ * 提示形态：两条提示语每 5 秒轮换（首轮耗时不可预测，用「可能较长」管理预期）。
+ *
+ * 不放进度条：模型推理阶段后端不产生步进事件 —— turn.py 把 tool_started /
+ * tool_completed 收进内存快照与日志文本，不 yield 结构化帧，前端既拿不到
+ * 已推进量也拿不到总量。任何进度条都只能是时间驱动的假动画，不反映真实进程，
+ * 故只保留诚实的文案轮换。渲染条件由 MessageList trailing 插槽控制。
  */
+
+/** 生成期轮换提示语：5 秒一换，交替呈现「正在做」与「可能要等」两种预期。 */
+const THINKING_TIPS = [
+  '正在生成代码中…',
+  '首次生成时间可能较长，请耐心等待…',
+] as const;
+
 function ThinkingRow({ withIdentity }: { withIdentity: boolean }) {
   // hooks 必须无条件调用：本组件的 withIdentity 会在一次渲染 True、
   // 下一次 False 之间来回切换（助手产出内容前后），放在条件分支之后调用
   // 会导致同一次挂载内 hook 数量变化，触发「Rendered more hooks than
   // during the previous render」并使 React 卸载整棵子树。
+  // 提示语定时器同理：必须与 withIdentity 无关地常驻，否则形态一换就被重置成
+  // 第 1 条，用户会看到文案反复回到开头。
   const agentAvatar = getAgentByRoute(useLocation().pathname)?.avatar || undefined;
-  if (!withIdentity) {
-    return (
-      <div role="status">
-        <div className="msg-thinking">
-          <span className="msg-thinking-text">生成回复中</span>
-          <span className="msg-thinking-dot" />
-          <span className="msg-thinking-dot" />
-          <span className="msg-thinking-dot" />
-        </div>
-      </div>
+  const [tip, setTip] = useState(0);
+  useEffect(() => {
+    const timer = window.setInterval(
+      () => setTip((i) => (i + 1) % THINKING_TIPS.length),
+      5000,
     );
+    return () => window.clearInterval(timer);
+  }, []);
+
+  // 文案 + 跳动点：两种形态只有缩进/外边距不同，内容共用一份，
+  // 避免轮换逻辑在两条分支里各写一遍而漂移。offset=0 时不额外加外边距。
+  const hint = (offset: number) => (
+    <div
+      className="msg-thinking"
+      style={{ paddingLeft: offset, marginTop: offset ? 6 : undefined }}
+    >
+      <span className="msg-thinking-text">{THINKING_TIPS[tip]}</span>
+      <span className="msg-thinking-dot" />
+      <span className="msg-thinking-dot" />
+      <span className="msg-thinking-dot" />
+    </div>
+  );
+
+  if (!withIdentity) {
+    return <div role="status">{hint(0)}</div>;
   }
   return (
     <div role="status">
@@ -76,12 +103,7 @@ function ThinkingRow({ withIdentity }: { withIdentity: boolean }) {
           AI设计
         </span>
       </div>
-      <div className="msg-thinking" style={{ paddingLeft: 38, marginTop: 6 }}>
-        <span className="msg-thinking-text">生成回复中</span>
-        <span className="msg-thinking-dot" />
-        <span className="msg-thinking-dot" />
-        <span className="msg-thinking-dot" />
-      </div>
+      {hint(38)}
     </div>
   );
 }
@@ -220,6 +242,8 @@ export function ChatView({
           topSlot={inputTopSlot}
           prefill={editRetry}
         />
+        {/* 固定免责提示：跟随输入区常驻，不随消息滚动 */}
+        <p className="ai-disclaimer">内容由AI生成，请自行核实后进行使用</p>
       </div>
       <ConfirmDialog
         open={pendingSid !== null}
