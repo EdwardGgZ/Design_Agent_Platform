@@ -396,14 +396,16 @@ body { font-family: var(--font-stack); background: var(--bg-page); color: var(--
 .model-option.active .model-option-desc {
   color: rgba(74, 124, 247, 0.72);
 }
-/* 多模态模型（Qwen 系列）说明卡：选项名带「(多模态)」后缀，悬停时
-   在选项右侧浮出「如上传信息中包含图片…」提示。
+/* 模型说明卡：悬停在选项上时，在右侧浮出该模型的固定说明文案。
+   - 命中条件从「多模态」放宽为「登记了文案」：GLM-5.3 Flash / GLM-5.1 /
+     DeepSeek V4 Flash 各有差异化说明，不再只有 Qwen 出提示；
    - 触发用纯 CSS :hover（组件内常驻 DOM），不引入 state 与重渲染；
    - 绝对定位相对选项（option 为 position:relative），不占据 flex 空间，
      因此不会把 .select-popup 的 max-content 宽度撑开；
    - visibility + 延迟过渡：鼠标掠过列表时不会瞬时闪现；pointer-events:none
      不拦截选项点击，也不触发「点击外部关闭」。 */
-.model-option-multimodal { position: relative; }
+.model-option-multimodal,
+.model-option-has-tip { position: relative; }
 .model-option-tip {
   position: absolute;
   left: calc(100% + 12px);
@@ -428,7 +430,8 @@ body { font-family: var(--font-stack); background: var(--bg-page); color: var(--
   transition: opacity var(--transition-base) 0.1s, visibility var(--transition-base) 0.1s;
   z-index: 1;
 }
-.model-option-multimodal:hover .model-option-tip {
+.model-option-multimodal:hover .model-option-tip,
+.model-option-has-tip:hover .model-option-tip {
   opacity: 1;
   visibility: visible;
 }
@@ -1468,6 +1471,18 @@ body { font-family: var(--font-stack); background: var(--bg-page); color: var(--
 }
 .workspace-banner-label {
   font-weight: 700;
+}
+/* 生成内容免责提示：输入框正下方居中、浅灰小字，不抢视觉。
+   会话页在 .chat-input-dock 内、新建页在 composer 之后，共用同一条规则。
+   宽度与输入区对齐（860px），保证长文案也不越出输入框边界。 */
+.ai-disclaimer {
+  max-width: 860px;
+  margin: 6px auto 0;
+  padding: 0 4px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-tertiary);
+  text-align: center;
 }
 /* 输入区与消息列同宽（860px），去掉方形卡片包裹：常态无边框淡底，
    聚焦时给出白底 + 淡边框提示输入区范围。 */

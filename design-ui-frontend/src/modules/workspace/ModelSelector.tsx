@@ -11,9 +11,9 @@ import { ChevronDown, Loader2 } from 'lucide-react';
 import { useUiStore } from '../../store/uiStore';
 import {
   DEFAULT_MODEL_LABEL,
-  MULTIMODAL_MODEL_HINT,
   isMultimodalModel,
   modelDisplayLabel,
+  modelHintFor,
 } from '../../utils/model';
 import { SelectPopup } from '../../components/Chat/SelectPopup';
 
@@ -159,6 +159,8 @@ export function ModelSelector({ disabled, onRuntimeSwitch }: ModelSelectorProps)
           modelOptions.map((option) => {
             // 多模态判据看模型名本身（value / label 后端同值），不依赖后缀
             const multimodal = isMultimodalModel(option.value) || isMultimodalModel(option.label);
+            // 差异化说明：按模型名查 MODEL_HINTS 表，未登记的模型不出提示
+            const hint = modelHintFor(option.value) ?? modelHintFor(option.label);
             return (
               <div
                 key={option.value ?? 'default'}
@@ -166,7 +168,7 @@ export function ModelSelector({ disabled, onRuntimeSwitch }: ModelSelectorProps)
                 aria-selected={option.value === selectedModel}
                 className={`model-option${option.value === selectedModel ? ' active' : ''}${
                   multimodal ? ' model-option-multimodal' : ''
-                }`}
+                }${hint ? ' model-option-has-tip' : ''}`}
                 onClick={(e) => {
                   e.stopPropagation();
                   handleSelect(option.value);
@@ -176,7 +178,7 @@ export function ModelSelector({ disabled, onRuntimeSwitch }: ModelSelectorProps)
                 <span className="model-option-label">{modelDisplayLabel(option.label)}</span>
                 {/* 悬停说明（纯 CSS 触发，见 demo.css .model-option-tip）：
                     常驻 DOM、hover 时浮出，避开额外状态与重渲染 */}
-                {multimodal && <span className="model-option-tip">{MULTIMODAL_MODEL_HINT}</span>}
+                {hint && <span className="model-option-tip">{hint}</span>}
               </div>
             );
           })
