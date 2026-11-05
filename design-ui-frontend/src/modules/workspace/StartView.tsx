@@ -136,7 +136,7 @@ export function StartView({
       </form>
 
       {/* 固定免责提示：新建页没有消息流，同样常驻在输入框正下方 */}
-      <p className="ai-disclaimer">内容由AI生成，请自行核实后进行使用</p>
+      <p className="ai-disclaimer">内容由AI生成，请在核实后进行使用</p>
 
       {agent.examples && agent.examples.length > 0 && (
         <div className="start-examples" style={{ marginTop: 4 }}>

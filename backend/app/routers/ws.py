@@ -26,7 +26,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSock
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.core.document_parser import build_requirement_context
+from app.core.document_parser import build_requirement_context, is_supported_image, requirement_dir
 from app.db import SessionLocal, get_db
 from app.db.models import Conversation, SessionStatus
 from app.observability import metrics as obs_metrics
@@ -117,6 +117,7 @@ async def _run_turn_stream(
     text: str,
     permission_mode: str | None,
     user_prompt: str | None = None,
+    images: list[str] | None = None,
 ) -> None:
     """独立 task 入口：自建 DB 会话，再委派给 ``_consume_turn``。
 
@@ -128,7 +129,7 @@ async def _run_turn_stream(
     显示「执行中」，轮次过程明细也丢失）。
     """
     async with SessionLocal() as db:
-        await _consume_turn(sup, sid, text, permission_mode, db, user_prompt=user_prompt)
+        await _consume_turn(sup, sid, text, permission_mode, db, user_prompt=user_prompt, images=images)
 
 
 async def _consume_turn(
@@ -138,6 +139,7 @@ async def _consume_turn(
     permission_mode: str | None,
     db: AsyncSession,
     user_prompt: str | None = None,
+    images: list[str] | None = None,
 ) -> None:
     """消费 stream_turn 流式帧并广播给会话所有存活连接。
 
@@ -156,7 +158,7 @@ async def _consume_turn(
         except SessionNotFound:
             live = None
         async for frame in sup.stream_turn(
-            sid, text, db=db, permission_mode=permission_mode, user_prompt=user_prompt
+            sid, text, db=db, permission_mode=permission_mode, user_prompt=user_prompt, images=images,
         ):
             if frame.get("type") == "turn_error":
                 error_msg = frame.get("message", "对话轮次错误")
@@ -534,29 +536,34 @@ async def session_ws(
                     live = None
                 files = msg.get("files")
                 user_prompt = text
+                image_paths: list[str] = []
                 if files and live is not None:
-                    # 预暖池会话：先把需求文档与对应会话容器双向同步——
-                    # pull Agent 解析产物（.md）回 backend，push 源文件到
-                    # 容器（仅该会话容器持有副本，其他池容器不可见）。
                     await reconcile_requirement_docs(live)
-                    ctx = build_requirement_context(
-                        Path(live.cwd), files,
-                        session_id=(
-                            getattr(live, "session_id", None)
-                            if getattr(live, "warm_pool_index", None) is not None
-                            else None
-                        ),
+                    session_id = (
+                        getattr(live, "session_id", None)
+                        if getattr(live, "warm_pool_index", None) is not None
+                        else None
                     )
-                    if ctx:
-                        text = ctx + "\n\n" + text
-                # ── 关键：轮次流式转发放入独立 task，主循环继续接收客户端
-                #    帧（approve/retry/ping）。否则 agent 在轮次中途发起
-                #    审批等待用户时，消费循环卡在 stream_turn 里，approve
-                #    帧无人读取，回复永远到不了后端，300s 后被自动拒绝
-                #    （approval request timed out; treated as rejected）。──
+                    req_dir = requirement_dir(Path(live.cwd), session_id=session_id)
+                    doc_files: list[str] = []
+                    for name in files:
+                        safe_name = Path(name).name
+                        if is_supported_image(safe_name):
+                            p = req_dir / safe_name
+                            if p.is_file():
+                                image_paths.append(str(p))
+                            continue
+                        doc_files.append(name)
+                    if doc_files:
+                        ctx = build_requirement_context(
+                            Path(live.cwd), doc_files, session_id=session_id
+                        )
+                        if ctx:
+                            text = ctx + "\n\n" + text
                 task = asyncio.create_task(
                     _run_turn_stream(
-                        sup, sid, text, permission_mode, user_prompt=user_prompt
+                        sup, sid, text, permission_mode,
+                        user_prompt=user_prompt, images=image_paths or None,
                     )
                 )
                 _turn_tasks.add(task)

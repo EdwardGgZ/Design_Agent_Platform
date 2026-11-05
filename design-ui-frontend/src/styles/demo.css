@@ -1347,6 +1347,17 @@ body { font-family: var(--font-stack); background: var(--bg-page); color: var(--
 .msg-agent-bubble .markdown-body > :first-child { margin-top: 0; }
 .msg-agent-bubble .markdown-body > :last-child { margin-bottom: 0; }
 
+/* 消息时间：气泡外右下角，小字浅灰右对齐，与正文拉开层次 */
+.msg-time {
+  align-self: flex-end;
+  margin-top: 2px;
+  font-size: 13px;
+  line-height: 1;
+  color: var(--app-text-muted);
+  opacity: 0.75;
+  user-select: none;
+}
+
 /* ── 执行过程折叠（连续工具调用聚合） ───────────────────────────────── */
 .msg-process {
   border: 1px solid var(--app-border);

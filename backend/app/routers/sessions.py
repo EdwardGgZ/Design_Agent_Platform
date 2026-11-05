@@ -26,6 +26,7 @@ from datetime import datetime, time as dt_time, timezone
 from pathlib import Path
 from typing import Any, AsyncGenerator
 from urllib.parse import quote
+from app.session.supervisor import _model_arg
 
 log = logging.getLogger(__name__)
 
@@ -41,6 +42,7 @@ from app.core.document_parser import (
     REQ_DIR_NAME,
     build_requirement_context,
     is_supported,
+    is_supported_image,
     requirement_dir,
 )
 from app.db import get_db
@@ -99,6 +101,7 @@ _SESSION_STATUS_ZH = {
     SessionStatus.CLOSED: "已关闭",
 }
 
+MAX_REQ_DOCS = 10
 
 def _sanitize_filename(name: str) -> str:
     return _FILENAME_SAFE.sub("_", name)
@@ -785,22 +788,32 @@ async def submit_turn_rest(
     # 注入上传的需求说明文档：源文件路径 + read-document 解析提示
     #（同名 .md 已存在时直接附解析内容，避免模型重复解析）。
     text = body.text
+    image_paths: list[str] = []
     if body.files:
-        # 预暖池会话：先把需求文档与对应会话容器双向同步——pull Agent
-        # 解析产物（.md）回 backend，push 源文件到容器（仅该会话容器
-        # 持有副本，其他池容器不可见）。
         await reconcile_requirement_docs(live)
-        ctx = build_requirement_context(
-            Path(live.cwd), body.files,
-            session_id=_runtime_req_session_id(live),
-        )
-        if ctx:
-            text = ctx + "\n\n" + text
+        req_dir = requirement_dir(Path(live.cwd), session_id=_runtime_req_session_id(live))
+        doc_files: list[str] = []
+        for name in body.files:
+            safe_name = Path(name).name
+            if is_supported_image(safe_name):
+                p = req_dir / safe_name
+                if p.is_file():
+                    image_paths.append(str(p))
+                continue
+            doc_files.append(name)
+        if doc_files:
+            ctx = build_requirement_context(
+                Path(live.cwd), doc_files,
+                session_id=_runtime_req_session_id(live),
+            )
+            if ctx:
+                text = ctx + "\n\n" + text
     # 运行对话轮次直至完成（收集最终帧集合）。
     final_turn = None
     has_artifact = False
     async for frame in sup.stream_turn(
-        sid, text, db=db, permission_mode=body.permission_mode, user_prompt=body.text
+        sid, text, db=db, permission_mode=body.permission_mode,
+        user_prompt=body.text, images=image_paths or None,
     ):
         if frame.get("type") == "turn_complete":
             has_artifact = bool(frame.get("has_artifact", False))
@@ -829,6 +842,22 @@ async def submit_turn_rest(
         started_at=final_turn.started_at,
         finished_at=final_turn.finished_at,
     )
+
+def _evict_oldest_docs(req_dir: Path) -> None:
+    req_dir = Path(req_dir)
+    if not req_dir.is_dir():
+        return
+    srcs = sorted(
+        (p for p in req_dir.iterdir() if p.is_file() and p.suffix.lower() != ".md"),
+        key=lambda p: p.stat().st_mtime,
+    )
+    while len(srcs) > MAX_REQ_DOCS:
+        oldest = srcs.pop(0)
+        try:
+            oldest.unlink(missing_ok=True)
+            (req_dir / (oldest.stem + ".md")).unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def _safe_upload_name(name: str) -> str:
@@ -878,10 +907,14 @@ async def upload_doc(
 
     filename = _safe_upload_name(file.filename or "document")
     ext = Path(filename).suffix.lower()
-    if not is_supported(filename):
+    model_name = _model_arg(live.extra_args or [])
+    entry = settings.get_model(model_name) if model_name else None
+    allow_image = bool(entry and entry.multimodal)
+
+    if not (is_supported(filename) or (allow_image and is_supported_image(filename))):
         raise HTTPException(
             status_code=400,
-            detail=f"不支持的文件类型：{ext or '(无扩展名)'}；支持 pdf / docx / pptx / html",
+            detail=f"不支持的文件类型：{ext or '(无扩展名)'}；支持 pdf / docx / pptx / html / md / txt",
         )
     data = await file.read(MAX_UPLOAD_SIZE + 1)
     if len(data) > MAX_UPLOAD_SIZE:
@@ -897,6 +930,9 @@ async def upload_doc(
     # 同名覆盖：先清理旧的解析产物，避免 Agent 读到过期内容
     (req_dir / (Path(filename).stem + ".md")).unlink(missing_ok=True)
     await run_in_threadpool(src.write_bytes, data)
+    # 落盘后统计同一会话目录内累计源文件数，超出上限淘汰最旧（连带同名 .md）。
+    # 同一 sid 的目录跨多轮对话、分批上传持续累积，此处是唯一收敛点。
+    await run_in_threadpool(_evict_oldest_docs, req_dir)
 
     # 若会话已绑定预暖池容器（warm_pool_index 有效），立即把新上传的源文件
     # 同步到容器私有副本，使文件上传即到达池容器，不再依赖提交轮次时才同步

@@ -54,7 +54,7 @@ export interface ChatViewProps {
 
 /** 生成期轮换提示语：5 秒一换，交替呈现「正在做」与「可能要等」两种预期。 */
 const THINKING_TIPS = [
-  '正在生成代码中…',
+  '正在生成中…',
   '首次生成时间可能较长，请耐心等待…',
 ] as const;
 
@@ -243,7 +243,7 @@ export function ChatView({
           prefill={editRetry}
         />
         {/* 固定免责提示：跟随输入区常驻，不随消息滚动 */}
-        <p className="ai-disclaimer">内容由AI生成，请自行核实后进行使用</p>
+        <p className="ai-disclaimer">内容由AI生成，请在核实后进行使用</p>
       </div>
       <ConfirmDialog
         open={pendingSid !== null}

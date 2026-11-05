@@ -50,3 +50,37 @@ export function truncate(text: string, max = 80): string {
 export function formatSessionTime(value: string): string {
   return Number.isNaN(Date.parse(value)) ? value : formatRelativeTime(value);
 }
+
+/**
+ * 消息时间戳 → 中文展示文案（跨年 + 昨天语义）。
+ * - 当天：xx时xx分
+ * - 昨天：昨天 xx时xx分
+ * - 当年其他时间：xx月xx日 xx时xx分
+ * - 非当年：xx年xx月xx日 xx时xx分
+ */
+export function formatMessageTime(ts: number | string): string {
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return '';
+  const now = new Date();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const hm = `${d.getHours()}时${pad(d.getMinutes())}分`;
+
+  const sameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
+  if (sameDay) return hm;
+
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  const isYesterday =
+    d.getFullYear() === yesterday.getFullYear() &&
+    d.getMonth() === yesterday.getMonth() &&
+    d.getDate() === yesterday.getDate();
+  if (isYesterday) return `昨天 ${hm}`;
+
+  if (d.getFullYear() === now.getFullYear()) {
+    return `${d.getMonth() + 1}月${d.getDate()}日 ${hm}`;
+  }
+
+  return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日 ${hm}`;
+}

@@ -11,9 +11,9 @@ import { deleteSessionFile, uploadSessionFile } from '../../api/sessions';
 import { extractErrorDetail } from '../../api/client';
 import { useConversationStore } from '../../store/conversationStore';
 import { HoverTip } from '../../components/Common/HoverTip';
+import { acceptForModel } from '../../utils/model';
+import { useUiStore } from '../../store/uiStore';
 
-/** 允许的需求文档类型（与后端 read-document 技能一致）。 */
-export const UPLOAD_ACCEPT = '.pdf,.docx,.pptx,.html,.md,.txt';
 
 /**
  * 「上传文档」悬停须知（逐行展示）。
@@ -23,7 +23,7 @@ export const UPLOAD_ACCEPT = '.pdf,.docx,.pptx,.html,.md,.txt';
 export const UPLOAD_TIP_LINES = [
   '1、文件大小<10MB',
   '2、请勿上传涉密文件',
-  '3、若需上传图片或文档内含有较多图片，选用QWEN模型',
+  '3、若需上传图片或文档内含有较多图片，选用多模态模型',
 ] as const;
 
 /** 字节数 → 展示文案（附件卡副标题用，格式对齐原型 formatSize）。 */
@@ -144,6 +144,7 @@ export function UploadButton({
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
+  const slectedModel = useUiStore((s) => s.selectedModel);
 
   const handlePick = async (e: ChangeEvent<HTMLInputElement>) => {
     // 必须先拷成真数组再清空 value：清空会让 FileList 立即变空，
@@ -208,7 +209,7 @@ export function UploadButton({
         <input
           ref={inputRef}
           type="file"
-          accept={UPLOAD_ACCEPT}
+          accept={acceptForModel(slectedModel)}
           multiple
           className="upload-input-hidden"
           onChange={(e) => void handlePick(e)}

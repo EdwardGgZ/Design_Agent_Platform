@@ -31,6 +31,17 @@ const MULTIMODAL_MODEL_NAMES = ['Qwen3.8-27B-IPE', 'Qwen3.8-27B'];
 /** 多模态模型在下拉项名称后的标注（前导空格是文案的一部分）。 */
 const MULTIMODAL_SUFFIX = ' (多模态)';
 
+// 图片扩展名（多模态模型额外放行）
+export const IMAGE_EXTS = '.jpg,.jpeg,.png,.webp,.gif';
+// 文档扩展名（所有模型均支持，html 必须在内）
+export const DOC_EXTS = '.pdf,.docx,.pptx,.html,.md,.txt';
+
+// 按当前模型返回文件选择器的 accept 字符串
+export function acceptForModel(modelName: string | null | undefined): string {
+  return isMultimodalModel(modelName)
+    ? `${DOC_EXTS},${IMAGE_EXTS}`
+    : DOC_EXTS;
+}
 /**
  * 每个模型的固定说明文案，悬停下拉项时浮出。
  * 键为模型名（比对时统一小写去空白，容忍网关侧书写差异）。
@@ -41,6 +52,7 @@ export const MODEL_HINTS: Record<string, string> = {
   'deepseek-v4-flash': '文本模型，不支持图片输入，速度较快',
   'glm-5.3-flash': '多模态模型，支持图片输入或需求书中含有大量图片的需求',
   'glm-5.1': '文本模型，适合稳定性优先、复杂 HTML 结构生成，不支持图片输入，长页面原型一致性更好',
+  'Qwen3.8-27B': '如上传信息中包含图片，请选用QWEN模型',
 };
 
 function normalizeModelName(name: string): string {
