@@ -52,7 +52,6 @@ export const MODEL_HINTS: Record<string, string> = {
   'deepseek-v4-flash': '文本模型，不支持图片输入，速度较快',
   'glm-5.3-flash': '多模态模型，支持图片输入或需求书中含有大量图片的需求',
   'glm-5.1': '文本模型，适合稳定性优先、复杂 HTML 结构生成，不支持图片输入，长页面原型一致性更好',
-  'Qwen3.8-27B': '如上传信息中包含图片，请选用QWEN模型',
 };
 
 function normalizeModelName(name: string): string {

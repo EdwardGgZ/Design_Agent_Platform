@@ -87,7 +87,7 @@ export function StartView({
       >
         {/* 暂存的需求文档（无会话时先本地展示，建会话后自动上传） */}
         {pendingFiles.length > 0 && (
-          <div className="start-pending-docs" role="list" aria-label="待上传需求文档">
+          <div className="start-pending-docs" role="list" aria-label="待上传需求文件">
             <style>{`@keyframes oh-chip-in{from{opacity:0;transform:translateY(-6px) scale(.96)}to{opacity:1;transform:translateY(0) scale(1)}}`}</style>
             {pendingFiles.map((file, i) => (
               <DocChip

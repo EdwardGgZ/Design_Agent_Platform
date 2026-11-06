@@ -190,10 +190,18 @@ body { font-family: var(--font-stack); background: var(--bg-page); color: var(--
   flex: 1; overflow-y: auto;
   padding: var(--space-xl) var(--space-lg);
   display: flex; flex-direction: column; gap: var(--space-lg);
-  scrollbar-width: thin; scrollbar-color: var(--border-light) transparent;
+  /* 悬浮滚动条：默认透明、鼠标悬停时才显示。宽度保持 4px 占位不变，
+     避免滚动条出现/消失导致消息列宽度抖动（虚拟滚动依赖稳定宽度）。 */
+  scrollbar-width: thin; scrollbar-color: transparent transparent;
 }
+.chat-messages:hover { scrollbar-color: var(--border-light) transparent; }
 .chat-messages::-webkit-scrollbar { width: 4px; }
-.chat-messages::-webkit-scrollbar-thumb { background: var(--border-light); border-radius: 2px; }
+.chat-messages::-webkit-scrollbar-thumb {
+  background: transparent;
+  border-radius: 2px;
+  transition: background .2s;
+}
+.chat-messages:hover::-webkit-scrollbar-thumb { background: var(--border-light); }
 
 .msg-system {
   max-width: 80%;
@@ -567,6 +575,18 @@ body { font-family: var(--font-stack); background: var(--bg-page); color: var(--
 .panel-preview.expanded.wide {
   width: 50%;
   min-width: 360px;
+}
+/* 全屏预览：点击产物标题栏「全屏」按钮，面板脱离三栏布局铺满整个视口。
+   position: fixed + inset:0 让面板覆盖顶栏/会话栏/对话区；z-index 抬到最上。
+   width/min-width 用 !important 压过 .expanded（50%）与 .wide 的宽度规则；
+   关闭面板（组件卸载）或再点「还原」即回到普通右栏布局。 */
+.panel-preview.fullscreen {
+  position: fixed;
+  inset: 0;
+  width: 100% !important;
+  min-width: 0 !important;
+  z-index: 1000;
+  border-left: none;
 }
 .preview-header {
   padding: 12px 16px;
@@ -1250,7 +1270,9 @@ body { font-family: var(--font-stack); background: var(--bg-page); color: var(--
 .chat-col { max-width: 860px; margin-inline: auto; padding: 6px 0; }
 
 /* ── 用户消息：右侧紧凑气泡 + 失败轮编辑按钮 ────────────────────────── */
-.msg-user-row { display: flex; justify-content: flex-end; }
+/* flex-direction: column —— 气泡在上、消息时间在下，两者都靠右（align-items:
+   flex-end 让短气泡贴右；长气泡靠 100% 限宽在列内换行，不会溢出）。 */
+.msg-user-row { display: flex; flex-direction: column; align-items: flex-end; }
 /* max-width 从 82% 改为 100%：旧值会让用户气泡右缘永远够不到列右缘
    （差 18%），无法与输入框右缘对齐（2026-09 修复）。flex-end 已保证
    短气泡贴右；长气泡靠 100% 限宽在列内换行，不会溢出。 */

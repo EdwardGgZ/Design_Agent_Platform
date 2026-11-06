@@ -950,7 +950,7 @@ async def upload_doc(
         size=len(data),
         # Agent 解析后的预期产物路径（与源文件同目录、同名 .md）
         markdown_path=f"{REQ_DIR_NAME}/{Path(filename).stem}.md",
-        message="上传成功，Agent 将在对话中解析该文档",
+        message="上传成功，Agent 将在对话中解析该文件",
     )
 
 

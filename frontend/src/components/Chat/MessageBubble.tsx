@@ -115,6 +115,8 @@ export const MessageBubble = memo(function MessageBubble({
               多次无效，根因即此处）。 */}
           <Avatar variant="user" src={userAvatar} />
         </div>
+        {/* 消息时间：气泡外右下角（与助手消息时间对称） */}
+        <div className="msg-time">{formatMessageTime(message.createdAt)}</div>
       </div>
     );
   }

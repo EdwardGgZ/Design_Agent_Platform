@@ -23,7 +23,7 @@ import { useUiStore } from '../../store/uiStore';
 export const UPLOAD_TIP_LINES = [
   '1、文件大小<10MB',
   '2、请勿上传涉密文件',
-  '3、若需上传图片或文档内含有较多图片，选用多模态模型',
+  '3、若需上传图片或文件内含有较多图片，选用多模态模型',
 ] as const;
 
 /** 字节数 → 展示文案（附件卡副标题用，格式对齐原型 formatSize）。 */
@@ -108,7 +108,7 @@ export function DocChip({ filename, size, path = filename, onDelete, disabled }:
         onClick={onDelete}
         disabled={disabled}
         aria-label={`移除 ${filename}`}
-        title="移除该文档"
+        title="移除该文件"
       >
         <X size={13} strokeWidth={2.5} />
       </button>
@@ -119,7 +119,7 @@ export function DocChip({ filename, size, path = filename, onDelete, disabled }:
 /** 附件卡容器（横向排布、自动换行；无文件时返回 null）。 */
 export function DocChipList({ children }: { children: React.ReactNode }) {
   return (
-    <div className="flex flex-wrap gap-2" role="list" aria-label="已上传需求文档">
+    <div className="flex flex-wrap gap-2" role="list" aria-label="已上传需求文件">
       <ChipKeyframes />
       {children}
     </div>
@@ -127,9 +127,9 @@ export function DocChipList({ children }: { children: React.ReactNode }) {
 }
 
 /**
- * 「上传文档」按钮：有 sid → 上传并写入会话状态（随每次消息提交注入 Agent）；
+ * 「上传文件」按钮：有 sid → 上传并写入会话状态（随每次消息提交注入 Agent）；
  * 无 sid → 交给 onPickFile 暂存（StartView 建会话前）。
- * 外层 HoverTip 展示上传须知（大小 / 涉密 / 图片选 QWEN）：卡片走 Portal，
+ * 外层 HoverTip 展示上传须知（大小 / 涉密 / 图片选多模态）：卡片走 Portal，
  * 因为按钮所在的 .upload-wrap 与 .chat-input-box 都带 overflow:hidden；
  * 按钮上原有的原生 title 同时移除，避免与说明卡重叠出两层悬浮提示。
  */
@@ -191,10 +191,10 @@ export function UploadButton({
     const store = useConversationStore.getState();
     // 单文件保留原文案（信息最足）；多文件合并成一条，避免刷屏
     if (ok.length === 1 && failed.length === 0) {
-      store.addSystemMessage(sid, 'info', `需求文档「${ok[0]}」上传成功，Agent 将在对话中解析`);
+      store.addSystemMessage(sid, 'info', `文件「${ok[0]}」上传成功，Agent 将在对话中解析`);
     } else {
       if (ok.length > 0) {
-        store.addSystemMessage(sid, 'info', `已上传 ${ok.length} 个需求文档，Agent 将在对话中解析`);
+        store.addSystemMessage(sid, 'info', `已上传 ${ok.length} 个文件，Agent 将在对话中解析`);
       }
       if (failed.length > 0) {
         store.addSystemMessage(sid, 'error', `上传失败：${failed.join('；')}`);
@@ -222,7 +222,7 @@ export function UploadButton({
           disabled={uploading || disabled}
         >
           {uploading ? <Loader2 size={14} className="animate-spin" /> : <FileText size={14} />}
-          {uploading ? '上传中…' : '上传文档'}
+          {uploading ? '上传中…' : '上传文件'}
         </button>
       </div>
     </HoverTip>

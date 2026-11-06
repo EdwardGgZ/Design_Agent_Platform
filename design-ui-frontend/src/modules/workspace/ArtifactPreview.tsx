@@ -379,6 +379,9 @@ export function ArtifactPreview({
 }: ArtifactPreviewProps) {
   const playable = open && sid !== null && activeTurn !== null;
   const isVideo = mediaType.startsWith('video/');
+  // 全屏预览：点击工具栏「全屏」按钮让预览面板铺满整个视口，再点还原。
+  // 仅影响面板自身（position: fixed 脱离三栏布局），关闭面板时随组件卸载自动还原。
+  const [fullscreen, setFullscreen] = useState(false);
   // html 产物：面板加宽（wide），让等比缩放后的网页预览卡片更大
   const isHtml = mediaType.startsWith('text/html');
   // 收藏态派生自会话 store 的 savedTurns（数据源为后端轮次 saved_at）：
@@ -405,7 +408,7 @@ export function ArtifactPreview({
 
   return (
     <aside
-      className={`panel-preview${open ? ' expanded' : ''}${isHtml ? ' wide' : ''}`}
+      className={`panel-preview${open ? ' expanded' : ''}${isHtml ? ' wide' : ''}${fullscreen ? ' fullscreen' : ''}`}
       aria-label="产物预览面板"
     >
       <div className="video-preview">
@@ -426,6 +429,33 @@ export function ArtifactPreview({
             )}
           </div>
           <div className="video-preview-toolbar">
+            {playable && (
+              <button
+                type="button"
+                className={`btn-video-action${fullscreen ? ' active' : ''}`}
+                onClick={() => setFullscreen((v) => !v)}
+                aria-label={fullscreen ? '退出全屏' : '全屏预览'}
+                title={fullscreen ? '退出全屏' : '全屏预览'}
+              >
+                {/* 全屏/还原图标随状态切换：全屏时显示收缩图标，反之显示扩张图标 */}
+                {fullscreen ? (
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <polyline points="4 14 10 14 10 20" />
+                    <polyline points="20 10 14 10 14 4" />
+                    <line x1="14" y1="10" x2="21" y2="3" />
+                    <line x1="3" y1="21" x2="10" y2="14" />
+                  </svg>
+                ) : (
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <polyline points="15 3 21 3 21 9" />
+                    <polyline points="9 21 3 21 3 15" />
+                    <line x1="21" y1="3" x2="14" y2="10" />
+                    <line x1="3" y1="21" x2="10" y2="14" />
+                  </svg>
+                )}
+                <span className="action-text">{fullscreen ? '还原' : '全屏'}</span>
+              </button>
+            )}
             {playable && (
               <button
                 type="button"
