@@ -489,7 +489,17 @@ export function ArtifactPreview({
                 <span className="action-text">下载</span>
               </button>
             )}
-            <button type="button" className="btn-video-action" onClick={onClose} aria-label="收起预览">
+            <button
+              type="button"
+              className="btn-video-action"
+              onClick={() => {
+                // 全屏状态下点「收起」：先复位全屏，避免面板因 fullscreen
+                // 仍铺满视口却因 open=false 显示「暂无产物」且按钮失效。
+                setFullscreen(false);
+                onClose();
+              }}
+              aria-label="收起预览"
+            >
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                 <line x1="18" y1="6" x2="6" y2="18" />
                 <line x1="6" y1="6" x2="18" y2="18" />
