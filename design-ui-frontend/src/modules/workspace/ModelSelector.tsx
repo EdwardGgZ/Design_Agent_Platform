@@ -70,9 +70,11 @@ export function ModelSelector({ disabled, onRuntimeSwitch }: ModelSelectorProps)
   // 显示名统一经 modelDisplayLabel：多模态模型带「(多模态)」后缀
   // （与下拉项一致，避免选中项在按钮与列表里两种写法）
   const currentLabel = modelDisplayLabel(
-    modelOptions.find((o) => o.value === selectedModel)?.label ??
-      selectedModel ??
-      DEFAULT_MODEL_LABEL,
+    modelOptions.find((o) => o.value === selectedModel) ?? {
+      value: selectedModel,
+      label: selectedModel ?? DEFAULT_MODEL_LABEL,
+      description: '',
+    },
   );
 
   const handleSelect = (value: string | null) => {
@@ -158,7 +160,7 @@ export function ModelSelector({ disabled, onRuntimeSwitch }: ModelSelectorProps)
         ) : (
           modelOptions.map((option) => {
             // 多模态判据看模型名本身（value / label 后端同值），不依赖后缀
-            const multimodal = isMultimodalModel(option.value) || isMultimodalModel(option.label);
+            const multimodal = isMultimodalModel(option);
             // 差异化说明：按模型名查 MODEL_HINTS 表，未登记的模型不出提示
             const hint = modelHintFor(option.value) ?? modelHintFor(option.label);
             return (
@@ -175,7 +177,7 @@ export function ModelSelector({ disabled, onRuntimeSwitch }: ModelSelectorProps)
                 }}
               >
                 <span className="model-option-dot" />
-                <span className="model-option-label">{modelDisplayLabel(option.label)}</span>
+                <span className="model-option-label">{modelDisplayLabel(option)}</span>
                 {/* 悬停说明（纯 CSS 触发，见 demo.css .model-option-tip）：
                     常驻 DOM、hover 时浮出，避开额外状态与重渲染 */}
                 {hint && <span className="model-option-tip">{hint}</span>}

@@ -85,6 +85,8 @@ class ModelTypeInfo(BaseModel):
     label: str
     description: str = ""
     base_url: str | None = None
+    # 是否多模态（MODELS 的 multimodal 标记）：前端据此标「(多模态)」
+    multimodal: bool = False
 
 
 class TurnSubmitRequest(BaseModel):

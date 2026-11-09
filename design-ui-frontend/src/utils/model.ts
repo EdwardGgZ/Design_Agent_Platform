@@ -7,6 +7,8 @@ export interface ModelOption {
   value: string | null;
   label: string;
   description: string;
+  /** 是否多模态（后端 MODELS 的 multimodal 标记，经 /model-types 下发）。 */
+  multimodal?: boolean;
 }
 
 export const DEFAULT_MODEL_LABEL = 'DeepSeek V4 Flash';
@@ -20,13 +22,6 @@ export const OH_MODEL_OPTIONS: readonly ModelOption[] = [
   { value: 'deepseek-v4-flash', label: 'DeepSeek V4 Flash', description: 'DeepSeek V4 Flash（网关路由）' },
   { value: 'deepseek-v4-pro', label: 'DeepSeek V4 Pro', description: 'DeepSeek V4 Pro（网关路由）' },
 ];
-
-/**
- * 多模态模型名（下拉项需标注「(多模态)」并对悬停说明「可选图片」的模型）。
- * 名单来自 MODELS 注册表中的实际模型名；比对时统一 trim + 小写 + 去空白，
- * 容忍网关侧的大小写/空格书写差异（如 `qwen3.8-27b-ipe`）。
- */
-const MULTIMODAL_MODEL_NAMES = ['Qwen3.8-27B-IPE', 'Qwen3.8-27B'];
 
 /** 多模态模型在下拉项名称后的标注（前导空格是文案的一部分）。 */
 const MULTIMODAL_SUFFIX = ' (多模态)';
@@ -48,7 +43,7 @@ export function acceptForModel(modelName?: string | null): string {
  * MODELS 注册表前不会渲染，接入后自动生效，无需再改代码。
  */
 export const MODEL_HINTS: Record<string, string> = {
-  'deepseek-v4-flash': '文本模型，不支持图片输入，速度较快',
+  'deepseek-v4-flash': '文本模型，速度较快；图片由平台视觉模型解析',
   'glm-5.3-flash': '多模态模型，支持图片输入或需求书中含有大量图片的需求',
   'glm-5.1': '文本模型，适合稳定性优先、复杂 HTML 结构生成，不支持图片输入，长页面原型一致性更好',
 };
@@ -57,11 +52,9 @@ function normalizeModelName(name: string): string {
   return name.trim().toLowerCase().replace(/\s+/g, '');
 }
 
-/** 是否为多模态模型（按模型名精确匹配，不区分大小写）。 */
-export function isMultimodalModel(name: string | null | undefined): boolean {
-  if (!name) return false;
-  const normalized = normalizeModelName(name);
-  return MULTIMODAL_MODEL_NAMES.some((m) => normalizeModelName(m) === normalized);
+/** 是否为多模态模型（由后端 /model-types 的 multimodal 字段给出）。 */
+export function isMultimodalModel(option: Pick<ModelOption, 'multimodal'>): boolean {
+  return !!option.multimodal;
 }
 
 /**
@@ -77,14 +70,9 @@ export function modelHintFor(name: string | null | undefined): string | null {
   return hit ? hit[1] : null;
 }
 
-/**
- * 下拉展示用的模型名：多模态模型在原名后追加「(多模态)」。
- * 只影响显示态 —— 提交给后端的 `--model` / `/model` 仍是原始 value，
- * 已带后缀的入参不重复追加（避免「(多模态) (多模态)」）。
- */
-export function modelDisplayLabel(label: string): string {
-  if (!isMultimodalModel(label)) return label;
-  return label.endsWith(MULTIMODAL_SUFFIX.trim()) ? label : `${label}${MULTIMODAL_SUFFIX}`;
+/** 下拉展示名：多模态模型追加「(多模态)」；提交给后端的仍是原始 value。 */
+export function modelDisplayLabel(option: Pick<ModelOption, 'label' | 'multimodal'>): string {
+  return option.multimodal ? `${option.label}${MULTIMODAL_SUFFIX}` : option.label;
 }
 
 /**

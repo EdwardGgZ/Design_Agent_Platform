@@ -216,6 +216,7 @@ export const useUiStore = create<UiState>((set, get) => ({
           value: m.value,
           label: m.label,
           description: m.description,
+          multimodal: m.multimodal,
         }));
         // 持久化默认值不在新列表（模型下架/更名）时回退，保证后续 --model 注入有效
         const cur = get().defaultModel;

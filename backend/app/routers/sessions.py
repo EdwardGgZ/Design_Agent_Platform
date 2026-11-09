@@ -408,6 +408,7 @@ async def list_model_types() -> list[ModelTypeInfo]:
             label=e.name,
             description=f"网关模型：{e.name}",
             base_url=e.base_url or None,
+            multimodal=e.multimodal,
         )
         for e in settings.effective_models
     ]
@@ -907,10 +908,8 @@ async def upload_doc(
 
     filename = _safe_upload_name(file.filename or "document")
     ext = Path(filename).suffix.lower()
-    # 图片对所有主模型放行：多模态主模型直接看图；纯文本主模型由容器内配置的
-    # vision 模型（MODELS 中 multimodal=true 的条目）先把图片转成文字描述，再交给主模型。
-    # 不按 MODELS 注册表的 multimodal 标记裁剪 —— 否则纯文本模型下图片在上传
-    # 入口就被拦住，vision 兜底永远用不上（图片解析是平台级能力，不是模型能力）。
+    # 图片对所有主模型放行：多模态模型直接看图，其余由平台 .env 的 VISION_*
+    # 模型转成文字。图片解析是平台级能力，不在上传入口按模型裁剪。
     if not (is_supported(filename) or is_supported_image(filename)):
         raise HTTPException(
             status_code=400,

@@ -26,6 +26,8 @@ export interface ModelTypeInfo {
   value: string;
   label: string;
   description: string;
+  /** 是否多模态（MODELS 的 multimodal 标记）。 */
+  multimodal: boolean;
 }
 
 export interface Session {
