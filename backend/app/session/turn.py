@@ -11,12 +11,14 @@ mixin / 门面方法，运行时全部解析到组合后的 SessionSupervisor �
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 import re
 import time
 import uuid
 from dataclasses import dataclass
+from pathlib import Path
 
 log = logging.getLogger(__name__)
 from datetime import datetime, timezone
@@ -378,10 +380,39 @@ def _discard_pending_events(live: LiveSession) -> int:
         dropped += 1
     return dropped
 
+_MIME_BY_EXT = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+}
 
 class TurnHandler:
+        def _build_images(self, image_paths: list[str]) -> list[dict]:
+            """把图片路径列表读成 oh FrontendImageAttachment 列表。
+
+            每个元素形如 {"media_type": "...", "data": "<纯 base64>", "source_path": "..."}。
+            data 是纯 base64（不含 data: 前缀），oh 的 openai_client 会自行拼前缀。
+            未知格式 / 文件不存在的路径直接跳过，不阻塞主流程。
+            """
+            out = []
+            for p in image_paths:
+                path = Path(p)
+                media_type = _MIME_BY_EXT.get(path.suffix.lower())
+                if media_type is None or not path.is_file():
+                    continue
+                data = base64.b64encode(path.read_bytes()).decode("ascii")
+                out.append({
+                    "media_type": media_type,
+                    "data": data,
+                    "source_path": str(path),
+                })
+            return out
+
         async def _submit_oh_line(
-            self, live: LiveSession, text: str, *, kind: str, track: bool = True
+            self, live: LiveSession, text: str, *, kind: str, track: bool = True,
+            images: list[dict] | None = None,
         ) -> None:
             """向 oh 提交一行；track=True 时登记 line 状态。
 
@@ -398,7 +429,7 @@ class TurnHandler:
                 live._line_kind = kind
                 live._line_started_at = time.monotonic()
             try:
-                await adapter.submit_line(text)
+                await adapter.submit_line(text, images=images)
             except BaseException:
                 if track:
                     live._line_pending = False
@@ -833,6 +864,7 @@ class TurnHandler:
             db: AsyncSession,
             permission_mode: str | None = None,
             user_prompt: str | None = None,
+            images: list[str] | None = None,
         ) -> AsyncGenerator[dict[str, Any], None]:
             """运行一轮对话：submit_line → 流式事件 → turn_complete。
 
@@ -1205,7 +1237,8 @@ class TurnHandler:
                                 str(live.sid), "warning",
                                 f"[turn] 提交前丢弃残留事件 {dropped} 条（轮次={turn_index}）",
                             )
-                    await self._submit_oh_line(live, submit_text, kind="user")
+                    image_attachments = self._build_images(images or []) or None
+                    await self._submit_oh_line(live, submit_text, kind="user", images=image_attachments)
                     log.info(
                         "轮次已提交 (sid=%s 轮次=%d 字符数=%d line_seq=%d recovery=%s)",
                         live.sid, turn_index, len(submit_text), live._line_seq,
@@ -1649,7 +1682,7 @@ class TurnHandler:
                                 if session_busy_retries <= 1:
                                     await asyncio.sleep(0.2)
                                     await self._submit_oh_line(
-                                        live, submit_text, kind="user"
+                                        live, submit_text, kind="user", images=images
                                     )
                                     continue
                                 msg = "会话状态已重置，请重试"

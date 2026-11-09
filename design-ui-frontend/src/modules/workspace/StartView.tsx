@@ -87,7 +87,7 @@ export function StartView({
       >
         {/* 暂存的需求文档（无会话时先本地展示，建会话后自动上传） */}
         {pendingFiles.length > 0 && (
-          <div className="start-pending-docs" role="list" aria-label="待上传需求文档">
+          <div className="start-pending-docs" role="list" aria-label="待上传需求文件">
             <style>{`@keyframes oh-chip-in{from{opacity:0;transform:translateY(-6px) scale(.96)}to{opacity:1;transform:translateY(0) scale(1)}}`}</style>
             {pendingFiles.map((file, i) => (
               <DocChip
@@ -136,7 +136,7 @@ export function StartView({
       </form>
 
       {/* 固定免责提示：新建页没有消息流，同样常驻在输入框正下方 */}
-      <p className="ai-disclaimer">内容由AI生成，请自行核实后进行使用</p>
+      <p className="ai-disclaimer">内容由AI生成，请在核实后进行使用</p>
 
       {agent.examples && agent.examples.length > 0 && (
         <div className="start-examples" style={{ marginTop: 4 }}>

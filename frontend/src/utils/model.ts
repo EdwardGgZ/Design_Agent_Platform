@@ -31,6 +31,17 @@ const MULTIMODAL_MODEL_NAMES = ['Qwen3.8-27B-IPE', 'Qwen3.8-27B'];
 /** 多模态模型在下拉项名称后的标注（前导空格是文案的一部分）。 */
 const MULTIMODAL_SUFFIX = ' (多模态)';
 
+// 图片扩展名（多模态模型额外放行）
+export const IMAGE_EXTS = '.jpg,.jpeg,.png,.webp,.gif';
+// 文档扩展名（所有模型均支持，html 必须在内）
+export const DOC_EXTS = '.pdf,.docx,.pptx,.html,.md,.txt';
+
+// 按当前模型返回文件选择器的 accept 字符串
+export function acceptForModel(modelName: string | null | undefined): string {
+  return isMultimodalModel(modelName)
+    ? `${DOC_EXTS},${IMAGE_EXTS}`
+    : DOC_EXTS;
+}
 /**
  * 每个模型的固定说明文案，悬停下拉项时浮出。
  * 键为模型名（比对时统一小写去空白，容忍网关侧书写差异）。

@@ -1,12 +1,14 @@
 // 平台顶栏（依据「饺小创 Dumpling Work」HTML 顶部导航栏视觉）。
-// 本工程是单能力域的独立前端：左上角 logo 是**纯展示标识**，不渲染「返回首页」
-// 图标、也不绑定任何跳转（没有主前端的那个主页可回）；模块名面包屑由路由派生。
+// 本工程是单能力域的独立前端：左上角 logo 可点击 —— 在工作台根（/ui）显示品牌
+// logo（纯展示），进入会话详情（/ui/:sid）或其它子页后显示「房子」返回图标，
+// 点击返回工作台首页 /ui（单能力域应用的「首页」）。模块名面包屑由路由派生。
 // 右侧只有一个动作按钮，在个人空间页会切换成「返回工作台」—— 见下方
-// isPlatformPage 处的说明，那是该页唯一的出口。
+// isPlatformPage 处的说明。
 // 样式从 styles/demo.css 迁出至本文件同级 AppHeader.css，便于维护。
 //
-// 离开守卫：在能力域工作台且当前会话 live 时，点击「个人空间」会中止会话 ——
-// 先弹「确认中止会话」确认框（UI 照搬「确认弹窗中止会话.html」），确认后才跳转。
+// 离开守卫：在能力域工作台且当前会话 live 时，点击「个人空间」/ 返回工作台会
+// 中止会话 —— 先弹「确认中止会话」确认框（UI 照搬「确认弹窗中止会话.html」），
+// 确认后才跳转。
 
 import { useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
@@ -15,7 +17,7 @@ import { getAgentByRoute, stripBasePath } from '../platform/registry';
 import { SessionLeaveConfirm } from '../components/Common/SessionLeaveConfirm';
 import { useConversationStore } from '../store/conversationStore';
 import { useSessionStore } from '../store/sessionStore';
-import { BackIcon } from './icons';
+import { BackIcon, HomeIcon } from './icons';
 import './AppHeader.css';
 
 /** 平台级页面（非能力域）的面包屑名。 */
@@ -45,6 +47,9 @@ export function AppHeader() {
   const pathname = stripBasePath(rawPathname);
   const agentHere = getAgentByRoute(pathname);
   const moduleName = agentHere?.title ?? PLATFORM_PAGE_NAMES[pathname];
+  // 是否处于工作台根（/ui）：根路径显示品牌 logo（纯展示），子页（会话详情等）
+  // 显示「房子」返回图标，点击返回工作台首页 /ui。
+  const isHome = pathname === HOME_ROUTE;
 
   // 当前会话正在生成（轮次执行中）且正处于能力域工作台时，离开需确认「中止会话」；
   // 空闲会话直接跳转不打扰
@@ -55,8 +60,8 @@ export function AppHeader() {
   const needLeaveConfirm = !!agentHere && isGenerating;
 
   // 平台级页面（个人空间）判定，驱动右侧按钮的形态切换。工作台（/ui）是本应用
-  // 的根，没有上一层可回；而移除「返回我的主页」后 logo 成了纯展示 ——
-  // 不给这个出口的话，进了个人空间就只能按浏览器后退键。
+  // 的根；进入个人空间后，右侧按钮切换为「返回工作台」，与左上角 logo 的返回
+  // 入口一起保证每个页面都有明确的离场出口。
   const isPlatformPage = pathname === '/space';
 
   // 待跳转目标（确认后执行）
@@ -73,12 +78,22 @@ export function AppHeader() {
     <header className="app-header">
       <div className="header-left">
 
-        {/* 纯展示标识：单能力域独立前端没有主页可返回，故不渲染
-            「返回首页」图标、也不绑定 onClick —— 与主前端（frontend/）的
-            可点 logo 是有意为之的差异。 */}
-        <div className="header-logo">
-          <div className="header-logo-icon is-home">
-            <img src={`${import.meta.env.BASE_URL}jtyh.png`} className="header-logo-img" alt="AI设计" />
+        {/* 左上角 logo：工作台根（/ui）纯展示；子页（会话详情 /ui/:sid）显示房子
+            图标并可点击返回工作台首页 /ui（单能力域应用的「首页」）。与主前端
+            （frontend/）的可点 logo 语义对齐 —— 那里是返回主页卡片页，这里是
+            返回唯一能力域的工作台根。 */}
+        <div
+          className="header-logo"
+          onClick={() => go(HOME_ROUTE)}
+          title={isHome ? undefined : '返回工作台'}
+          role={isHome ? undefined : 'button'}
+        >
+          <div className={`header-logo-icon${isHome ? ' is-home' : ''}`}>
+            {isHome ? (
+              <img src={`${import.meta.env.BASE_URL}jtyh.png`} className="header-logo-img" alt="AI设计" />
+            ) : (
+              <HomeIcon />
+            )}
           </div>
           <div className="header-logo-text">
             <span className="header-logo-name">AI设计</span>
@@ -91,9 +106,9 @@ export function AppHeader() {
         </div>
       </div>
       {/* 右侧唯一动作按钮：在工作台是「个人空间」入口，在个人空间页则**变成**
-          「返回工作台」—— 后者是本应用唯一能离开个人空间的路（logo 是纯展示、
-          工作台没有上一层）。不并排放两个按钮：那会在每个页面上留一个死控件
-          （在个人空间上「个人空间」本身就是死控件）。 */}
+          「返回工作台」—— 与左上角 logo 的「返回工作台」入口语义一致，只是位置
+          不同（logo 仅会话详情等子页显示返回图标）。不并排放两个按钮：那会在
+          每个页面上留一个死控件（在个人空间上「个人空间」本身就是死控件）。 */}
       <button
         type="button"
         className="header-library-btn"

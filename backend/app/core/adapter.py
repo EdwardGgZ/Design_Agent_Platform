@@ -107,8 +107,12 @@ class ProtocolAdapter:
         """写入裸 JSON 到 stdin。"""
         await self._process.write_line(request.model_dump_json(exclude_none=True))
 
-    async def submit_line(self, line: str) -> None:
-        await self._write(FrontendRequest(type="submit_line", line=line))
+    async def submit_line(self, line: str, images: list[dict] | None = None) -> None:
+        await self._write(FrontendRequest(
+            type="submit_line",
+            line=line,
+            images=images or [],
+        ))
 
     async def interrupt(self) -> None:
         await self._write(FrontendRequest(type="interrupt"))

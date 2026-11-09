@@ -31,6 +31,9 @@ class ModelEntry(BaseModel):
     base_url: str = ""
     api_key: str = ""
     api_format: str = "openai"
+    # 多模态标记：为 True 时该模型可直接读图，允许上传图片附件
+    # （图片经 FrontendImageAttachment 以 base64 塞进消息，不走 read-document）。
+    multimodal: bool = False
 
 
 class Settings(BaseSettings):

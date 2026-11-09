@@ -33,6 +33,13 @@ log = logging.getLogger(__name__)
 # 支持的文档扩展名（read-document 技能可解析的类型；txt/html/md 为纯文本可直接读取）
 SUPPORTED_DOC_EXTS = (".pdf", ".docx", ".pptx", ".html", ".md", ".txt")
 
+# 图片扩展名（多模态模型额外放行）
+SUPPORTED_IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".gif")
+
+
+def is_supported_image(filename: str) -> bool:
+    return Path(filename).suffix.lower() in SUPPORTED_IMAGE_EXTS
+
 # 需求文档目录名（纯 ASCII，避免路径中文问题）。真实目录位于工作区外的
 # module 级：{workspace_root}/{module}/{REQ_DIR_NAME}/{sid}/
 REQ_DIR_NAME = "requirement-docs"

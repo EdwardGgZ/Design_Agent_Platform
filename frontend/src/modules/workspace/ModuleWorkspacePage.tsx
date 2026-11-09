@@ -172,7 +172,7 @@ function UploadedDocsBar({ sid }: { sid: string }) {
       //   输入文字自身带 14px 顶部 padding，总空隙约 18px）
       className="flex flex-wrap gap-2"
       role="list"
-      aria-label="已上传需求文档"
+      aria-label="已上传需求文件"
       style={{ margin: '12px 16px 4px' }}
     >
       <style>{`@keyframes oh-chip-in{from{opacity:0;transform:translateY(-6px) scale(.96)}to{opacity:1;transform:translateY(0) scale(1)}}`}</style>
@@ -397,7 +397,7 @@ export function ModuleWorkspacePage() {
       // 失败（catch 后提示），Promise 恒 resolve，不会卡住首条消息。
       useConversationStore
         .getState()
-        .addSystemMessage(pendingFirst.sid, 'info', '正在上传需求文档，完成后自动发送消息…');
+        .addSystemMessage(pendingFirst.sid, 'info', '正在上传文件，完成后自动发送消息…');
       void uploads.then(() => {
         // 等待期间用户已切走该会话：不再补发（与 pendingFirst 的 sid 守卫一致）
         if (useSessionStore.getState().currentId !== pendingFirst.sid) return;
@@ -579,13 +579,13 @@ export function ModuleWorkspacePage() {
               s.addSystemMessage(
                 newSid,
                 'info',
-                `需求文档「${doc.filename}」上传成功，Agent 将在对话中解析`,
+                `文件「${doc.filename}」上传成功，Agent 将在对话中解析`,
               );
             } catch (err) {
               // 展示后端 detail（如「当前正在处理对话轮次」/「会话未活跃」），
               // 不再吞成无信息量的「上传失败」
               const detail =
-                (await extractErrorDetail(err)) ?? `需求文档「${file.name}」上传失败`;
+                (await extractErrorDetail(err)) ?? `文件「${file.name}」上传失败`;
               useConversationStore.getState().addSystemMessage(newSid, 'error', detail);
             }
           }),

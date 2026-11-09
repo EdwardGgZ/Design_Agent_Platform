@@ -74,13 +74,15 @@
   display: flex;
   align-items: center;
   gap: 14px;
+  cursor: pointer;
   padding: 0;
   background: transparent;
   border-radius: 0;
 }
-/* 本应用（/ui_agent/）的 logo 是纯展示标识：单能力域独立前端没有主页可返回，
-   故不设 cursor: pointer、也没有悬停反馈。主前端（frontend/）的 logo 可点回首页，
-   那一侧的 .header-logo 保留 pointer 与 :hover —— 两边是有意为之的差异。 */
+.header-logo:hover .header-logo-icon {
+  transform: scale(1.05);
+  border-color: #1B5BA8;
+}
 
 /* 品牌 logo 图标（等同 HTML .brand-logo：44x44 裸饺子 SVG，无背景边框） */
 .header-logo-icon {
@@ -108,8 +110,16 @@
   display: block;
 }
 
-/* logo 在上浮动画（原「可点击返回首页」的暗示）已随入口一起移除，
-   这里只剩静态图片本身。 */
+/* 返回态（非工作台根，如会话详情 /ui/:sid）：logo 显示「房子」返回图标，
+   悬停时轻微上浮，强化「可点击返回工作台首页」的暗示（与主前端一致）。 */
+.header-logo-icon:not(.is-home) svg {
+  width: 30px;
+  height: 30px;
+  transition: transform 0.25s ease;
+}
+.header-logo:hover .header-logo-icon:not(.is-home) svg {
+  transform: translateY(-2px);
+}
 
 /* 品牌文字（等同 HTML .brand-text + .brand-name + .brand-ename） */
 .header-logo-text {

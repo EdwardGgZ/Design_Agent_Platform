@@ -16,6 +16,7 @@ import { AssistantBody, ThinkBlock, useThinkSegments } from './AssistantStream';
 import { Avatar } from './Avatar';
 import { QuestionCard } from './QuestionCard';
 import { ApprovalCard } from './ApprovalCard';
+import { formatMessageTime } from '../../utils/format';
 
 const SYSTEM_META = {
   info: { Icon: Info, className: 'text-accent' },
@@ -114,6 +115,8 @@ export const MessageBubble = memo(function MessageBubble({
               多次无效，根因即此处）。 */}
           <Avatar variant="user" src={userAvatar} />
         </div>
+        {/* 消息时间：气泡外右下角（与助手消息时间对称） */}
+        <div className="msg-time">{formatMessageTime(message.createdAt)}</div>
       </div>
     );
   }
@@ -160,6 +163,10 @@ export const MessageBubble = memo(function MessageBubble({
               />
             )}
           </div>
+          {/* 消息时间：气泡外右下角（流式期间不显示，完成后回显） */}
+          {!message.streaming && (
+            <div className="msg-time">{formatMessageTime(message.createdAt)}</div>
+          )}
         </div>
       )}
     </div>
