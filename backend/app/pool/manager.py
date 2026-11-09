@@ -347,20 +347,21 @@ class WarmPool:
         ):
             if os.environ.get(key):
                 env_list.append(f"{key}={os.environ[key]}")
-        # 多模态 vision 模型（图片解析）透传：主模型不支持读图时，容器内 oh 用
-        # 这组变量配置的模型把用户上传图片转成文字（OpenHarness
-        # config/settings.py::VisionModelConfig.from_env + ui/runtime.py
-        # ::_resolve_vision_config 的 env 兜底）。**不写容器 settings.json** ——
-        # 网关/模型唯一事实源仍是 profiles，vision 只做旁路兜底。
-        # 容器 Env 是整体替换镜像 ENV，必须在这里显式注入；`_start_oh` 用
-        # os.environ.copy() 起 oh 子进程，故变量会再透传一层到 oh。
-        for key in (
-            "OPENHARNESS_VISION_MODEL",
-            "OPENHARNESS_VISION_BASE_URL",
-            "OPENHARNESS_VISION_API_KEY",
-        ):
-            if os.environ.get(key):
-                env_list.append(f"{key}={os.environ[key]}")
+
+        # vision 模型：平台侧配置 VISION_*，以 oh 原生变量名注入池容器，
+        # 最终写进容器 settings.json 的 vision 块。
+        vision_env = {
+            "OPENHARNESS_VISION_MODEL": settings.vision_model,
+            "OPENHARNESS_VISION_BASE_URL": settings.vision_base_url,
+            "OPENHARNESS_VISION_API_KEY": (
+                settings.vision_api_key.get_secret_value()
+                if settings.vision_api_key
+                else ""
+            ),
+        }
+        for key, value in vision_env.items():
+            if value:
+                env_list.append(f"{key}={value}")
 
         container_config: dict[str, Any] = {
             "Cmd": ["-m", "app.pool.agent"],

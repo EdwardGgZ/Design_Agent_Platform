@@ -1179,14 +1179,8 @@ def _build_ws_app() -> FastAPI:
 # ── 内网部署：禁止智能体访问外网 ────────────────────────────────────────
 # 池容器内的 oh 同时具备 shell 与联网工具，内网生产环境必须封禁其出网能力：
 # 否则模型可经 web_fetch / curl / pip install 等把会话内容带出内网。
-# 清单与 ppt_agent 的 .openharness/settings.json 对齐（工具层禁联网类工具，
-# 命令层禁常见出网命令），两处行为一致便于统一运维。
-#
-# image_to_text 默认放行（不在清单内）：它调用的是平台配置的**内网**多模态
-# gateway（容器 settings.json / OPENHARNESS_VISION_* 的 base_url），不是外网
-# 服务，禁掉会让纯文本主模型既无法主动解析图片、也让图片预处理后的二次追问
-# 失效。禁外网的目标是阻止数据出网，由 denied_commands 的 curl/wget 等命令
-# 规则与 vision base_url 的内网指向保证。
+# 禁网清单，与 ppt_agent 的 .openharness/settings.json 对齐。
+# image_to_text 不在其中：它只访问平台配置的内网 vision 网关，属于看图能力。
 _DENIED_TOOLS = [
     "web_fetch",
     "web_search",
@@ -1194,8 +1188,7 @@ _DENIED_TOOLS = [
     "remote_trigger",
 ]
 
-# 无论禁网规则如何合并都必须放行的工具：图片解析（vision）后续在所有部署中
-# 都会配置成内网网关，禁掉它等于砍掉纯文本模型的看图能力。
+# 合并规则时始终剔除的工具（容器复用会带着上一轮写入的旧规则）
 _ALWAYS_ALLOWED_TOOLS = frozenset({
     "image_to_text",
 })
@@ -1252,15 +1245,12 @@ def _apply_network_deny(cfg: dict) -> None:
     if flag in ("false", "0", "no", "off"):
         return
     perm = cfg.setdefault("permission", {})
-    # dict.fromkeys 去重且保持原顺序：保留容器内手工追加的规则，只补缺失项。
-    # 同时剔除「永远放行」的项：容器复用 / 旧版本写入的历史规则里仍留着的
-    # image_to_text 会在合并后继续生效（denied 优先），导致图片解析工具被禁用。
-    merged_denied = [
+    # 去重保留手工规则，并剔除必须放行的工具（旧规则里可能残留）
+    perm["denied_tools"] = [
         tool
         for tool in dict.fromkeys([*(perm.get("denied_tools") or []), *_DENIED_TOOLS])
         if tool not in _ALWAYS_ALLOWED_TOOLS
     ]
-    perm["denied_tools"] = merged_denied
     perm["denied_commands"] = list(
         dict.fromkeys([*(perm.get("denied_commands") or []), *_DENIED_COMMANDS])
     )
@@ -1464,6 +1454,20 @@ def _write_oh_settings(
     # 即便网关未就绪、容器只是裸跑，也不应带出网能力。
     _apply_network_deny(cfg)
 
+    # 多模态 vision 模型：写进 settings.json 的 vision 块（oh 的正式字段），
+    # 值来自 .env 的 VISION_*，由 manager 注入为 OPENHARNESS_VISION_*。
+    vision_model = (os.getenv("OPENHARNESS_VISION_MODEL") or "").strip()
+    vision_api_key = (os.getenv("OPENHARNESS_VISION_API_KEY") or "").strip()
+    if vision_model and vision_api_key:
+        cfg["vision"] = {
+            "model": vision_model,
+            "api_key": vision_api_key,
+            "base_url": (os.getenv("OPENHARNESS_VISION_BASE_URL") or "").strip().rstrip("/"),
+        }
+    else:
+        # 配置撤掉后清键，避免复用的容器沿用旧网关
+        cfg.pop("vision", None)
+
     # 兼容模式下网关不齐时完全不写文件（保持 oh 自身默认，与旧行为一致）；
     # settings 模式则无论如何都要写入 —— timeout/上下文窗口/禁网规则必须落盘，
     # 「有哪些模型」由注册表决定，不再依赖 env 网关是否齐全。
@@ -1518,6 +1522,12 @@ def _write_oh_settings(
     cfg.setdefault("permission", {})["mode"] = "full_auto"
     try:
         cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+        # 收紧权限：settings.json 含 profiles.api_key 与 vision.api_key（明文），
+        # 不应给同容器内的其他进程组可读。与 credentials.json 的 0o600 对齐。
+        try:
+            os.chmod(cfg_path, 0o600)
+        except OSError as exc:  # 非 POSIX 文件系统：只告警，不影响主流程
+            logger.warning("设置 settings.json 权限失败：%s", exc)
         logger.info(
             "已写入 oh settings.json（模式=%s 网关=%s 模型=%s）",
             "settings" if entries else "env",

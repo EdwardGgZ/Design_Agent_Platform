@@ -908,7 +908,7 @@ async def upload_doc(
     filename = _safe_upload_name(file.filename or "document")
     ext = Path(filename).suffix.lower()
     # 图片对所有主模型放行：多模态主模型直接看图；纯文本主模型由容器内配置的
-    # vision 模型（OPENHARNESS_VISION_*）先把图片转成文字描述，再交给主模型。
+    # vision 模型（MODELS 中 multimodal=true 的条目）先把图片转成文字描述，再交给主模型。
     # 不按 MODELS 注册表的 multimodal 标记裁剪 —— 否则纯文本模型下图片在上传
     # 入口就被拦住，vision 兜底永远用不上（图片解析是平台级能力，不是模型能力）。
     if not (is_supported(filename) or is_supported_image(filename)):
