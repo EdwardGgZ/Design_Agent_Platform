@@ -23,7 +23,7 @@ import { useUiStore } from '../../store/uiStore';
 export const UPLOAD_TIP_LINES = [
   '1、文件大小<10MB',
   '2、请勿上传涉密文件',
-  '3、若需上传图片或文件内含有较多图片，选用多模态模型',
+  '3、图片（jpg/png/webp/gif）：多模态模型直接识别，其他模型由平台视觉模型解析',
 ] as const;
 
 /** 字节数 → 展示文案（附件卡副标题用，格式对齐原型 formatSize）。 */

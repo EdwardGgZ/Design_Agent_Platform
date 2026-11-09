@@ -264,6 +264,22 @@ class Settings(BaseSettings):
             return []
         return v
 
+    # ── 多模态（vision）图片解析 ──
+    # 用户上传的图片走 requirement-docs 文件通道（见 core/document_parser.py 的
+    # SUPPORTED_IMAGE_EXTS），由 oh 读成 ImageBlock 送进对话：
+    #   - 主模型带 multimodal 标记 → 模型直接看图；
+    #   - 纯文本主模型 → oh 用下面配置的 vision 模型把图片转成文字再交给主模型
+    #     （OpenHarness image_to_text / _preprocess_images_in_messages）。
+    # 配置方式（方案 A，纯 env）：backend 把 OPENHARNESS_VISION_MODEL /
+    # _BASE_URL / _API_KEY 透传给池容器，oh 的 VisionModelConfig.from_env()
+    # 读取；**不写**容器 settings.json，避免与网关唯一事实源（profiles）
+    # 混在一起。model 与 api_key 必须同时非空才生效，base_url 留空走默认端点。
+    # 注意：这些是 oh 侧变量名，字段名仅用于文档/校验，实际透传在
+    # app/pool/manager.py（容器 Env 整体替换镜像 ENV，必须显式注入）。
+    vision_model: str = ""
+    vision_base_url: str = ""
+    vision_api_key: SecretStr | None = None
+
     # --- CORS ---
     cors_origins: str = ""
 

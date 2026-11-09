@@ -106,6 +106,17 @@ services:
       - OPENHARNESS_TIMEOUT=${OPENHARNESS_TIMEOUT:-}
       - OPENHARNESS_CONTEXT_WINDOW_TOKENS=${OPENHARNESS_CONTEXT_WINDOW_TOKENS:-}
       - OPENHARNESS_AUTO_COMPACT_THRESHOLD_TOKENS=${OPENHARNESS_AUTO_COMPACT_THRESHOLD_TOKENS:-}
+      # 多模态 vision 模型（图片解析）：主模型不支持读图时，容器内 oh 用这里
+      # 配置的模型把用户上传的图片转成文字描述。由 backend 透传进池容器
+      # （见 app/pool/manager.py），不写入容器 settings.json。
+      # model 与 api_key 必须同时配置才生效；base_url 指向**内网** OpenAI 兼容
+      # 网关（留空会走默认外网端点，内网部署务必显式填写）。
+      # 例：OPENHARNESS_VISION_MODEL=qwen2.5-vl-72b-instruct
+      #     OPENHARNESS_VISION_BASE_URL=http://llm-gateway:8000/v1
+      #     OPENHARNESS_VISION_API_KEY=sk-xxx
+      - OPENHARNESS_VISION_MODEL=${OPENHARNESS_VISION_MODEL:-}
+      - OPENHARNESS_VISION_BASE_URL=${OPENHARNESS_VISION_BASE_URL:-}
+      - OPENHARNESS_VISION_API_KEY=${OPENHARNESS_VISION_API_KEY:-}
       # 预暖池（启动时预热 WARM_POOL_SIZE 个容器，最大并发 = 池大小）
       - SESSION_IMAGE=${SESSION_IMAGE:-design-agent-platform:latest}
       - WARM_POOL_SIZE=${WARM_POOL_SIZE:-3}

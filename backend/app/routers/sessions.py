@@ -907,14 +907,17 @@ async def upload_doc(
 
     filename = _safe_upload_name(file.filename or "document")
     ext = Path(filename).suffix.lower()
-    model_name = _model_arg(live.extra_args or [])
-    entry = settings.get_model(model_name) if model_name else None
-    allow_image = bool(entry and entry.multimodal)
-
-    if not (is_supported(filename) or (allow_image and is_supported_image(filename))):
+    # 图片对所有主模型放行：多模态主模型直接看图；纯文本主模型由容器内配置的
+    # vision 模型（OPENHARNESS_VISION_*）先把图片转成文字描述，再交给主模型。
+    # 不按 MODELS 注册表的 multimodal 标记裁剪 —— 否则纯文本模型下图片在上传
+    # 入口就被拦住，vision 兜底永远用不上（图片解析是平台级能力，不是模型能力）。
+    if not (is_supported(filename) or is_supported_image(filename)):
         raise HTTPException(
             status_code=400,
-            detail=f"不支持的文件类型：{ext or '(无扩展名)'}；支持 pdf / docx / pptx / html / md / txt",
+            detail=(
+                f"不支持的文件类型：{ext or '(无扩展名)'}；"
+                "支持 pdf / docx / pptx / html / md / txt 与 jpg / png / webp / gif"
+            ),
         )
     data = await file.read(MAX_UPLOAD_SIZE + 1)
     if len(data) > MAX_UPLOAD_SIZE:

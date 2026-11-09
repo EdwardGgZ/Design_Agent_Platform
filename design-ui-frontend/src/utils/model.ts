@@ -36,11 +36,13 @@ export const IMAGE_EXTS = '.jpg,.jpeg,.png,.webp,.gif';
 // 文档扩展名（所有模型均支持，html 必须在内）
 export const DOC_EXTS = '.pdf,.docx,.pptx,.html,.md,.txt';
 
-// 按当前模型返回文件选择器的 accept 字符串
-export function acceptForModel(modelName: string | null | undefined): string {
-  return isMultimodalModel(modelName)
-    ? `${DOC_EXTS},${IMAGE_EXTS}`
-    : DOC_EXTS;
+// 按当前模型返回文件选择器的 accept 字符串。
+// 图片对所有主模型放开：主模型是多模态时直接看图；纯文本主模型由容器内配置的
+// vision 模型（OPENHARNESS_VISION_*）先把图片转成文字描述，再交给主模型。
+// isMultimodalModel 仍用于下拉项标注「(多模态)」与悬停说明。
+export function acceptForModel(modelName?: string | null): string {
+  void modelName; // 参数保留给调用方语义，当前不再按模型裁剪
+  return `${DOC_EXTS},${IMAGE_EXTS}`;
 }
 /**
  * 每个模型的固定说明文案，悬停下拉项时浮出。

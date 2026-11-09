@@ -1181,13 +1181,24 @@ def _build_ws_app() -> FastAPI:
 # 否则模型可经 web_fetch / curl / pip install 等把会话内容带出内网。
 # 清单与 ppt_agent 的 .openharness/settings.json 对齐（工具层禁联网类工具，
 # 命令层禁常见出网命令），两处行为一致便于统一运维。
+#
+# image_to_text 默认放行（不在清单内）：它调用的是平台配置的**内网**多模态
+# gateway（容器 settings.json / OPENHARNESS_VISION_* 的 base_url），不是外网
+# 服务，禁掉会让纯文本主模型既无法主动解析图片、也让图片预处理后的二次追问
+# 失效。禁外网的目标是阻止数据出网，由 denied_commands 的 curl/wget 等命令
+# 规则与 vision base_url 的内网指向保证。
 _DENIED_TOOLS = [
     "web_fetch",
     "web_search",
-    "image_to_text",
     "image_generation",
     "remote_trigger",
 ]
+
+# 无论禁网规则如何合并都必须放行的工具：图片解析（vision）后续在所有部署中
+# 都会配置成内网网关，禁掉它等于砍掉纯文本模型的看图能力。
+_ALWAYS_ALLOWED_TOOLS = frozenset({
+    "image_to_text",
+})
 
 _DENIED_COMMANDS = [
     "*web_to_md*",
@@ -1241,8 +1252,15 @@ def _apply_network_deny(cfg: dict) -> None:
     if flag in ("false", "0", "no", "off"):
         return
     perm = cfg.setdefault("permission", {})
-    # dict.fromkeys 去重且保持原顺序：保留容器内手工追加的规则，只补缺失项
-    perm["denied_tools"] = list(dict.fromkeys([*(perm.get("denied_tools") or []), *_DENIED_TOOLS]))
+    # dict.fromkeys 去重且保持原顺序：保留容器内手工追加的规则，只补缺失项。
+    # 同时剔除「永远放行」的项：容器复用 / 旧版本写入的历史规则里仍留着的
+    # image_to_text 会在合并后继续生效（denied 优先），导致图片解析工具被禁用。
+    merged_denied = [
+        tool
+        for tool in dict.fromkeys([*(perm.get("denied_tools") or []), *_DENIED_TOOLS])
+        if tool not in _ALWAYS_ALLOWED_TOOLS
+    ]
+    perm["denied_tools"] = merged_denied
     perm["denied_commands"] = list(
         dict.fromkeys([*(perm.get("denied_commands") or []), *_DENIED_COMMANDS])
     )
