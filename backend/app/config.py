@@ -35,6 +35,9 @@ class ModelEntry(BaseModel):
     # 直接送进对话）。图片解析用的 vision 模型是平台级旁路配置，见下方
     # vision_model —— 与 MODELS 注册表、前端模型下拉无关。
     multimodal: bool = False
+    # 模型说明文案：前端下拉项 hover 提示直接取此值，随 MODELS 注册表
+    # 经 /model-types 下发；测试/正式环境各自 .env 配置，前端无需改代码。
+    description: str = ""
 
 
 class Settings(BaseSettings):

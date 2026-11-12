@@ -6,6 +6,7 @@ import logging
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from app.config import settings
 from app.observability.logging import configure_logging
@@ -156,6 +157,18 @@ async def user_identity_middleware(request: Request, call_next):
     request.state.user_name = request.headers.get("X-User-Name", "")
     request.state.linked_org_name = request.headers.get("X-Linked-Org-Name", "")
     return await call_next(request)
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception):
+    """兜底所有未捕获异常：面向用户只回中文 500，不暴露英文堆栈/内部错误。
+
+    FastAPI 默认会给「Internal Server Error」英文 body；容器侧英文错误体
+    （如 RuntimeError 携带的英文响应）一旦冒泡也会落到这里。统一转中文，
+    原始异常只进日志，保证前端永远不会看到英文报错。
+    """
+    logger.exception("未处理异常 (path=%s): %s", request.url.path, exc)
+    return JSONResponse(status_code=500, content={"detail": "模型异常，请稍后重试"})
 
 
 # 挂载共用路由

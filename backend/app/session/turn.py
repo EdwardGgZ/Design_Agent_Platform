@@ -824,7 +824,7 @@ class TurnHandler:
                 log.exception("模型切换重建失败 (sid=%s)", live.sid)
                 yield {
                     "type": "system",
-                    "message": f"模型已保存为 {name}，但进程重建失败（{exc}）。请刷新页面重连。",
+                    "message": f"模型已保存为 {name}，但进程重建失败，请刷新页面重连",
                 }
     
         @staticmethod
@@ -1805,7 +1805,7 @@ class TurnHandler:
                     f"[turn] 轮次失败 轮次={turn_index}: 后端桥接断开 — {exc}",
                 )
                 await self._finalize_turn(
-                    live, turn, db, TurnStatus.FAILED, f"后端桥接断开：{exc}"
+                    live, turn, db, TurnStatus.FAILED, "后端桥接断开，请重新发送消息"
                 )
                 await self._handle_crash(live)
                 yield {

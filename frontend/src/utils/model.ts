@@ -36,38 +36,9 @@ export function acceptForModel(modelName?: string | null): string {
   void modelName;
   return `${DOC_EXTS},${IMAGE_EXTS}`;
 }
-/**
- * 每个模型的固定说明文案，悬停下拉项时浮出。
- * 键为模型名（比对时统一小写去空白，容忍网关侧书写差异）。
- * GLM 两条为规则 5（接入 GLM）预留：模型未出现在 OH_MODEL_OPTIONS /
- * MODELS 注册表前不会渲染，接入后自动生效，无需再改代码。
- */
-export const MODEL_HINTS: Record<string, string> = {
-  'deepseek-v4-flash': '文本模型，速度较快；图片由平台视觉模型解析',
-  'glm-5.3-flash': '多模态模型，支持图片输入或需求书中含有大量图片的需求',
-  'glm-5.1': '文本模型，适合稳定性优先、复杂 HTML 结构生成，不支持图片输入，长页面原型一致性更好',
-};
-
-function normalizeModelName(name: string): string {
-  return name.trim().toLowerCase().replace(/\s+/g, '');
-}
-
 /** 是否为多模态模型（由后端 /model-types 的 multimodal 字段给出）。 */
 export function isMultimodalModel(option: Pick<ModelOption, 'multimodal'>): boolean {
   return !!option.multimodal;
-}
-
-/**
- * 取模型对应的说明文案；未登记的模型返回 null（下拉项不显示提示）。
- * 与 MODEL_HINTS 的键做归一化比对，模型名大小写/空格不影响命中。
- */
-export function modelHintFor(name: string | null | undefined): string | null {
-  if (!name) return null;
-  const normalized = normalizeModelName(name);
-  const hit = Object.entries(MODEL_HINTS).find(
-    ([key]) => normalizeModelName(key) === normalized,
-  );
-  return hit ? hit[1] : null;
 }
 
 /** 下拉展示名：多模态模型追加「(多模态)」；提交给后端的仍是原始 value。 */

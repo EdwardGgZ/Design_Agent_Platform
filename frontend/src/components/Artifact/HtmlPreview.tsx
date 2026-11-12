@@ -71,6 +71,8 @@ const STAGE_PAD = 18;
 const ZOOM_STEP = 0.1;
 const ZOOM_MIN = 0.2;
 const ZOOM_MAX = 4;
+/** 自动适配缩放上限（120%）：全屏/宽视口下不再无脑铺满放大，两侧留白居中。 */
+const AUTO_ZOOM_MAX = 1.2;
 
 /** 消息内嵌模式的源码视图高度（较原 320px 放大，便于多读几行）。 */
 const INLINE_CANVAS_H = 560;
@@ -86,7 +88,7 @@ const clampZoom = (v: number) => Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, v));
  */
 function fitWidthZoom(availW: number, w: number): number {
   if (availW <= 0 || w <= 0) return 1;
-  return clampZoom(availW / w);
+  return Math.min(AUTO_ZOOM_MAX, clampZoom(availW / w));
 }
 
 /**

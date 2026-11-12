@@ -117,9 +117,11 @@ export async function extractErrorDetail(error: unknown): Promise<string | null>
   if (error && typeof error === 'object' && 'response' in error) {
     const response = (error as { response: Response }).response;
     const text = detailText(await readErrorDetail(response));
-    return text ?? `HTTP ${response.status}`;
+    // 后端无 detail 时不给英文「HTTP xxx」，改为中文兜底
+    return text ?? `请求失败（状态码 ${response.status}）`;
   }
-  return error instanceof Error ? error.message : null;
+  // 网络层错误（如 fetch 失败）不给英文 message，给中文兜底
+  return error instanceof Error ? `网络请求失败，请检查连接后重试` : null;
 }
 
 /** 从 HTTPError 中提取结构化 detail.code（如 daily_quota_exceeded）；无则 null。 */

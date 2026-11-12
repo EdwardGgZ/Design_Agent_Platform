@@ -101,7 +101,7 @@ _SESSION_STATUS_ZH = {
     SessionStatus.CLOSED: "已关闭",
 }
 
-MAX_REQ_DOCS = 10
+MAX_REQ_DOCS = 5
 
 def _sanitize_filename(name: str) -> str:
     return _FILENAME_SAFE.sub("_", name)
@@ -406,7 +406,7 @@ async def list_model_types() -> list[ModelTypeInfo]:
         ModelTypeInfo(
             value=e.name,
             label=e.name,
-            description=f"网关模型：{e.name}",
+            description=e.description,
             base_url=e.base_url or None,
             multimodal=e.multimodal,
         )
@@ -845,6 +845,11 @@ async def submit_turn_rest(
     )
 
 def _evict_oldest_docs(req_dir: Path) -> None:
+    """淘汰会话需求文档目录中超出上限的最旧源文件（连带同名 .md）。
+
+    淘汰对用户无感知，由前端上传提示统一告知「最多保留 5 个文件」；
+    本函数只负责落盘清理，不返回被删清单。
+    """
     req_dir = Path(req_dir)
     if not req_dir.is_dir():
         return

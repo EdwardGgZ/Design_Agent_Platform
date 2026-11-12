@@ -23,7 +23,8 @@ import { useUiStore } from '../../store/uiStore';
 export const UPLOAD_TIP_LINES = [
   '1、文件大小<10MB',
   '2、请勿上传涉密文件',
-  '3、图片（jpg/png/webp/gif）：多模态模型直接识别，其他模型由平台视觉模型解析',
+  '3、若对图片理解能力要求较高，建议优先选用多模态模型',
+  '4、本对话最多保留5个文件，超出自动删除最早的文件',
 ] as const;
 
 /** 字节数 → 展示文案（附件卡副标题用，格式对齐原型 formatSize）。 */
@@ -191,10 +192,18 @@ export function UploadButton({
     const store = useConversationStore.getState();
     // 单文件保留原文案（信息最足）；多文件合并成一条，避免刷屏
     if (ok.length === 1 && failed.length === 0) {
-      store.addSystemMessage(sid, 'info', `文件「${ok[0]}」上传成功，Agent 将在对话中解析`);
+      store.addSystemMessage(
+        sid,
+        'info',
+        `文件「${ok[0]}」上传成功（本对话最多保留 5 个文件，超出自动删除最早的文件），Agent 将在对话中解析`,
+      );
     } else {
       if (ok.length > 0) {
-        store.addSystemMessage(sid, 'info', `已上传 ${ok.length} 个文件，Agent 将在对话中解析`);
+        store.addSystemMessage(
+          sid,
+          'info',
+          `已上传 ${ok.length} 个文件（本对话最多保留 5 个文件，超出自动删除最早的文件），Agent 将在对话中解析`,
+        );
       }
       if (failed.length > 0) {
         store.addSystemMessage(sid, 'error', `上传失败：${failed.join('；')}`);

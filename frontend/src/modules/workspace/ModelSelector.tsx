@@ -13,7 +13,6 @@ import {
   DEFAULT_MODEL_LABEL,
   isMultimodalModel,
   modelDisplayLabel,
-  modelHintFor,
 } from '../../utils/model';
 import { SelectPopup } from '../../components/Chat/SelectPopup';
 
@@ -161,8 +160,8 @@ export function ModelSelector({ disabled, onRuntimeSwitch }: ModelSelectorProps)
           modelOptions.map((option) => {
             // 多模态判据看模型名本身（value / label 后端同值），不依赖后缀
             const multimodal = isMultimodalModel(option);
-            // 差异化说明：按模型名查 MODEL_HINTS 表，未登记的模型不出提示
-            const hint = modelHintFor(option.value) ?? modelHintFor(option.label);
+            // 差异化说明：直接取后端 /model-types 下发的 description
+            const hint = option.description || null;
             return (
               <div
                 key={option.value ?? 'default'}

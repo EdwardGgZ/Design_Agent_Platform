@@ -567,26 +567,46 @@ export function ModuleWorkspacePage() {
         setPendingFiles([]);
         // 上传 Promise 登记在 pendingUploadsRef：首条消息的提交会等它落地
         // （见 pendingFirst effect），避免与轮次抢跑被 409。
+        // 每个文件只入库、不在此逐条提示：成功/失败先收集，Promise.all 后
+        // 统一合并成一条，避免多文件时刷屏（与 DocChips 的上传提示一致）。
+        const ok: string[] = [];
+        const failed: string[] = [];
         const uploads = Promise.all(
           files.map(async (file) => {
             try {
               const doc = await uploadSessionFile(newSid, file);
-              const s = useConversationStore.getState();
-              s.addUploadedDoc(newSid, doc);
-              s.addSystemMessage(
-                newSid,
-                'info',
-                `文件「${doc.filename}」上传成功，Agent 将在对话中解析`,
-              );
+              useConversationStore.getState().addUploadedDoc(newSid, doc);
+              ok.push(doc.filename);
             } catch (err) {
               // 展示后端 detail（如「当前正在处理对话轮次」/「会话未活跃」），
               // 不再吞成无信息量的「上传失败」
               const detail =
                 (await extractErrorDetail(err)) ?? `文件「${file.name}」上传失败`;
-              useConversationStore.getState().addSystemMessage(newSid, 'error', detail);
+              failed.push(detail);
             }
           }),
-        ).then(() => undefined);
+        ).then(() => {
+          const store = useConversationStore.getState();
+          // 单文件保留原文案；多文件合并成一条，避免刷屏
+          if (ok.length === 1 && failed.length === 0) {
+            store.addSystemMessage(
+              newSid,
+              'info',
+              `文件「${ok[0]}」上传成功（本对话最多保留 5 个文件，超出自动删除最早的文件），Agent 将在对话中解析`,
+            );
+          } else {
+            if (ok.length > 0) {
+              store.addSystemMessage(
+                newSid,
+                'info',
+                `已上传 ${ok.length} 个文件（本对话最多保留 5 个文件，超出自动删除最早的文件），Agent 将在对话中解析`,
+              );
+            }
+            if (failed.length > 0) {
+              store.addSystemMessage(newSid, 'error', `上传失败：${failed.join('；')}`);
+            }
+          }
+        });
         pendingUploadsRef.current.set(newSid, uploads);
         void uploads.finally(() => pendingUploadsRef.current.delete(newSid)).catch(() => {});
       }

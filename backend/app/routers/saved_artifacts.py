@@ -169,7 +169,9 @@ async def _save_artifact_locked(
             # local 模式：同根不同前缀，直接文件复制。
             saved_storage.copy(src_key, dst_key)
     except Exception as exc:  # 复制失败不应残留半条收藏状态
-        raise HTTPException(status_code=502, detail=f"收藏转存失败: {exc}")
+        # 面向用户只给中文通用文案；底层英文异常（S3 ClientError / OSError）仅进日志
+        log.exception("收藏转存失败 (sid=%s, turn=%s)", sid, turn_index)
+        raise HTTPException(status_code=502, detail="收藏转存失败，请稍后重试")
 
     turn.saved_at = func.now()
     turn.saved_storage_key = dst_key
@@ -184,7 +186,9 @@ async def _save_artifact_locked(
             saved_storage.delete(dst_key)
         except Exception:
             log.warning("清理收藏副本失败 (key=%s)", dst_key, exc_info=True)
-        raise HTTPException(status_code=500, detail=f"收藏保存失败: {exc}") from exc
+        # 面向用户只给中文通用文案；底层英文异常（SQLAlchemy）仅进日志
+        log.exception("收藏保存失败 (sid=%s, turn=%s)", sid, turn_index)
+        raise HTTPException(status_code=500, detail="收藏保存失败，请稍后重试") from exc
     return _to_response(turn, conv)
 
 
