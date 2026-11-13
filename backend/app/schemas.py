@@ -112,6 +112,9 @@ class UploadDocResponse(BaseModel):
     # 如「requirement-docs/需求说明.md」
     markdown_path: str
     message: str = ""
+    # 本次上传（含淘汰）后，会话内当前留存的源文件总数；供前端展示
+    # 「会话内共 N 个文件」，让跨轮累计计数有意义。
+    total: int = 0
     # 本次上传触发自动淘汰的源文件名（超出会话上限的最旧文件），前端据此
     # 移除对应附件卡并提示用户；空列表表示未发生淘汰。
     evicted: list[str] = []

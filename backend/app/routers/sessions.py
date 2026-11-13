@@ -41,9 +41,14 @@ from app.core.document_parser import (
     MAX_UPLOAD_SIZE,
     REQ_DIR_NAME,
     build_requirement_context,
+    is_orphan_md,
     is_supported,
     is_supported_image,
+    is_uploaded_doc,
+    read_uploaded_manifest,
     requirement_dir,
+    source_files,
+    write_uploaded_manifest,
 )
 from app.db import get_db
 from app.pool.requirement_docs import reconcile_requirement_docs
@@ -844,36 +849,54 @@ async def submit_turn_rest(
         finished_at=final_turn.finished_at,
     )
 
-def _evict_oldest_docs(req_dir: Path) -> list[str]:
+
+def _evict_oldest_docs(req_dir: Path) -> tuple[int, list[str]]:
     """淘汰会话需求文档目录中超出上限的最旧源文件（连带同名 .md）。
 
-    返回被淘汰的源文件名列表：前端据此移除对应附件卡并提示用户，
-    避免界面上仍挂着服务端已删除的文件。
+    返回 ``(淘汰后留存总数, 被淘汰文件名列表)``：总数供前端展示「会话内共
+    N 个文件」，名单供前端移除对应附件卡（否则输入框继续显示服务端已删除
+    的文件，用户会误以为它还在）。
+
+    源文件口径与 ``document_parser.source_files`` 同源（非 .md + 清单内的
+    .md 源文档），Agent 解析产物与孤儿 .md 不计数、不参与淘汰。淘汰时同步
+    把文件名从上传清单移除，保持「清单 = 当前真实上传集」。
     """
     req_dir = Path(req_dir)
     if not req_dir.is_dir():
-        return []
-    srcs = sorted(
-        (p for p in req_dir.iterdir() if p.is_file() and p.suffix.lower() != ".md"),
-        key=lambda p: p.stat().st_mtime,
-    )
+        return 0, []
+    # 前置清理孤儿 .md（源文件已被淘汰、且非用户上传的残留产物）：正常路径
+    # 已由「淘汰时连带删同名 .md」堵住，这里兜底自愈恢复历史快照带回的残留。
+    for p in list(req_dir.iterdir()):
+        if p.is_file() and is_orphan_md(req_dir, p):
+            try:
+                p.unlink(missing_ok=True)
+            except OSError:
+                pass
+    srcs = sorted(source_files(req_dir), key=lambda p: p.stat().st_mtime)
     evicted: list[str] = []
     while len(srcs) > MAX_REQ_DOCS:
         oldest = srcs.pop(0)
         try:
             oldest.unlink(missing_ok=True)
-            # 同名 .md 必须一起删：它是该源文件的解析产物，源文件没了就是
-            # 孤儿，留着既占空间又会在拉回时被误认为有效解析结果。
-            (req_dir / (oldest.stem + ".md")).unlink(missing_ok=True)
+            # 同名 .md 一起删：它是该源文件的解析产物，源文件没了就是孤儿，
+            # 留着既占空间又会在回传时被误认为有效解析结果。用户自己上传的
+            # .md（清单记录）不能被当作别人的解析产物删掉。
+            companion = req_dir / (oldest.stem + ".md")
+            if companion != oldest and companion.is_file() and not is_uploaded_doc(req_dir, companion):
+                companion.unlink(missing_ok=True)
             evicted.append(oldest.name)
         except OSError:
             pass
-    return evicted
+    if evicted:
+        uploaded = read_uploaded_manifest(req_dir)
+        uploaded.difference_update(evicted)
+        write_uploaded_manifest(req_dir, uploaded)
+    return len(srcs), evicted
 
 
-# 同一会话的上传必须串行：写盘 → 淘汰 → 镜像三步共享同一份目录状态，
-# 并发（多标签页 / 批量选择触发的多个请求）时谁先谁后不确定，会出现
-# 「刚上传的文件被另一请求淘汰」或最终留下 4 个的抖动。
+# 同一会话的上传/删除必须串行：写盘 → 淘汰 → 镜像（以及清单的读改写）共享
+# 同一份目录状态，并发（多标签页 / 批量选择触发的多个请求）时谁先谁后不
+# 确定，会出现「刚上传的文件被另一请求淘汰」、清单丢条目或最终数量抖动。
 _upload_locks: dict[str, asyncio.Lock] = {}
 
 
@@ -893,6 +916,20 @@ def _safe_upload_name(name: str) -> str:
     base = Path(name).name.strip()
     base = re.sub(r"[\\/:*?\"<>|\x00-\x1f]", "_", base)
     return base[:200] or "document"
+
+
+def _record_upload(req_dir: Path, filename: str) -> None:
+    """把新上传的文件名写入用户上传清单（_uploaded.json）。"""
+    uploaded = read_uploaded_manifest(req_dir)
+    uploaded.add(filename)
+    write_uploaded_manifest(req_dir, uploaded)
+
+
+def _record_delete(req_dir: Path, filename: str) -> None:
+    """从用户上传清单移除被删除的文件名。"""
+    uploaded = read_uploaded_manifest(req_dir)
+    uploaded.discard(filename)
+    write_uploaded_manifest(req_dir, uploaded)
 
 
 def _runtime_req_session_id(live: Any) -> str | None:
@@ -954,18 +991,25 @@ async def upload_doc(
         )
 
     req_dir = requirement_dir(Path(live.cwd), session_id=_runtime_req_session_id(live))
-    # 写盘 → 淘汰 → 镜像整体串行：并发上传时三者必须基于同一份目录状态，
-    # 否则会出现「A 刚写入被 B 的淘汰删掉」或最终数量抖动。
+    # 写盘 → 记录清单 → 淘汰 → 镜像整体串行：并发上传时这几步必须基于同一份
+    # 目录状态，否则会出现「A 刚写入被 B 的淘汰删掉」、清单丢条目或数量抖动。
     async with _upload_lock(sid):
         await run_in_threadpool(req_dir.mkdir, parents=True, exist_ok=True)
         src = req_dir / filename
-        # 同名覆盖：先清理旧的解析产物，避免 Agent 读到过期内容
-        (req_dir / (Path(filename).stem + ".md")).unlink(missing_ok=True)
+        # 同名覆盖：先清理旧的解析产物，避免 Agent 读到过期内容。用户自己
+        # 上传的 .md（清单记录）是源文件，不能当作别人的解析产物删掉。
+        companion = req_dir / (Path(filename).stem + ".md")
+        if companion != src and not is_uploaded_doc(req_dir, companion):
+            companion.unlink(missing_ok=True)
         await run_in_threadpool(src.write_bytes, data)
+        # 记录用户上传清单：显式标记「该文件名是用户上传的源文件」，供后续
+        # 区分「用户上传的 .md」与「Agent 解析产物 / 孤儿 .md」。
+        await run_in_threadpool(_record_upload, req_dir, filename)
         # 落盘后统计同一会话目录内累计源文件数，超出上限淘汰最旧（连带同名
         # .md）。同一 sid 的目录跨多轮对话、分批上传持续累积，此处是唯一
-        # 收敛点；返回被淘汰名单供前端同步移除附件卡。
-        evicted = await run_in_threadpool(_evict_oldest_docs, req_dir)
+        # 收敛点；返回留存总数（前端提示「共 N 个」）与被淘汰名单（前端移除
+        # 对应附件卡）。
+        total, evicted = await run_in_threadpool(_evict_oldest_docs, req_dir)
 
         # 若会话已绑定预暖池容器（warm_pool_index 有效），立即把 backend 目录
         # 整体镜像到容器私有副本（先清空再解压），保证容器内源文件数量与 .md
@@ -986,6 +1030,7 @@ async def upload_doc(
         # Agent 解析后的预期产物路径（与源文件同目录、同名 .md）
         markdown_path=f"{REQ_DIR_NAME}/{Path(filename).stem}.md",
         message="上传成功，Agent 将在对话中解析该文件",
+        total=total,
         evicted=evicted,
         synced=synced,
     )
@@ -1023,6 +1068,9 @@ async def delete_doc(
                 pass
         if not removed:
             raise HTTPException(status_code=404, detail="文件未找到")
+        # 同步从用户上传清单移除被删文件名，保持清单与实际一致（否则同名
+        # 重新上传前，清单里残留的名字会让 .md 被误判为源文件）。
+        await run_in_threadpool(_record_delete, req_dir, safe)
         # 删除后立即镜像：否则容器继续持有已删除的文件（漏删的源文件会
         # 被 Agent 当作用户资料读取），要等到下一轮提交才收敛。轮次执行中
         # 不动容器，避免 Agent 读目录时文件被替换。

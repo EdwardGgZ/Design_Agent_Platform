@@ -7,8 +7,8 @@
 容器控制端口同步：
 
   - push（全量镜像，backend → 容器）：每次上传/对话轮次提交前，把 backend
-    目录（源文件 + .md）整体推给容器，容器先清空再解压 → 文件数量与 .md
-    集合都与 backend 完全一致，不会残留上一份快照
+    目录（源文件 + .md + 上传清单 _uploaded.json）整体推给容器，容器先清空
+    再解压 → 文件数量与 .md 集合都与 backend 完全一致，不会残留上一份快照
   - pull（.md，容器 → backend）：提交前把 Agent 最新解析产物同步回来，
     供 build_requirement_context 注入，避免重复解析；只接受仍有同名源文件
     的条目（源文件已被淘汰的孤儿 .md 丢弃，不再回流）
@@ -35,6 +35,7 @@ from app.core.document_parser import (
     collect_all_tar,
     replace_md_from_tar,
     requirement_dir,
+    source_files,
 )
 from app.plugins.registry import get_skill_config
 from app.schemas import SessionType
@@ -156,9 +157,13 @@ async def reconcile_requirement_docs(live: Any, *, allow_empty: bool = False) ->
     流程：
       0. 自愈：backend 权威目录缺失/为空时先从 MinIO 拉回需求文档；
       1. pull：容器内 Agent 生成的 .md 解析产物 → backend 权威目录
-         （只接受仍有同名源文件的条目，已淘汰文档的孤儿 .md 丢弃）；
-      2. push：backend 权威目录整体镜像 → 容器（先清空再解压，源文件与
-         .md 一起覆盖），容器副本与 backend 完全一致。
+         （只接受仍有同名源文件、且非用户上传的条目；已淘汰文档的孤儿
+         .md 丢弃，避免反向污染 backend）；
+      2. push：backend 权威目录整体镜像 → 容器（先清空再解压，源文件、
+         解析产物 .md 与上传清单一起覆盖），容器副本与 backend 完全一致。
+
+    一致性由「整目录替换」保证，不依赖容器侧的淘汰规则：容器不会残留
+    上一份快照里的多余文件或孤儿 .md，也不需要自己判断哪个文件「最新」。
 
     ``allow_empty``：backend 目录里一个源文件都没有时是否仍推送空镜像。
     默认 False（上传/提交路径），因为此时可能是 backend 权威目录刚丢数据，
@@ -226,12 +231,12 @@ async def reconcile_requirement_docs(live: Any, *, allow_empty: bool = False) ->
             # 高于解析缓存）；代价是容器内镜像后被清掉的 .md 需重新解析，
             # 下一轮对话会重建，不影响源文件。
             log.info("拉取解析产物失败，本次镜像不含容器内最新 .md：%s", req_dir)
-        # 2) push：backend 全量镜像 → 容器（先清空再解压，源文件数量与 .md
-        #    集合同时对齐）。目录里一个源文件都没有时不推送：空包会清空容器
-        #    副本（可能持有唯一一份 .md），保守跳过等有内容时再收敛。
-        has_source = req_dir.is_dir() and any(
-            p.is_file() and p.suffix.lower() != ".md" for p in req_dir.iterdir()
-        )
+        # 2) push：backend 全量镜像 → 容器（先清空再解压，源文件、.md 与
+        #    上传清单同时对齐）。目录里一个源文件都没有时不推送：空包会清空
+        #    容器副本（可能持有唯一一份 .md），保守跳过等有内容时再收敛。
+        #    源文件判定与计数口径同源（source_files：非 .md + 清单内 .md），
+        #    避免「只上传了 .md 文档」被误判为空目录而永远不同步。
+        has_source = bool(source_files(req_dir))
         if not has_source and not allow_empty:
             log.info("需求文档目录无源文件，跳过镜像：%s", req_dir)
             return False

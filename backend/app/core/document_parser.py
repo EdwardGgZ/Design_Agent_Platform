@@ -9,8 +9,17 @@ Agent 访问方式：不建软链接，轮次提交时平台把「源文件**绝
 注入用户消息，由模型自行读取；解析产物（.md）也写到该目录（与源文件同目录、
 同名）。backend 持有权威副本（宿主机 ``./data/workspaces`` 持久化）；池容器内
 保存本会话的**运行时私有副本**（仅对应会话容器可见，容器不共享工作区卷）。
-轮次提交时经容器控制端口双向同步：源文件（非 .md）backend → 容器、解析产物
-（.md）容器 → backend；本地进程模式（非预暖池）同机共享文件系统，无需同步。
+同步经容器控制端口双向进行：
+
+- backend → 容器：**整目录镜像**（源文件 + 解析产物 .md + 上传清单），容器先
+  清空再解压，因此副本与 backend 完全一致，不存在容器侧残留文件；
+- 容器 → backend：只回传解析产物 .md，且只接受仍有同名源文件的条目。
+
+用户上传的 `.md` 与 Agent 解析产出的 `.md` 扩展名相同，用 ``_uploaded.json``
+清单显式区分：清单内的 `.md` 是源文件（计入数量上限），其余 `.md` 才是解析
+产物（不计数）。清单随镜像与 MinIO 存档一起持久化。
+
+本地进程模式（非预暖池）backend 与 oh 子进程同机共享文件系统，无需同步。
 
 解析由智能体（模型）在池容器内完成：每个池容器恒携带 read-document 技能，
 系统提示词提示模型——如用户消息标注了需求文档路径，调用该技能把源文件
@@ -23,6 +32,7 @@ Agent 访问方式：不建软链接，轮次提交时平台把「源文件**绝
 from __future__ import annotations
 
 import io
+import json
 import logging
 import os
 import shutil
@@ -45,6 +55,12 @@ def is_supported_image(filename: str) -> bool:
 # module 级：{workspace_root}/{module}/{REQ_DIR_NAME}/{sid}/
 REQ_DIR_NAME = "requirement-docs"
 
+# 用户上传清单文件名（记录「哪些文件名是用户主动上传的源文件」）。
+# .md 既是合法上传类型又是解析产物格式，仅靠扩展名/同名源文件无法在
+# 「源文件被淘汰后」区分「用户上传的 .md」与「孤儿产物 .md」，故引入
+# 显式清单。该文件随 collect_all_tar 一起打包进 MinIO 会话存档持久化。
+UPLOADED_MANIFEST = "_uploaded.json"
+
 # 单个上传文件大小上限（10MB，解析后文本一般远小于源文件）
 # 与前端「上传文档」悬停须知的第一行同源（DocChips.UPLOAD_TIP_LINES），改动需两侧同步。
 MAX_UPLOAD_SIZE = 10 * 1024 * 1024
@@ -60,6 +76,104 @@ _KEEP_REQ_DIR_NOTE = (
 
 def is_supported(filename: str) -> bool:
     return Path(filename).suffix.lower() in SUPPORTED_DOC_EXTS
+
+
+def _is_manifest(p: Path) -> bool:
+    """清单文件本身不是源文件 / 解析产物，所有遍历须跳过。"""
+    return p.name == UPLOADED_MANIFEST
+
+
+def read_uploaded_manifest(req_dir: Path) -> set[str]:
+    """读取用户上传清单，返回已上传文件名集合（清单缺失/损坏返回空集）。"""
+    manifest = req_dir / UPLOADED_MANIFEST
+    try:
+        if not manifest.is_file():
+            return set()
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        names = data.get("filenames", []) if isinstance(data, dict) else []
+        return {str(n) for n in names}
+    except (OSError, ValueError):
+        return set()
+
+
+def write_uploaded_manifest(req_dir: Path, filenames: set[str]) -> None:
+    """写入用户上传清单（原子写：先写临时文件再替换，避免损坏）。"""
+    req_dir.mkdir(parents=True, exist_ok=True)
+    manifest = req_dir / UPLOADED_MANIFEST
+    tmp = req_dir / (UPLOADED_MANIFEST + ".tmp")
+    tmp.write_text(
+        json.dumps({"filenames": sorted(filenames)}, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    tmp.replace(manifest)
+
+
+def is_uploaded_doc(req_dir: Path, p: Path) -> bool:
+    """判断文件是否为「用户主动上传的源文件」（含上传的 .md）。
+
+    判据：文件名在用户上传清单（_uploaded.json）里。清单是上传/删除/淘汰时
+    同步维护的显式记录，不依赖文件名推断，源文件被淘汰后仍能可靠区分
+    「用户上传的 .md」与「孤儿产物 .md」。
+    """
+    if _is_manifest(p):
+        return False
+    return p.name in read_uploaded_manifest(req_dir)
+
+
+def _has_sibling_source(req_dir: Path, stem: str) -> bool:
+    """判断某 stem 在目录里是否存在同名的非 .md 源文件（含图片）。"""
+    return any(
+        (req_dir / (stem + ext)).is_file()
+        for ext in SUPPORTED_DOC_EXTS + SUPPORTED_IMAGE_EXTS
+        if ext != ".md"
+    )
+
+
+def is_parsed_md(req_dir: Path, p: Path) -> bool:
+    """判断一个 .md 文件是否为「Agent 解析产物」（有同名源文件、非用户上传）。"""
+    if p.suffix.lower() != ".md" or _is_manifest(p):
+        return False
+    if is_uploaded_doc(req_dir, p):
+        return False
+    return _has_sibling_source(req_dir, p.stem)
+
+
+def is_orphan_md(req_dir: Path, p: Path) -> bool:
+    """判断一个 .md 文件是否为「孤儿产物」（源文件已被淘汰、非用户上传）。
+
+    孤儿 .md = .md 且不在用户上传清单、且目录里无同名非 .md 源文件。它是
+    backend 淘汰源文件后残留的旧解析产物（正常同步已在源头清理，仅自愈恢复
+    历史快照时可能带回），应清理、不计入 total；上传流程会在淘汰前把它
+    删掉，因此不会随着整目录镜像扩散到容器。
+    """
+    if p.suffix.lower() != ".md" or _is_manifest(p):
+        return False
+    if is_uploaded_doc(req_dir, p):
+        return False
+    return not _has_sibling_source(req_dir, p.stem)
+
+
+def source_files(req_dir: Path) -> list[Path]:
+    """返回目录内「用户上传的源文件」列表，用于上限计数与淘汰。
+
+    源文件 = 非 .md 文件（含图片、txt）+ 清单里记录的 .md 源文档。
+    Agent 解析产物 .md、孤儿 .md、清单文件本身都不计入 —— 它们不是用户
+    上传的文件，占用配额会导致「传了 5 个文档后传图片被挤掉」这类误判。
+    """
+    req_dir = Path(req_dir)
+    if not req_dir.is_dir():
+        return []
+    uploaded = read_uploaded_manifest(req_dir)
+    out: list[Path] = []
+    for p in req_dir.iterdir():
+        if not p.is_file() or _is_manifest(p):
+            continue
+        if p.suffix.lower() == ".md":
+            if p.name in uploaded:
+                out.append(p)
+            continue
+        out.append(p)
+    return out
 
 
 def requirement_dir(cwd: Path, session_id: str | None = None) -> Path:
@@ -88,13 +202,18 @@ def requirement_dir(cwd: Path, session_id: str | None = None) -> Path:
 
 
 def collect_md_tar(req_dir: Path) -> bytes:
-    """打包目录内全部 .md 解析产物为 tar.gz 字节流（条目为扁平文件名）。"""
+    """打包目录内全部 .md 解析产物为 tar.gz 字节流（条目为扁平文件名）。
+
+    只打包「解析产物 .md」（有同名非 .md 源文件，且非用户上传）。用户上传的
+    .md（清单记录）与孤儿 .md 不在此打包——前者走源文件 push 通道，后者应
+    清理。判据见 is_parsed_md。
+    """
     req_dir = Path(req_dir)
     buf = io.BytesIO()
     if req_dir.is_dir():
         with tarfile.open(fileobj=buf, mode="w:gz") as tf:
             for p in sorted(req_dir.iterdir()):
-                if p.is_file() and p.suffix.lower() == ".md":
+                if p.is_file() and is_parsed_md(req_dir, p):
                     tf.add(p, arcname=p.name)
     return buf.getvalue()
 
@@ -154,9 +273,15 @@ def replace_md_from_tar(req_dir: Path, tar_bytes: bytes) -> list[str]:
     会让 backend 目录长期膨胀，并在下一轮全量镜像时又推回容器，表现为
     「容器里文件越积越多」。孤儿条目直接丢弃。
 
-    不再「先删全部 .md 再解压」：上传的 `.md` 本身就是源文件（没有同名
-    非 .md 文件），先删后解会把它误删。源文件被淘汰时其同名 .md 由
-    ``routers.sessions._evict_oldest_docs`` 连带删除，目录里不会残留孤儿。
+    只接受**仍有同名源文件**的条目：源文件集合在 backend 侧已是权威（上传
+    时即淘汰到上限），容器里源文件已被淘汰的 .md 属于孤儿解析产物，若回传
+    会让 backend 目录长期膨胀，并在下一轮全量镜像时又推回容器，表现为
+    「容器里文件越积越多」。孤儿条目直接丢弃。
+
+    不再「先删全部 .md 再解压」：用户上传的 `.md` 是源文件（清单记录），
+    先删后解会把它误删；容器归档里缺某文档的 .md 时（容器重建后尚未解析），
+    先删也会把 backend 已缓存的解析产物白白丢掉。改为「只覆盖回传命中项，
+    其余保持不动」。
 
     注意：容器侧无 .md 时 ``collect_md_tar`` 仍返回**空的 tar.gz**（gzip
     header/trailer 使字节串非空），「tar_bytes 非空」不等于「有内容」；
@@ -166,12 +291,7 @@ def replace_md_from_tar(req_dir: Path, tar_bytes: bytes) -> list[str]:
     req_dir.mkdir(parents=True, exist_ok=True)
     if not tar_bytes:
         return []
-    # 现存源文件（非 .md）的 stem 集合：只有它们的解析产物允许回传
-    sources = {
-        p.stem
-        for p in req_dir.iterdir()
-        if p.is_file() and p.suffix.lower() != ".md"
-    }
+    uploaded = read_uploaded_manifest(req_dir)
     written: list[str] = []
     with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:gz") as tf:
         for member in tf.getmembers():
@@ -180,7 +300,10 @@ def replace_md_from_tar(req_dir: Path, tar_bytes: bytes) -> list[str]:
             name = Path(member.name).name
             if not name or Path(name).suffix.lower() != ".md":
                 continue
-            if Path(name).stem not in sources:
+            if name in uploaded:
+                # 用户上传的 .md 是源文件，不能被容器解析产物覆盖
+                continue
+            if not _has_sibling_source(req_dir, Path(name).stem):
                 continue  # 孤儿解析产物：源文件已被淘汰，丢弃不回传
             _extract_flat(tf, member, req_dir)
             written.append(name)
@@ -199,13 +322,22 @@ def collect_all_tar(req_dir: Path) -> bytes:
     if req_dir.is_dir():
         with tarfile.open(fileobj=buf, mode="w:gz") as tf:
             for p in sorted(req_dir.iterdir()):
+                # 清单 _uploaded.json 必须随快照一起持久化：它记录「哪些 .md
+                # 是用户上传的源文件」，若缺失，恢复后用户上传的 .md 会被判为
+                # 孤儿产物并在淘汰时被删除（数据丢失）。快照与目录是同一时刻
+                # 的一致状态，整目录恢复不会产生「旧清单覆盖新文件集」的错配。
                 if p.is_file():
                     tf.add(p, arcname=p.name)
     return buf.getvalue()
 
 
 def extract_all_tar(req_dir: Path, tar_bytes: bytes) -> None:
-    """清空目录后全量解压 tar（源文件 + .md 一起覆盖）。"""
+    """清空目录后全量解压 tar（源文件 + .md + 上传清单一起覆盖）。
+
+    整目录替换是「容器副本与 backend 完全一致」的实现基础：调用方无需再
+    判断哪些文件该留、哪些是孤儿，一致性由构造保证。清单随快照恢复，
+    保证恢复后「用户上传的 .md」判定仍然成立。
+    """
     req_dir = Path(req_dir)
     req_dir.mkdir(parents=True, exist_ok=True)
     for p in list(req_dir.iterdir()):
@@ -239,8 +371,11 @@ def build_requirement_context(cwd: Path, filenames: list[str], session_id: str |
         if not src.exists():
             continue
         is_plain_text = src.suffix.lower() in (".html", ".txt")
-        if is_plain_text:
-            # HTML / TXT 是纯文本，Agent 直接用 read_file 读取即可，无需转换
+        # 用户上传的 .md 源文档也是纯文本直读（清单判定），
+        # 不能当成「解析产物」走下面的 md.exists() 分支（那是它自己）。
+        is_uploaded_md = src.suffix.lower() == ".md" and is_uploaded_doc(req_dir, src)
+        if is_plain_text or is_uploaded_md:
+            # HTML / TXT / 用户上传的 MD 是纯文本，直接用 read_file 读取即可
             blocks.append(
                 f"【需求说明文档】用户上传了需求文档：{src}\n"
                 + "该文档为纯文本，无需转换，请直接用 read_file 读取该文件，"

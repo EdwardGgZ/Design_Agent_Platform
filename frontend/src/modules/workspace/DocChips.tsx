@@ -177,6 +177,9 @@ export function UploadButton({
     const failed: string[] = [];
     const evicted: string[] = [];
     let unsynced = 0;
+    // 后端每次上传返回「会话内当前留存总数 total」；串行上传时最后一次成功
+    // 的 total 即最终留存数（跨轮累计，含本次淘汰）。
+    let total = 0;
     // 串行而非并发：后端每次上传都会把整个需求文档目录镜像给池容器；
     // 并发 N 个等于 N 份全量快照同时覆盖同一目录，做重复的活且落地顺序不确定。
     for (const file of files) {
@@ -186,6 +189,7 @@ export function UploadButton({
         if (doc.evicted?.length) evicted.push(...doc.evicted);
         if (doc.synced === false) unsynced += 1;
         ok.push(doc.filename);
+        total = doc.total ?? total;
       } catch (err) {
         // 单个文件失败不影响其余文件（后端每次请求是独立事务）
         failed.push(`${file.name}（${(await extractErrorDetail(err)) ?? '上传失败'}）`);
@@ -201,19 +205,21 @@ export function UploadButton({
     }
     const evictedNote =
       evictedNames.length > 0 ? `；已自动删除最早的文件：${evictedNames.join('、')}` : '';
-    // 单文件保留原文案（信息最足）；多文件合并成一条，避免刷屏
+    // 统一「当前保留 N 个」快照口径：不报「本次传了几个」，避免用户
+    // 拿本次数与上次留存数对不上而产生歧义。
+
     if (ok.length === 1 && failed.length === 0) {
       store.addSystemMessage(
         sid,
         'info',
-        `文件「${ok[0]}」上传成功（本对话最多保留 5 个文件${evictedNote}），Agent 将在对话中解析`,
+        `文件「${ok[0]}」上传成功，当前会话共保留 ${total} 个文件（上限 5 个${evictedNote}），Agent 将在对话中解析`,
       );
     } else {
       if (ok.length > 0) {
         store.addSystemMessage(
           sid,
           'info',
-          `已上传 ${ok.length} 个文件（本对话最多保留 5 个文件${evictedNote}），Agent 将在对话中解析`,
+          `已上传 ${ok.length} 个文件，当前会话共保留 ${total} 个文件（上限 5 个${evictedNote}），Agent 将在对话中解析`,
         );
       }
       if (failed.length > 0) {
