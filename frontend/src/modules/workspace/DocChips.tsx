@@ -175,13 +175,16 @@ export function UploadButton({
     setUploading(true);
     const ok: string[] = [];
     const failed: string[] = [];
-    // 串行而非并发：后端每次上传都会调 reconcile_requirement_docs，
-    // 把整个需求文档目录打包推给池容器；并发 N 个等于 N 份全量快照
-    // 同时覆盖同一目录，做重复的活且落地顺序不确定。
+    const evicted: string[] = [];
+    let unsynced = 0;
+    // 串行而非并发：后端每次上传都会把整个需求文档目录镜像给池容器；
+    // 并发 N 个等于 N 份全量快照同时覆盖同一目录，做重复的活且落地顺序不确定。
     for (const file of files) {
       try {
         const doc = await uploadSessionFile(sid, file);
         useConversationStore.getState().addUploadedDoc(sid, doc);
+        if (doc.evicted?.length) evicted.push(...doc.evicted);
+        if (doc.synced === false) unsynced += 1;
         ok.push(doc.filename);
       } catch (err) {
         // 单个文件失败不影响其余文件（后端每次请求是独立事务）
@@ -190,24 +193,37 @@ export function UploadButton({
     }
 
     const store = useConversationStore.getState();
+    // 服务端按「最多保留 5 个」淘汰了更早的文件：同步移除对应附件卡，
+    // 否则输入框继续显示服务端已删除的文件，用户会误以为它还在。
+    const evictedNames = [...new Set(evicted)];
+    for (const name of evictedNames) {
+      store.removeUploadedDoc(sid, `requirement-docs/${name}`);
+    }
+    const evictedNote =
+      evictedNames.length > 0 ? `；已自动删除最早的文件：${evictedNames.join('、')}` : '';
     // 单文件保留原文案（信息最足）；多文件合并成一条，避免刷屏
     if (ok.length === 1 && failed.length === 0) {
       store.addSystemMessage(
         sid,
         'info',
-        `文件「${ok[0]}」上传成功（本对话最多保留 5 个文件，超出自动删除最早的文件），Agent 将在对话中解析`,
+        `文件「${ok[0]}」上传成功（本对话最多保留 5 个文件${evictedNote}），Agent 将在对话中解析`,
       );
     } else {
       if (ok.length > 0) {
         store.addSystemMessage(
           sid,
           'info',
-          `已上传 ${ok.length} 个文件（本对话最多保留 5 个文件，超出自动删除最早的文件），Agent 将在对话中解析`,
+          `已上传 ${ok.length} 个文件（本对话最多保留 5 个文件${evictedNote}），Agent 将在对话中解析`,
         );
       }
       if (failed.length > 0) {
         store.addSystemMessage(sid, 'error', `上传失败：${failed.join('；')}`);
       }
+    }
+    // 容器未同步（槽位未激活 / 控制端口失败）：文件已落 backend，提交轮次前
+    // 会再次收敛，明确告知用户不必重新上传。
+    if (unsynced > 0) {
+      store.addSystemMessage(sid, 'info', '文件已保存，将在下一轮对话同步到会话环境');
     }
     setUploading(false);
   };

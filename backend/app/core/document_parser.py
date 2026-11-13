@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import io
 import logging
+import os
 import shutil
 import tarfile
 from pathlib import Path
@@ -77,23 +78,13 @@ def requirement_dir(cwd: Path, session_id: str | None = None) -> Path:
 
 
 # ── tar 同步工具（backend 权威目录 ↔ 会话容器私有副本） ──────────────────
-# 源文件（pdf/docx/pptx/html，非 .md）以 backend 为准，提交时全量推送到会话
-# 容器；解析产物（.md）以容器为准（Agent 在容器内生成），提交时拉回 backend
-# 供 build_requirement_context 注入，避免重复解析。tar 条目一律用扁平文件名
+# backend 目录是唯一事实源：上传时就淘汰到上限（源文件 ≤ MAX_REQ_DOCS），
+# 同步时把「源文件 + .md」整体镜像到会话容器（先清空目录再解压），因此
+# 容器内文件数量与 .md 集合天然与 backend 一致，不依赖 mtime 或容器侧规则。
+# 反向只拉回 .md 解析产物（Agent 在容器内生成），且只接受仍有同名源文件的
+# 条目，避免已淘汰文档的解析产物回流。tar 条目一律用扁平文件名
 #（仅 basename），从源头杜绝路径穿越。均为同步文件操作，调用方（backend 异步
 # 上下文 / 容器 async 端点）应用 asyncio.to_thread 包装。
-
-
-def collect_sources_tar(req_dir: Path) -> bytes:
-    """打包目录内全部源文件（非 .md）为 tar.gz 字节流（条目为扁平文件名）。"""
-    req_dir = Path(req_dir)
-    buf = io.BytesIO()
-    if req_dir.is_dir():
-        with tarfile.open(fileobj=buf, mode="w:gz") as tf:
-            for p in sorted(req_dir.iterdir()):
-                if p.is_file() and p.suffix.lower() != ".md":
-                    tf.add(p, arcname=p.name)
-    return buf.getvalue()
 
 
 def collect_md_tar(req_dir: Path) -> bytes:
@@ -119,6 +110,14 @@ def _extract_flat(tf: tarfile.TarFile, member: tarfile.TarInfo, out_dir: Path) -
     out = out_dir / name
     with src, out.open("wb") as dst:
         shutil.copyfileobj(src, dst)
+    # 保留归档内 mtime：需求文档的「最近上传」淘汰顺序依赖文件时间
+    # （routers.sessions._evict_oldest_docs 按 st_mtime 排序）。解压重写会把
+    # 所有文件时间改成当前时刻 —— MinIO 自愈 / 容器镜像之后顺序退化为目录
+    # 顺序，淘汰会删错文件（留下旧的、删掉刚上传的）。
+    try:
+        os.utime(out, (member.mtime, member.mtime))
+    except OSError:
+        pass
 
 
 def safe_extractall(tar: tarfile.TarFile, dest: Path) -> None:
@@ -147,43 +146,45 @@ def safe_extractall(tar: tarfile.TarFile, dest: Path) -> None:
     tar.extractall(path=str(dest))
 
 
-def replace_sources_from_tar(req_dir: Path, tar_bytes: bytes) -> None:
-    """删除目录内全部源文件（非 .md）后解压 tar 覆盖（保留 .md 不动）。"""
-    req_dir = Path(req_dir)
-    req_dir.mkdir(parents=True, exist_ok=True)
-    for p in list(req_dir.iterdir()):
-        if p.is_file() and p.suffix.lower() != ".md":
-            p.unlink()
-    if not tar_bytes:
-        return
-    with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:gz") as tf:
-        for member in tf.getmembers():
-            _extract_flat(tf, member, req_dir)
+def replace_md_from_tar(req_dir: Path, tar_bytes: bytes) -> list[str]:
+    """把容器回传的 .md 解析产物并入目录，返回实际写入的文件名列表。
 
+    只接受**仍有同名源文件**的条目：源文件集合在 backend 侧已是权威（上传
+    时即淘汰到上限），容器里源文件已被淘汰的 .md 属于孤儿解析产物，若回传
+    会让 backend 目录长期膨胀，并在下一轮全量镜像时又推回容器，表现为
+    「容器里文件越积越多」。孤儿条目直接丢弃。
 
-def replace_md_from_tar(req_dir: Path, tar_bytes: bytes) -> None:
-    """用容器回传的 .md 归档覆盖目录内已有的 .md（源文件不动）。
+    不再「先删全部 .md 再解压」：上传的 `.md` 本身就是源文件（没有同名
+    非 .md 文件），先删后解会把它误删。源文件被淘汰时其同名 .md 由
+    ``routers.sessions._evict_oldest_docs`` 连带删除，目录里不会残留孤儿。
 
     注意：容器侧无 .md 时 ``collect_md_tar`` 仍返回**空的 tar.gz**（gzip
-    header/trailer 使字节串非空），所以「tar_bytes 非空」不等于「有内容」。
-    必须先确认归档含文件成员再删除：先删后解会把 backend 已缓存的解析产物
-    清空，用户上传文档的解析结果被静默丢弃，Agent 下一轮还得重新解析
-    （也抵消 ``_self_heal_from_minio`` 刚拉回的 .md）。无成员时视为
-    「无更新」，直接返回不做任何删除。
+    header/trailer 使字节串非空），「tar_bytes 非空」不等于「有内容」；
+    本实现只在命中过滤条件时写文件，无成员时自然什么都不做。
     """
     req_dir = Path(req_dir)
     req_dir.mkdir(parents=True, exist_ok=True)
     if not tar_bytes:
-        return
+        return []
+    # 现存源文件（非 .md）的 stem 集合：只有它们的解析产物允许回传
+    sources = {
+        p.stem
+        for p in req_dir.iterdir()
+        if p.is_file() and p.suffix.lower() != ".md"
+    }
+    written: list[str] = []
     with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:gz") as tf:
-        members = [m for m in tf.getmembers() if m.isfile()]
-        if not members:
-            return
-        for p in list(req_dir.iterdir()):
-            if p.is_file() and p.suffix.lower() == ".md":
-                p.unlink()
-        for member in members:
+        for member in tf.getmembers():
+            if not member.isfile():
+                continue
+            name = Path(member.name).name
+            if not name or Path(name).suffix.lower() != ".md":
+                continue
+            if Path(name).stem not in sources:
+                continue  # 孤儿解析产物：源文件已被淘汰，丢弃不回传
             _extract_flat(tf, member, req_dir)
+            written.append(name)
+    return written
 
 
 def collect_all_tar(req_dir: Path) -> bytes:

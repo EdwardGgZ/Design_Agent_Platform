@@ -1012,10 +1012,11 @@ def _build_control_app() -> FastAPI:
 
     @app.post("/requirement-docs/sync")
     async def sync_requirement_docs(req: Request):
-        """接收本会话需求文档源文件快照（tar.gz，仅非 .md）→ 容器私有副本。
+        """接收本会话需求文档全量镜像（tar.gz，源文件 + .md）→ 容器私有副本。
 
-        backend 权威目录 → 容器：每次对话轮次提交前全量推送源文件；容器内
-        Agent 解析产生的 .md 不在此覆盖（保留）。仅活跃会话可同步。
+        backend 权威目录 → 容器：先清空目录再解压，容器内副本与 backend
+        **完全一致**（源文件数量已在上传侧淘汰到上限，.md 集合一并覆盖），
+        不再保留容器内旧文件或旧解析产物。仅活跃会话可同步。
         """
         async with _active_lock:
             if not _pod_state["active"]:
@@ -1026,11 +1027,16 @@ def _build_control_app() -> FastAPI:
             return JSONResponse({"detail": "会话未激活"}, status_code=400)
 
         data = await req.body()
+        if not data:
+            # 空负载不解释为「清空」：backend 目录为空时不会发起推送
+            #（见 app/pool/requirement_docs.reconcile_requirement_docs），
+            # 此处拒空可避免误清空容器副本（含 Agent 刚解析出的 .md）。
+            return JSONResponse({"detail": "空负载"}, status_code=400)
         if len(data) > _MAX_REQ_SYNC_BYTES:
             return JSONResponse({"detail": "负载过大"}, status_code=413)
 
         module = _workspace_module(session_type)
-        from app.core.document_parser import REQ_DIR_NAME, replace_sources_from_tar
+        from app.core.document_parser import REQ_DIR_NAME, extract_all_tar
 
         req_dir = WORKSPACE_ROOT / module / REQ_DIR_NAME / session_id
         # 写入前持锁复核会话未变：body 最长可达 _MAX_REQ_SYNC_BYTES，
@@ -1047,8 +1053,8 @@ def _build_control_app() -> FastAPI:
                 return JSONResponse(
                     {"detail": "会话已变更，忽略本次同步"}, status_code=409,
                 )
-            await asyncio.to_thread(replace_sources_from_tar, req_dir, data)
-        logger.info("需求文档源文件已同步到容器：%s（tar=%d bytes）", req_dir, len(data))
+            await asyncio.to_thread(extract_all_tar, req_dir, data)
+        logger.info("需求文档已镜像到容器：%s（tar=%d bytes）", req_dir, len(data))
         return {"status": "ok", "session_id": session_id}
 
     @app.get("/requirement-docs")

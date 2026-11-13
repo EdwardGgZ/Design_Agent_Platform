@@ -6,9 +6,12 @@
 （容器可写层，持久化依赖 MinIO 会话存档 requirement-docs.tar.gz），通过
 容器控制端口同步：
 
-  - push（源文件，backend → 容器）：每次对话轮次提交时全量覆盖容器内源文件
+  - push（全量镜像，backend → 容器）：每次上传/对话轮次提交前，把 backend
+    目录（源文件 + .md）整体推给容器，容器先清空再解压 → 文件数量与 .md
+    集合都与 backend 完全一致，不会残留上一份快照
   - pull（.md，容器 → backend）：提交前把 Agent 最新解析产物同步回来，
-    供 build_requirement_context 注入，避免重复解析
+    供 build_requirement_context 注入，避免重复解析；只接受仍有同名源文件
+    的条目（源文件已被淘汰的孤儿 .md 丢弃，不再回流）
 
 持久化与自愈：会话存档时需求文档随项目一起打包上传 MinIO
 （requirement-docs.tar.gz，见 app.store.session / app.pool.agent）；backend
@@ -29,10 +32,8 @@ from typing import Any
 import aiohttp
 
 from app.core.document_parser import (
-    collect_md_tar,
-    collect_sources_tar,
+    collect_all_tar,
     replace_md_from_tar,
-    replace_sources_from_tar,
     requirement_dir,
 )
 from app.plugins.registry import get_skill_config
@@ -75,8 +76,13 @@ async def _pull_md_tar(slot: Any) -> bytes | None:
         return None
 
 
-async def _push_sources(slot: Any, tar_bytes: bytes) -> None:
-    """推送源文件快照（tar.gz）到会话容器；失败仅记日志（容错）。"""
+async def _push_mirror(slot: Any, tar_bytes: bytes) -> bool:
+    """把需求文档全量镜像（tar.gz，源文件 + .md）推送到会话容器。
+
+    容器侧先清空目录再解压（``extract_all_tar``），因此推送成功后容器副本
+    与 backend 权威目录完全一致。失败返回 False 由调用方决定是否提示，
+    不抛异常（上传/对话轮次不因同步失败而报错）。
+    """
     try:
         async with aiohttp.ClientSession() as sess:
             async with sess.post(
@@ -86,9 +92,12 @@ async def _push_sources(slot: Any, tar_bytes: bytes) -> None:
                 timeout=aiohttp.ClientTimeout(total=60),
             ) as resp:
                 if resp.status != 200:
-                    log.warning("推送需求文档源文件失败：HTTP %s", resp.status)
+                    log.warning("镜像需求文档到容器失败：HTTP %s", resp.status)
+                    return False
+                return True
     except Exception as exc:
-        log.warning("推送需求文档源文件异常（忽略）：%s", exc)
+        log.warning("镜像需求文档到容器异常（忽略）：%s", exc)
+        return False
 
 
 async def _self_heal_from_minio(live: Any, module: str, req_dir: Path) -> bool:
@@ -141,21 +150,29 @@ async def _self_heal_from_minio(live: Any, module: str, req_dir: Path) -> bool:
         return False
 
 
-async def reconcile_requirement_docs(live: Any) -> None:
-    """提交轮次前把需求文档与对应会话容器对齐（仅预暖池会话；失败容错）。
+async def reconcile_requirement_docs(live: Any, *, allow_empty: bool = False) -> bool:
+    """把需求文档与对应会话容器对齐（仅预暖池会话；失败容错）。
 
     流程：
       0. 自愈：backend 权威目录缺失/为空时先从 MinIO 拉回需求文档；
-      1. pull：容器内 Agent 生成的 .md 解析产物 → backend 权威目录；
-      2. push：backend 权威目录中的源文件 → 容器（全量覆盖容器内源文件，
-         容器内 .md 保留）。
+      1. pull：容器内 Agent 生成的 .md 解析产物 → backend 权威目录
+         （只接受仍有同名源文件的条目，已淘汰文档的孤儿 .md 丢弃）；
+      2. push：backend 权威目录整体镜像 → 容器（先清空再解压，源文件与
+         .md 一起覆盖），容器副本与 backend 完全一致。
 
-    完成后 build_requirement_context 可读到最新解析内容；任一步失败只记
-    日志，不阻塞对话轮次（回退为未解析提示）。
+    ``allow_empty``：backend 目录里一个源文件都没有时是否仍推送空镜像。
+    默认 False（上传/提交路径），因为此时可能是 backend 权威目录刚丢数据，
+    推空会把容器里唯一一份 .md 也清掉；删除接口显式传 True —— 用户主动
+    删光所有文件时容器必须跟着清空。
+
+    返回是否同步成功：False 表示容器仍是旧快照（未激活 / 会话不匹配 /
+    网络或控制端口失败 / backend 目录为空且不允许清空），调用方（上传
+    接口）据此提示用户「待下一轮对话前重试」，而不是假装已生效。任一步
+    失败都不抛异常，不阻塞上传与对话轮次。
     """
     warm_idx = getattr(live, "warm_pool_index", None)
     if warm_idx is None:
-        return  # 本地进程模式：同机共享文件系统，无需同步
+        return True  # 本地进程模式：同机共享文件系统，无需同步
     try:
         from app.pool.manager import PoolSlotState, get_warm_pool
 
@@ -174,34 +191,52 @@ async def reconcile_requirement_docs(live: Any) -> None:
                 "需求文档同步跳过：槽位 %s 状态 %s（需 ACTIVE 且会话匹配）",
                 warm_idx, getattr(slot, "state", None),
             )
-            return
+            return False
         module = _module_of(live)
         # 预暖池容器内工作区/需求文档目录以 derive session_id 命名，backend
         # 权威目录必须同源，否则 push 落点与注入给 Agent 的绝对路径都对不上。
         req_dir = requirement_dir(Path(live.cwd), session_id=live_sid)
         if not req_dir.is_dir() or not any(req_dir.iterdir()):
-            # 旧版 backend 权威目录以 uuid 路由 id 命名（requirement-docs/{
-            # 路由 sid}），与容器侧 derive 命名不一致；发现旧目录有内容时整体
-            # 迁入 derive 目录，避免已上传文件丢失（仅当新目录为空时迁一次）。
-            legacy = requirement_dir(Path(live.cwd))
-            if legacy != req_dir and legacy.is_dir() and any(legacy.iterdir()):
-                try:
-                    await asyncio.to_thread(_migrate_legacy_req_dir, legacy, req_dir)
-                    log.info(
-                        "需求文档旧目录迁移完成：%s → %s", legacy, req_dir,
-                    )
-                except Exception as exc:
-                    log.warning("需求文档旧目录迁移失败（忽略）: %s", exc)
-            # 自愈：backend 权威目录为空（容器重建 / 新 backend），先从 MinIO
-            # 拉回需求文档；拉回失败则说明该会话确实没有需求文档（不提前
-            # 返回——pull 仍会把容器内 Agent 已解析的 .md 回传，避免重复解析）。
-            await _self_heal_from_minio(live, module, req_dir)
-        # 1) pull：容器 .md → backend（Agent 本轮/前轮写的解析产物）
+            # allow_empty（删除接口显式清空）时不得迁移/自愈：MinIO 存档与旧
+            # 版目录里都还是删除前的旧副本，拉回来会把用户刚删的文件复活。
+            if not allow_empty:
+                # 旧版 backend 权威目录以 uuid 路由 id 命名（requirement-docs/{
+                # 路由 sid}），与容器侧 derive 命名不一致；发现旧目录有内容时整体
+                # 迁入 derive 目录，避免已上传文件丢失（仅当新目录为空时迁一次）。
+                legacy = requirement_dir(Path(live.cwd))
+                if legacy != req_dir and legacy.is_dir() and any(legacy.iterdir()):
+                    try:
+                        await asyncio.to_thread(_migrate_legacy_req_dir, legacy, req_dir)
+                        log.info(
+                            "需求文档旧目录迁移完成：%s → %s", legacy, req_dir,
+                        )
+                    except Exception as exc:
+                        log.warning("需求文档旧目录迁移失败（忽略）: %s", exc)
+                # 自愈：backend 权威目录为空（容器重建 / 新 backend），先从 MinIO
+                # 拉回需求文档；拉回失败则说明该会话确实没有需求文档（不提前
+                # 返回——pull 仍会把容器内 Agent 已解析的 .md 回传，避免重复解析）。
+                await _self_heal_from_minio(live, module, req_dir)
+        # 1) pull：容器 .md → backend（只收仍有同名源文件的解析产物，
+        #    已淘汰文档的孤儿 .md 不会回流）
         md_tar = await _pull_md_tar(slot)
         if md_tar is not None:
             await asyncio.to_thread(replace_md_from_tar, req_dir, md_tar)
-        # 2) push：backend 源文件 → 容器（覆盖容器内源文件，清残留）
-        src_tar = await asyncio.to_thread(collect_sources_tar, req_dir)
-        await _push_sources(slot, src_tar)
+        else:
+            # pull 失败仍继续镜像（用户刚上传的源文件必须送达容器，优先级
+            # 高于解析缓存）；代价是容器内镜像后被清掉的 .md 需重新解析，
+            # 下一轮对话会重建，不影响源文件。
+            log.info("拉取解析产物失败，本次镜像不含容器内最新 .md：%s", req_dir)
+        # 2) push：backend 全量镜像 → 容器（先清空再解压，源文件数量与 .md
+        #    集合同时对齐）。目录里一个源文件都没有时不推送：空包会清空容器
+        #    副本（可能持有唯一一份 .md），保守跳过等有内容时再收敛。
+        has_source = req_dir.is_dir() and any(
+            p.is_file() and p.suffix.lower() != ".md" for p in req_dir.iterdir()
+        )
+        if not has_source and not allow_empty:
+            log.info("需求文档目录无源文件，跳过镜像：%s", req_dir)
+            return False
+        mirror_tar = await asyncio.to_thread(collect_all_tar, req_dir)
+        return await _push_mirror(slot, mirror_tar)
     except Exception as exc:
         log.warning("需求文档同步失败（忽略，回退原逻辑）：%s", exc)
+        return False

@@ -844,26 +844,48 @@ async def submit_turn_rest(
         finished_at=final_turn.finished_at,
     )
 
-def _evict_oldest_docs(req_dir: Path) -> None:
+def _evict_oldest_docs(req_dir: Path) -> list[str]:
     """淘汰会话需求文档目录中超出上限的最旧源文件（连带同名 .md）。
 
-    淘汰对用户无感知，由前端上传提示统一告知「最多保留 5 个文件」；
-    本函数只负责落盘清理，不返回被删清单。
+    返回被淘汰的源文件名列表：前端据此移除对应附件卡并提示用户，
+    避免界面上仍挂着服务端已删除的文件。
     """
     req_dir = Path(req_dir)
     if not req_dir.is_dir():
-        return
+        return []
     srcs = sorted(
         (p for p in req_dir.iterdir() if p.is_file() and p.suffix.lower() != ".md"),
         key=lambda p: p.stat().st_mtime,
     )
+    evicted: list[str] = []
     while len(srcs) > MAX_REQ_DOCS:
         oldest = srcs.pop(0)
         try:
             oldest.unlink(missing_ok=True)
+            # 同名 .md 必须一起删：它是该源文件的解析产物，源文件没了就是
+            # 孤儿，留着既占空间又会在拉回时被误认为有效解析结果。
             (req_dir / (oldest.stem + ".md")).unlink(missing_ok=True)
+            evicted.append(oldest.name)
         except OSError:
             pass
+    return evicted
+
+
+# 同一会话的上传必须串行：写盘 → 淘汰 → 镜像三步共享同一份目录状态，
+# 并发（多标签页 / 批量选择触发的多个请求）时谁先谁后不确定，会出现
+# 「刚上传的文件被另一请求淘汰」或最终留下 4 个的抖动。
+_upload_locks: dict[str, asyncio.Lock] = {}
+
+
+def _upload_lock(sid: uuid.UUID) -> asyncio.Lock:
+    """取会话级上传锁（进程内）。锁对象常驻，随会话数量增长而线性增加，
+    单个 Lock 开销极小，不做回收以免回收瞬间产生两把并行锁。"""
+    key = str(sid)
+    lock = _upload_locks.get(key)
+    if lock is None:
+        lock = asyncio.Lock()
+        _upload_locks[key] = lock
+    return lock
 
 
 def _safe_upload_name(name: str) -> str:
@@ -932,24 +954,30 @@ async def upload_doc(
         )
 
     req_dir = requirement_dir(Path(live.cwd), session_id=_runtime_req_session_id(live))
-    await run_in_threadpool(req_dir.mkdir, parents=True, exist_ok=True)
-    src = req_dir / filename
-    # 同名覆盖：先清理旧的解析产物，避免 Agent 读到过期内容
-    (req_dir / (Path(filename).stem + ".md")).unlink(missing_ok=True)
-    await run_in_threadpool(src.write_bytes, data)
-    # 落盘后统计同一会话目录内累计源文件数，超出上限淘汰最旧（连带同名 .md）。
-    # 同一 sid 的目录跨多轮对话、分批上传持续累积，此处是唯一收敛点。
-    await run_in_threadpool(_evict_oldest_docs, req_dir)
+    # 写盘 → 淘汰 → 镜像整体串行：并发上传时三者必须基于同一份目录状态，
+    # 否则会出现「A 刚写入被 B 的淘汰删掉」或最终数量抖动。
+    async with _upload_lock(sid):
+        await run_in_threadpool(req_dir.mkdir, parents=True, exist_ok=True)
+        src = req_dir / filename
+        # 同名覆盖：先清理旧的解析产物，避免 Agent 读到过期内容
+        (req_dir / (Path(filename).stem + ".md")).unlink(missing_ok=True)
+        await run_in_threadpool(src.write_bytes, data)
+        # 落盘后统计同一会话目录内累计源文件数，超出上限淘汰最旧（连带同名
+        # .md）。同一 sid 的目录跨多轮对话、分批上传持续累积，此处是唯一
+        # 收敛点；返回被淘汰名单供前端同步移除附件卡。
+        evicted = await run_in_threadpool(_evict_oldest_docs, req_dir)
 
-    # 若会话已绑定预暖池容器（warm_pool_index 有效），立即把新上传的源文件
-    # 同步到容器私有副本，使文件上传即到达池容器，不再依赖提交轮次时才同步
-    # （否则上传后未提交轮次前，文件只停留在 backend 私有层 /workspaces，
-    # 容器内看不到，表现为“上传文件没有到达池容器”）。
-    if getattr(live, "warm_pool_index", None) is not None:
-        try:
-            await reconcile_requirement_docs(live)
-        except Exception as exc:
-            log.warning("上传后同步需求文档到容器失败（容错，提交时重试）：%s", exc)
+        # 若会话已绑定预暖池容器（warm_pool_index 有效），立即把 backend 目录
+        # 整体镜像到容器私有副本（先清空再解压），保证容器内源文件数量与 .md
+        # 与 backend 完全一致；不再依赖提交轮次时才同步。失败只标记
+        # synced=False（前端提示待同步），不影响本次上传结果。
+        synced = True
+        if getattr(live, "warm_pool_index", None) is not None:
+            try:
+                synced = await reconcile_requirement_docs(live)
+            except Exception as exc:
+                synced = False
+                log.warning("上传后镜像需求文档到容器失败（容错，提交时重试）：%s", exc)
 
     return UploadDocResponse(
         filename=filename,
@@ -958,6 +986,8 @@ async def upload_doc(
         # Agent 解析后的预期产物路径（与源文件同目录、同名 .md）
         markdown_path=f"{REQ_DIR_NAME}/{Path(filename).stem}.md",
         message="上传成功，Agent 将在对话中解析该文件",
+        evicted=evicted,
+        synced=synced,
     )
 
 
@@ -982,16 +1012,27 @@ async def delete_doc(
         req_dir / safe,
         req_dir / (Path(safe).stem + ".md"),
     ]
-    removed = False
-    for p in candidates:
-        try:
-            if p.exists() and p.resolve().is_relative_to(req_dir):
-                p.unlink()
-                removed = True
-        except OSError:
-            pass
-    if not removed:
-        raise HTTPException(status_code=404, detail="文件未找到")
+    async with _upload_lock(sid):
+        removed = False
+        for p in candidates:
+            try:
+                if p.exists() and p.resolve().is_relative_to(req_dir):
+                    p.unlink()
+                    removed = True
+            except OSError:
+                pass
+        if not removed:
+            raise HTTPException(status_code=404, detail="文件未找到")
+        # 删除后立即镜像：否则容器继续持有已删除的文件（漏删的源文件会
+        # 被 Agent 当作用户资料读取），要等到下一轮提交才收敛。轮次执行中
+        # 不动容器，避免 Agent 读目录时文件被替换。
+        if not live.busy and getattr(live, "warm_pool_index", None) is not None:
+            try:
+                # allow_empty：删光最后一个文件时也要把容器清空，不能因为
+                # 「backend 目录为空」就跳过镜像留下旧文件。
+                await reconcile_requirement_docs(live, allow_empty=True)
+            except Exception as exc:
+                log.warning("删除后镜像需求文档到容器失败（容错，提交时重试）：%s", exc)
     return {"deleted": True, "filename": safe}
 
 

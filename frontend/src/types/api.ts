@@ -113,6 +113,10 @@ export interface UploadDocResponse {
   /** Agent 解析产物的预期路径（与源文件同目录、同名 .md），如「requirement-docs/需求说明.md」 */
   markdown_path: string;
   message: string;
+  /** 本次上传触发自动淘汰的源文件名（超出会话上限的最旧文件），需移除对应附件卡 */
+  evicted?: string[];
+  /** 是否已镜像到会话容器；false 表示仅保存成功，下一轮提交前会重试同步 */
+  synced?: boolean;
 }
 
 export interface HealthResponse {

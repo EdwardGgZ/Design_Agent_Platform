@@ -112,6 +112,12 @@ class UploadDocResponse(BaseModel):
     # 如「requirement-docs/需求说明.md」
     markdown_path: str
     message: str = ""
+    # 本次上传触发自动淘汰的源文件名（超出会话上限的最旧文件），前端据此
+    # 移除对应附件卡并提示用户；空列表表示未发生淘汰。
+    evicted: list[str] = []
+    # 是否已镜像到会话容器：False 表示只落在 backend，容器仍是旧快照
+    # （槽位未激活 / 网络失败等），下一轮对话提交前会重试。
+    synced: bool = True
 
 
 class ApprovalRequest(BaseModel):
