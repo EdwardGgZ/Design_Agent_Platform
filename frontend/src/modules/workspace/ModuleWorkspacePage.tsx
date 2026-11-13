@@ -574,12 +574,15 @@ export function ModuleWorkspacePage() {
         // 统一合并成一条，避免多文件时刷屏（与 DocChips 的上传提示一致）。
         const ok: string[] = [];
         const failed: string[] = [];
+        // 后端返回的「会话内留存总数」，最终取最后一次成功上传的值
+        let total = 0;
         const uploads = Promise.all(
           files.map(async (file) => {
             try {
               const doc = await uploadSessionFile(newSid, file);
               useConversationStore.getState().addUploadedDoc(newSid, doc);
               ok.push(doc.filename);
+              total = doc.total;
             } catch (err) {
               // 展示后端 detail（如「当前正在处理对话轮次」/「会话未活跃」），
               // 不再吞成无信息量的「上传失败」
@@ -590,19 +593,19 @@ export function ModuleWorkspacePage() {
           }),
         ).then(() => {
           const store = useConversationStore.getState();
-          // 单文件保留原文案；多文件合并成一条，避免刷屏
+          // 统一「当前保留 N 个」快照口径，避免与上次留存数对不上产生歧义
           if (ok.length === 1 && failed.length === 0) {
             store.addSystemMessage(
               newSid,
               'info',
-              `文件「${ok[0]}」上传成功（本对话最多保留 5 个文件，超出自动删除最早的文件），Agent 将在对话中解析`,
+              `文件「${ok[0]}」上传成功，当前会话共保留 ${total} 个文件（上限 5 个，超出自动删除最早的）`,
             );
           } else {
             if (ok.length > 0) {
               store.addSystemMessage(
                 newSid,
                 'info',
-                `已上传 ${ok.length} 个文件（本对话最多保留 5 个文件，超出自动删除最早的文件），Agent 将在对话中解析`,
+                `上传成功，当前会话共保留 ${total} 个文件（上限 5 个，超出自动删除最早的）`,
               );
             }
             if (failed.length > 0) {

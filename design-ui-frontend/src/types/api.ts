@@ -113,6 +113,8 @@ export interface UploadDocResponse {
   /** Agent 解析产物的预期路径（与源文件同目录、同名 .md），如「requirement-docs/需求说明.md」 */
   markdown_path: string;
   message: string;
+  /** 本次上传（含淘汰）后会话内当前留存的源文件总数 */
+  total: number;
 }
 
 export interface HealthResponse {

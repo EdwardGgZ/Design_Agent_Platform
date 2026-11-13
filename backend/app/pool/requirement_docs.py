@@ -148,7 +148,14 @@ async def reconcile_requirement_docs(live: Any) -> None:
       0. 自愈：backend 权威目录缺失/为空时先从 MinIO 拉回需求文档；
       1. pull：容器内 Agent 生成的 .md 解析产物 → backend 权威目录；
       2. push：backend 权威目录中的源文件 → 容器（全量覆盖容器内源文件，
-         容器内 .md 保留）。
+         并清理容器里「源文件已被淘汰」的孤儿 .md）。
+
+    防孤儿（保持「先 pull 后 push」的原始顺序，收口放在 backend）：
+    pull 时容器侧 collect_md_tar 可能因「容器里源文件仍在」把已淘汰源文件
+    的旧 .md 一并打包回传；但 backend 收口 replace_md_from_tar 以 backend
+    目录为判据（同名源文件是否仍存在于 backend 权威目录），已淘汰源文件的
+    .md 被判为孤儿、丢弃不写回。故无需依赖 push 先清容器，先 pull 即可
+    保证 backend 不被孤儿 .md 污染。
 
     完成后 build_requirement_context 可读到最新解析内容；任一步失败只记
     日志，不阻塞对话轮次（回退为未解析提示）。
@@ -196,12 +203,20 @@ async def reconcile_requirement_docs(live: Any) -> None:
             # 拉回需求文档；拉回失败则说明该会话确实没有需求文档（不提前
             # 返回——pull 仍会把容器内 Agent 已解析的 .md 回传，避免重复解析）。
             await _self_heal_from_minio(live, module, req_dir)
-        # 1) pull：容器 .md → backend（Agent 本轮/前轮写的解析产物）
+        # 1) pull：容器 .md → backend（backend 收口 replace_md_from_tar 过滤孤儿）
         md_tar = await _pull_md_tar(slot)
         if md_tar is not None:
             await asyncio.to_thread(replace_md_from_tar, req_dir, md_tar)
-        # 2) push：backend 源文件 → 容器（覆盖容器内源文件，清残留）
+        log.info(
+            "[diag] reconcile 完成 pull，req_dir=%s 目录条目=%s",
+            req_dir, sorted(p.name for p in req_dir.iterdir()) if req_dir.is_dir() else [],
+        )
+        # 2) push：backend 源文件 → 容器（全量覆盖，并清理容器内孤儿 .md）
         src_tar = await asyncio.to_thread(collect_sources_tar, req_dir)
         await _push_sources(slot, src_tar)
+        log.info(
+            "[diag] reconcile 完成 push，req_dir=%s 目录条目=%s",
+            req_dir, sorted(p.name for p in req_dir.iterdir()) if req_dir.is_dir() else [],
+        )
     except Exception as exc:
         log.warning("需求文档同步失败（忽略，回退原逻辑）：%s", exc)

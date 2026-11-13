@@ -175,6 +175,9 @@ export function UploadButton({
     setUploading(true);
     const ok: string[] = [];
     const failed: string[] = [];
+    // 后端每次上传返回「会话内当前留存总数 total」；串行上传时最后一次成功
+    // 的 total 即最终留存数（跨轮累计，含本次淘汰）。
+    let total = 0;
     // 串行而非并发：后端每次上传都会调 reconcile_requirement_docs，
     // 把整个需求文档目录打包推给池容器；并发 N 个等于 N 份全量快照
     // 同时覆盖同一目录，做重复的活且落地顺序不确定。
@@ -183,6 +186,7 @@ export function UploadButton({
         const doc = await uploadSessionFile(sid, file);
         useConversationStore.getState().addUploadedDoc(sid, doc);
         ok.push(doc.filename);
+        total = doc.total;
       } catch (err) {
         // 单个文件失败不影响其余文件（后端每次请求是独立事务）
         failed.push(`${file.name}（${(await extractErrorDetail(err)) ?? '上传失败'}）`);
@@ -190,19 +194,20 @@ export function UploadButton({
     }
 
     const store = useConversationStore.getState();
-    // 单文件保留原文案（信息最足）；多文件合并成一条，避免刷屏
+    // 统一「当前保留 N 个」快照口径：不报「本次传了几个」，避免用户
+    // 拿本次数与上次留存数对不上而产生歧义。
     if (ok.length === 1 && failed.length === 0) {
       store.addSystemMessage(
         sid,
         'info',
-        `文件「${ok[0]}」上传成功（本对话最多保留 5 个文件，超出自动删除最早的文件），Agent 将在对话中解析`,
+        `文件「${ok[0]}」上传成功，当前会话共保留 ${total} 个文件（上限 5 个，超出自动删除最早的）`,
       );
     } else {
       if (ok.length > 0) {
         store.addSystemMessage(
           sid,
           'info',
-          `已上传 ${ok.length} 个文件（本对话最多保留 5 个文件，超出自动删除最早的文件），Agent 将在对话中解析`,
+          `上传成功，当前会话共保留 ${total} 个文件（上限 5 个，超出自动删除最早的）`,
         );
       }
       if (failed.length > 0) {

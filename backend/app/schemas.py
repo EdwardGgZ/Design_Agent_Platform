@@ -112,6 +112,9 @@ class UploadDocResponse(BaseModel):
     # 如「requirement-docs/需求说明.md」
     markdown_path: str
     message: str = ""
+    # 本次上传（含淘汰）后，会话内当前留存的源文件总数；供前端展示
+    # 「会话内共 N 个文件」，让跨轮累计计数有意义。
+    total: int = 0
 
 
 class ApprovalRequest(BaseModel):

@@ -40,10 +40,15 @@ from app.config import settings
 from app.core.document_parser import (
     MAX_UPLOAD_SIZE,
     REQ_DIR_NAME,
+    _is_manifest,
     build_requirement_context,
+    is_orphan_md,
+    is_parsed_md,
     is_supported,
     is_supported_image,
+    read_uploaded_manifest,
     requirement_dir,
+    write_uploaded_manifest,
 )
 from app.db import get_db
 from app.pool.requirement_docs import reconcile_requirement_docs
@@ -844,26 +849,61 @@ async def submit_turn_rest(
         finished_at=final_turn.finished_at,
     )
 
-def _evict_oldest_docs(req_dir: Path) -> None:
+def _evict_oldest_docs(req_dir: Path) -> int:
     """淘汰会话需求文档目录中超出上限的最旧源文件（连带同名 .md）。
 
-    淘汰对用户无感知，由前端上传提示统一告知「最多保留 5 个文件」；
-    本函数只负责落盘清理，不返回被删清单。
+    返回淘汰后当前留存的源文件总数，供 upload_doc 回传给前端展示
+    「会话内共 N 个文件」；淘汰动作本身对用户无感知。
+
+    源文件 = 所有非 .md 文件 + 用户上传的 .md 源文档（清单判定）。Agent 解析
+    产出的 .md（有同名源文件）与孤儿 .md（源文件已淘汰）不计入；清单文件
+    本身也排除。淘汰时同步从清单移除被删源文件，保持清单与实际一致。
     """
     req_dir = Path(req_dir)
     if not req_dir.is_dir():
-        return
+        return 0
+    uploaded = read_uploaded_manifest(req_dir)
+    log.info("[diag] _evict_oldest_docs 入口：目录=%s 清单=%s", req_dir, sorted(uploaded))
+    log.info("[diag] 目录内全部条目=%s", sorted(p.name for p in req_dir.iterdir() if p.is_file()))
+    # 前置清理：删除孤儿 .md（源文件已被淘汰、非用户上传的残留产物），
+    # 它们不计入 total、也不参与淘汰。孤儿 .md 在源头已被堵住——reconcile
+    # 保持「先 pull 后 push」，pull 收口 replace_md_from_tar 以 backend 目录
+    # 判据丢弃已淘汰源文件的 .md，push 再清容器内孤儿 .md；但自愈
+    # （_self_heal_from_minio 恢复旧快照）仍可能带回历史残留，此处是 backend
+    # 权威目录的兜底收敛点。
+    for p in list(req_dir.iterdir()):
+        if p.is_file() and is_orphan_md(req_dir, p):
+            log.info("[diag] 前置清理孤儿 .md：%s", p.name)
+            try:
+                p.unlink(missing_ok=True)
+            except OSError:
+                pass
     srcs = sorted(
-        (p for p in req_dir.iterdir() if p.is_file() and p.suffix.lower() != ".md"),
+        (
+            p for p in req_dir.iterdir()
+            if p.is_file()
+            and not _is_manifest(p)
+            and not is_parsed_md(req_dir, p)     # 排除解析产物
+            and not is_orphan_md(req_dir, p)     # 排除孤儿（上面已清理，防御性）
+        ),
         key=lambda p: p.stat().st_mtime,
     )
+    log.info("[diag] 过滤后源文件=%s", [p.name for p in srcs])
+    changed = False
     while len(srcs) > MAX_REQ_DOCS:
         oldest = srcs.pop(0)
+        log.info("[diag] 淘汰最旧：%s（st_mtime=%s）", oldest.name, oldest.stat().st_mtime)
         try:
             oldest.unlink(missing_ok=True)
             (req_dir / (oldest.stem + ".md")).unlink(missing_ok=True)
         except OSError:
             pass
+        uploaded.discard(oldest.name)
+        changed = True
+    if changed:
+        write_uploaded_manifest(req_dir, uploaded)
+    log.info("[diag2] _evict_oldest_docs 返回 len(srcs)=%d, MAX_REQ_DOCS=%d", len(srcs), MAX_REQ_DOCS)
+    return len(srcs)
 
 
 def _safe_upload_name(name: str) -> str:
@@ -871,6 +911,20 @@ def _safe_upload_name(name: str) -> str:
     base = Path(name).name.strip()
     base = re.sub(r"[\\/:*?\"<>|\x00-\x1f]", "_", base)
     return base[:200] or "document"
+
+
+def _record_upload(req_dir: Path, filename: str) -> None:
+    """把新上传的文件名写入用户上传清单（_uploaded.json）。"""
+    uploaded = read_uploaded_manifest(req_dir)
+    uploaded.add(filename)
+    write_uploaded_manifest(req_dir, uploaded)
+
+
+def _record_delete(req_dir: Path, filename: str) -> None:
+    """从用户上传清单移除被删除的文件名。"""
+    uploaded = read_uploaded_manifest(req_dir)
+    uploaded.discard(filename)
+    write_uploaded_manifest(req_dir, uploaded)
 
 
 def _runtime_req_session_id(live: Any) -> str | None:
@@ -937,9 +991,15 @@ async def upload_doc(
     # 同名覆盖：先清理旧的解析产物，避免 Agent 读到过期内容
     (req_dir / (Path(filename).stem + ".md")).unlink(missing_ok=True)
     await run_in_threadpool(src.write_bytes, data)
+    # 记录用户上传清单：显式标记「该文件名是用户上传的源文件」，供后续
+    # 区分「用户上传的 .md」与「Agent 解析产物 / 孤儿 .md」。
+    await run_in_threadpool(
+        _record_upload, req_dir, filename,
+    )
     # 落盘后统计同一会话目录内累计源文件数，超出上限淘汰最旧（连带同名 .md）。
     # 同一 sid 的目录跨多轮对话、分批上传持续累积，此处是唯一收敛点。
-    await run_in_threadpool(_evict_oldest_docs, req_dir)
+    # total 为淘汰后当前留存总数，回传前端用于「会话内共 N 个文件」提示。
+    total = await run_in_threadpool(_evict_oldest_docs, req_dir)
 
     # 若会话已绑定预暖池容器（warm_pool_index 有效），立即把新上传的源文件
     # 同步到容器私有副本，使文件上传即到达池容器，不再依赖提交轮次时才同步
@@ -958,6 +1018,7 @@ async def upload_doc(
         # Agent 解析后的预期产物路径（与源文件同目录、同名 .md）
         markdown_path=f"{REQ_DIR_NAME}/{Path(filename).stem}.md",
         message="上传成功，Agent 将在对话中解析该文件",
+        total=total,
     )
 
 
@@ -992,6 +1053,8 @@ async def delete_doc(
             pass
     if not removed:
         raise HTTPException(status_code=404, detail="文件未找到")
+    # 同步从用户上传清单移除被删文件名，保持清单与实际一致
+    await run_in_threadpool(_record_delete, req_dir, safe)
     return {"deleted": True, "filename": safe}
 
 
