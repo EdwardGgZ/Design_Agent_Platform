@@ -46,12 +46,11 @@ from app.core.document_parser import (
     is_supported_image,
     is_uploaded_doc,
     read_uploaded_manifest,
-    requirement_dir,
     source_files,
     write_uploaded_manifest,
 )
 from app.db import get_db
-from app.pool.requirement_docs import reconcile_requirement_docs
+from app.pool.requirement_docs import reconcile_requirement_docs, resolve_req_dir
 from app.deps import GuipUserInfo, get_guip_user_info
 from app.db.models import (
     Conversation,
@@ -796,8 +795,10 @@ async def submit_turn_rest(
     text = body.text
     image_paths: list[str] = []
     if body.files:
+        # 目录归位（历史 uuid 目录 → derive 目录）必须在注入前完成，否则
+        # build_requirement_context 会按 derive 目录找不到源文件而静默跳过。
+        req_dir = await resolve_req_dir(live)
         await reconcile_requirement_docs(live)
-        req_dir = requirement_dir(Path(live.cwd), session_id=_runtime_req_session_id(live))
         doc_files: list[str] = []
         for name in body.files:
             safe_name = Path(name).name
@@ -933,16 +934,14 @@ def _record_delete(req_dir: Path, filename: str) -> None:
 
 
 def _runtime_req_session_id(live: Any) -> str | None:
-    """返回需求文档目录命名所用的会话标识（预暖池用 derive id，进程模式 None）。
+    """需求文档目录命名所用的会话标识：恒为 derive 快照 id。
 
-    预暖池容器内工作区/需求文档目录以 derive session_id 命名
-    （app.pool.agent._start_oh / /requirement-docs/sync），backend 权威目录
-    必须同源，否则注入给 Agent 的绝对路径在容器内命中不了；本地进程模式
-    同机共享文件系统，目录名取 cwd.name（uuid 路由 id）即可。
+    目录名只取决于会话工作区，与「此刻有没有预暖槽位」无关 —— 槽位在每轮
+    结束时归还（warm_pool_index 清空），拿它当命名依据会让轮次间的上传落到
+    ``requirement-docs/{uuid}``、而提交注入读的是 ``{derive_id}``，用户侧表现
+    为「文件上传成功但对话里看不到」。
     """
-    if getattr(live, "warm_pool_index", None) is not None:
-        return getattr(live, "session_id", None)
-    return None
+    return getattr(live, "session_id", None)
 
 
 @router.post("/{sid}/files", response_model=UploadDocResponse)
@@ -990,10 +989,11 @@ async def upload_doc(
             detail=f"文件过大（上限 {MAX_UPLOAD_SIZE // (1024 * 1024)}MB）",
         )
 
-    req_dir = requirement_dir(Path(live.cwd), session_id=_runtime_req_session_id(live))
     # 写盘 → 记录清单 → 淘汰 → 镜像整体串行：并发上传时这几步必须基于同一份
     # 目录状态，否则会出现「A 刚写入被 B 的淘汰删掉」、清单丢条目或数量抖动。
+    # 目录解析（含历史 uuid 目录归位）也放在锁内，避免两个上传同时迁移。
     async with _upload_lock(sid):
+        req_dir = await resolve_req_dir(live)
         await run_in_threadpool(req_dir.mkdir, parents=True, exist_ok=True)
         src = req_dir / filename
         # 同名覆盖：先清理旧的解析产物，避免 Agent 读到过期内容。用户自己
@@ -1011,17 +1011,15 @@ async def upload_doc(
         # 对应附件卡）。
         total, evicted = await run_in_threadpool(_evict_oldest_docs, req_dir)
 
-        # 若会话已绑定预暖池容器（warm_pool_index 有效），立即把 backend 目录
         # 整体镜像到容器私有副本（先清空再解压），保证容器内源文件数量与 .md
-        # 与 backend 完全一致；不再依赖提交轮次时才同步。失败只标记
-        # synced=False（前端提示待同步），不影响本次上传结果。
-        synced = True
-        if getattr(live, "warm_pool_index", None) is not None:
-            try:
-                synced = await reconcile_requirement_docs(live)
-            except Exception as exc:
-                synced = False
-                log.warning("上传后镜像需求文档到容器失败（容错，提交时重试）：%s", exc)
+        # 与 backend 完全一致；不再依赖提交轮次时才同步。同步与否由 reconcile
+        # 自己判定：会话未绑定槽位时它返回 False（文件只落在 backend，下一轮
+        # 提交前收敛），前端据此提示「将在下一轮对话同步」，不谎报已生效。
+        try:
+            synced = await reconcile_requirement_docs(live)
+        except Exception as exc:
+            synced = False
+            log.warning("上传后镜像需求文档到容器失败（容错，提交时重试）：%s", exc)
 
     return UploadDocResponse(
         filename=filename,
@@ -1052,12 +1050,14 @@ async def delete_doc(
         raise HTTPException(status_code=409, detail="会话未活跃；请刷新页面后重试")
 
     safe = _safe_upload_name(filename)
-    req_dir = requirement_dir(Path(live.cwd), session_id=_runtime_req_session_id(live)).resolve()
-    candidates = [
-        req_dir / safe,
-        req_dir / (Path(safe).stem + ".md"),
-    ]
     async with _upload_lock(sid):
+        # 目录归位后再删：历史遗留写在 uuid 目录里的文件也是用户能看到的附件，
+        # 归位后删除才对得上「删掉的那个」。
+        req_dir = (await resolve_req_dir(live)).resolve()
+        candidates = [
+            req_dir / safe,
+            req_dir / (Path(safe).stem + ".md"),
+        ]
         removed = False
         for p in candidates:
             try:
@@ -1074,7 +1074,7 @@ async def delete_doc(
         # 删除后立即镜像：否则容器继续持有已删除的文件（漏删的源文件会
         # 被 Agent 当作用户资料读取），要等到下一轮提交才收敛。轮次执行中
         # 不动容器，避免 Agent 读目录时文件被替换。
-        if not live.busy and getattr(live, "warm_pool_index", None) is not None:
+        if not live.busy:
             try:
                 # allow_empty：删光最后一个文件时也要把容器清空，不能因为
                 # 「backend 目录为空」就跳过镜像留下旧文件。

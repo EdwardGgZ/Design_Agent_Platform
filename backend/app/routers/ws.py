@@ -26,7 +26,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSock
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.core.document_parser import build_requirement_context, is_supported_image, requirement_dir
+from app.core.document_parser import build_requirement_context, is_supported_image
 from app.db import SessionLocal, get_db
 from app.db.models import Conversation, SessionStatus
 from app.observability import metrics as obs_metrics
@@ -42,7 +42,7 @@ from app.pool.admission import (
     QueueTimeoutError,
     LoginQuotaExceeded,
 )
-from app.pool.requirement_docs import reconcile_requirement_docs
+from app.pool.requirement_docs import reconcile_requirement_docs, resolve_req_dir
 from app.session.supervisor import CapacityFullError, SessionNotFound, get_supervisor
 from app.session.lifecycle import SessionState
 from app.runtime.factory import BackendProcessError, BACKEND_START_FAILED_CODE
@@ -538,13 +538,11 @@ async def session_ws(
                 user_prompt = text
                 image_paths: list[str] = []
                 if files and live is not None:
+                    # 目录名恒为 derive 快照 id（与容器内副本同名），不看当前
+                    # 是否占用槽位；归位后再注入，否则源文件找不到会被静默跳过。
+                    req_dir = await resolve_req_dir(live)
                     await reconcile_requirement_docs(live)
-                    session_id = (
-                        getattr(live, "session_id", None)
-                        if getattr(live, "warm_pool_index", None) is not None
-                        else None
-                    )
-                    req_dir = requirement_dir(Path(live.cwd), session_id=session_id)
+                    session_id = getattr(live, "session_id", None)
                     doc_files: list[str] = []
                     for name in files:
                         safe_name = Path(name).name

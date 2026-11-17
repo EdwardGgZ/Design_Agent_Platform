@@ -177,18 +177,78 @@ def source_files(req_dir: Path) -> list[Path]:
 
 
 def requirement_dir(cwd: Path, session_id: str | None = None) -> Path:
-    """需求文档真实存储目录（工作区外，module 级）。
+    """需求文档存储目录（工作区外，module 级）；目录名默认取 cwd 名。
 
-    cwd 为会话工作区 ``{workspace_root}/{module}/{sid}``；默认返回
-    ``{workspace_root}/{module}/requirement-docs/{cwd.name}``。预暖池容器内
-    工作区与 backend 的 uuid 路由 cwd 不同名（容器用 derive session_id，见
-    app.pool.agent._start_oh），传入 ``session_id`` 时以它作为目录名，保证
-    backend 权威目录与容器私有副本路径一致（注入给 Agent 的绝对路径在容器
-    内可命中）。
+    业务代码请用 ``session_requirement_dir`` / ``adopt_legacy_req_dir``，
+    本函数只负责「给定目录名拼路径」这一件事。
     """
     cwd = Path(cwd)
     name = session_id or cwd.name
     return cwd.parent / REQ_DIR_NAME / name
+
+
+def session_requirement_dir(cwd: Path) -> Path:
+    """会话需求文档权威目录：目录名恒为 derive 快照 id。
+
+    目录名只由工作区**绝对路径**决定，与会话此刻是否占用预暖容器槽位无关。
+    这一点是硬约束：上传、删除、提交注入、容器镜像、MinIO 存档五条链路必须
+    落在同一目录，否则同一会话的文件会分裂成两份（用户侧表现为「切 pool 后
+    刚传的文件不见了」）。derive 命名同时保证与容器内私有副本同名 —— 容器
+    侧目录也是 derive id（见 app.pool.agent 的 activate / requirement-docs
+    接口），注入给 Agent 的绝对路径在容器内才能命中。
+    """
+    from app.runtime.factory import derive_session_id
+
+    cwd = Path(cwd)
+    return requirement_dir(cwd, session_id=derive_session_id(cwd))
+
+
+def adopt_legacy_req_dir(cwd: Path, target: Path | None = None) -> Path:
+    """返回会话需求文档目录，并把历史 uuid 命名目录里的文件迁入（同步）。
+
+    旧版按 uuid 路由 id 命名目录（``requirement-docs/{uuid}``），与容器侧的
+    derive 命名不一致：遗留文件既不会被镜像进容器，也不会被打包进 MinIO
+    存档，等于凭空消失。这里把旧目录里的文件搬到目标目录，重复调用无副作用。
+
+    搬迁以**文件**为单位（不是「目录为空才整体搬」）：目标目录已有新上传的
+    文件时，历史遗留文件照样能补进来；同名文件以目标目录版本为准、旧的不覆盖；
+    中途失败或并发下已搬过的文件下次自动跳过，不会出现「搬了一半就永久不搬」。
+
+    ``target`` 缺省按工作区现算 derive 目录；调用方持有平台侧的 derive id
+    时直接传入，保证与容器副本目录逐字一致。
+    """
+    cwd = Path(cwd)
+    target = target or session_requirement_dir(cwd)
+    legacy = requirement_dir(cwd)
+    if legacy == target or not legacy.is_dir():
+        return target
+    target.mkdir(parents=True, exist_ok=True)
+    # 清单先合并：_uploaded.json 是「用户上传的 .md 也是源文件」的唯一依据，
+    # 两个目录各有一份时不能按同名跳过（丢了旧清单，搬过去的 .md 会被当成
+    # Agent 解析产物，不计数量、还可能被当孤儿 .md 丢掉）。
+    legacy_manifest = legacy / UPLOADED_MANIFEST
+    if legacy_manifest.is_file():
+        write_uploaded_manifest(
+            target, read_uploaded_manifest(target) | read_uploaded_manifest(legacy)
+        )
+        legacy_manifest.unlink(missing_ok=True)
+    moved = 0
+    for p in list(legacy.iterdir()):
+        if not p.is_file() or _is_manifest(p):
+            continue
+        dest = target / p.name
+        if dest.exists():
+            # 目标已有同名文件（更新的一份）：保留目标，旧副本原地留着待人工确认，
+            # 不能覆盖用户的当前数据。
+            continue
+        try:
+            shutil.move(str(p), str(dest))
+            moved += 1
+        except OSError as exc:
+            log.warning("需求文档旧目录迁移失败（下次访问重试）: %s → %s（%s）", p, dest, exc)
+    if moved:
+        log.info("需求文档旧目录迁移完成：%s → %s（%d 个文件）", legacy, target, moved)
+    return target
 
 
 # ── tar 同步工具（backend 权威目录 ↔ 会话容器私有副本） ──────────────────

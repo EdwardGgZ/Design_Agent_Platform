@@ -1446,6 +1446,15 @@ def _write_oh_settings(
     # 放宽到 600s。无条件写入（幂等），不依赖网关配置是否齐全。
     cfg["timeout"] = _env_number("OPENHARNESS_TIMEOUT", 600.0)
 
+    # 单次输出上限：oh 出厂默认 16384（Settings.max_tokens），平台侧此前未写入该
+    # 字段，所以一直是 16384。写一个 HTML 原型页时单块 4000~6000 字符，写两块
+    # 连同思考就撞上限；撞上限的那次响应没有工具调用，agent loop 以「tool_uses
+    # 为空」判定回合自然结束（OH engine/query.py），界面表现为「说到一半停下、
+    # 要用户再说继续」。放宽到 32768，让单轮能连续写更多块。
+    # 网关若限得更小，oh 会捕获 "supports at most N completion tokens" 自动降到
+    # 该值重试，不会让请求失败；上限仍受 context_window_tokens(128000) 裁剪。
+    cfg["max_tokens"] = int(_env_number("OPENHARNESS_MAX_TOKENS", 32768))
+
     # 上下文窗口 / auto-compact 阈值：非 Claude 模型 context_window_tokens=None
     # 时 oh 回退保守默认 200K，阈值随之算成 ~167K，远超 Qwen 实际 128K 窗口
     # ——长对话会在 auto-compact 触发前先撞 context length exceeded。显式声明

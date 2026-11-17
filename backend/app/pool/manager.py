@@ -335,10 +335,11 @@ class WarmPool:
             if key.startswith(("QWENTTS_", "QWENASR_")):
                 env_list.append(f"{key}={value}")
         # openharness 行为调优透传：pool_agent 启动时写入 settings.json（见
-        # app/pool/agent.py::_write_oh_settings）。窗口/阈值是 profile（网关）
-        # 级单一值，不做 per-model；留空则用 pool_agent 内置默认。
+        # app/pool/agent.py::_write_oh_settings）。窗口/阈值/输出上限是 profile
+        # （网关）级单一值，不做 per-model；留空则用 pool_agent 内置默认。
         for key in (
             "OPENHARNESS_TIMEOUT",
+            "OPENHARNESS_MAX_TOKENS",
             "OPENHARNESS_CONTEXT_WINDOW_TOKENS",
             "OPENHARNESS_AUTO_COMPACT_THRESHOLD_TOKENS",
             # 禁外网开关（默认关闭网络豁免即禁网）：显式置 false 才放行，

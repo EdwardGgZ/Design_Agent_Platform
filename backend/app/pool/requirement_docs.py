@@ -17,24 +17,29 @@
 （requirement-docs.tar.gz，见 app.store.session / app.pool.agent）；backend
 权威目录缺失（如容器重建后挂载卷已移除）时 reconcile 自动从 MinIO 拉回。
 
-本地进程模式（非预暖池）backend 与 oh 子进程同机共享 /workspaces，
-无需同步（warm_pool_index 为 None 时自动跳过）。
+目录命名：backend 权威目录与容器私有副本都以 derive 快照 id 命名（见
+``document_parser.session_requirement_dir``），目录名与会话当前是否占用槽位
+无关 —— 槽位每轮结束都会归还，拿它当命名依据会让文件分裂到两个目录。
+
+会话未绑定槽位（COLD）时无可写容器，reconcile 如实返回 False，文件先落在
+backend，下一轮提交绑定槽位后自动收敛。
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-import shutil
 from pathlib import Path
 from typing import Any
 
 import aiohttp
 
 from app.core.document_parser import (
+    adopt_legacy_req_dir,
     collect_all_tar,
     replace_md_from_tar,
     requirement_dir,
+    session_requirement_dir,
     source_files,
 )
 from app.plugins.registry import get_skill_config
@@ -43,12 +48,27 @@ from app.schemas import SessionType
 log = logging.getLogger(__name__)
 
 
-def _migrate_legacy_req_dir(legacy: Path, target: Path) -> None:
-    """把旧版 uuid 命名目录中的文件整体迁入 derive 命名目录（同步调用）。"""
-    target.mkdir(parents=True, exist_ok=True)
-    for p in list(legacy.iterdir()):
-        if p.is_file():
-            shutil.move(str(p), str(target / p.name))
+async def resolve_req_dir(live: Any, *, migrate: bool = True) -> Path:
+    """会话需求文档权威目录（目录名 = derive 快照 id）。
+
+    上传 / 删除 / 提交注入 / 容器镜像统一走这里，目录名只取决于会话工作区，
+    不取决于「此刻有没有预暖槽位」—— 后者在每轮结束时会被清空（槽位归还），
+    拿它当命名依据会让同一会话的文件分裂到两个目录。
+
+    目录名优先取 ``live.session_id``：它就是容器 activate 时登记的 derive id，
+    与容器内私有副本目录逐字相同（注入给 Agent 的绝对路径才能在容器内命中）；
+    缺失时才用工作区现算。
+
+    ``migrate``：是否顺带把历史 uuid 命名目录里的文件迁入。
+    """
+    cwd = Path(live.cwd)
+    derive = getattr(live, "session_id", None)
+    target = (
+        requirement_dir(cwd, session_id=derive) if derive else session_requirement_dir(cwd)
+    )
+    if not migrate:
+        return target
+    return await asyncio.to_thread(adopt_legacy_req_dir, cwd, target)
 
 
 def _module_of(live: Any) -> str:
@@ -170,14 +190,22 @@ async def reconcile_requirement_docs(live: Any, *, allow_empty: bool = False) ->
     推空会把容器里唯一一份 .md 也清掉；删除接口显式传 True —— 用户主动
     删光所有文件时容器必须跟着清空。
 
-    返回是否同步成功：False 表示容器仍是旧快照（未激活 / 会话不匹配 /
-    网络或控制端口失败 / backend 目录为空且不允许清空），调用方（上传
-    接口）据此提示用户「待下一轮对话前重试」，而不是假装已生效。任一步
-    失败都不抛异常，不阻塞上传与对话轮次。
+    返回是否同步成功：False 表示文件还没进容器（会话当前没有绑定槽位 /
+    槽位未激活 / 会话不匹配 / 网络或控制端口失败 / backend 目录为空且不允许
+    清空）。调用方据此提示「待下一轮对话前重试」，不假装已生效。任一步失败
+    都不抛异常，不阻塞上传与对话轮次。
     """
     warm_idx = getattr(live, "warm_pool_index", None)
     if warm_idx is None:
-        return True  # 本地进程模式：同机共享文件系统，无需同步
+        # 槽位在每轮结束时归还（live.warm_pool_index 清空），此时会话没有容器
+        # 可写，文件只落在 backend。下一轮提交前会重新绑定槽位并再次 reconcile，
+        # 所以这里如实返回 False：假装成功会让前端漏掉「待同步」提示，用户以为
+        # 文件已经进容器了。
+        log.info(
+            "需求文档暂未同步：会话当前未绑定预暖槽位（下次提交前自动收敛）: %s",
+            getattr(live, "sid", ""),
+        )
+        return False
     try:
         from app.pool.manager import PoolSlotState, get_warm_pool
 
@@ -198,25 +226,11 @@ async def reconcile_requirement_docs(live: Any, *, allow_empty: bool = False) ->
             )
             return False
         module = _module_of(live)
-        # 预暖池容器内工作区/需求文档目录以 derive session_id 命名，backend
-        # 权威目录必须同源，否则 push 落点与注入给 Agent 的绝对路径都对不上。
-        req_dir = requirement_dir(Path(live.cwd), session_id=live_sid)
+        # 目录名恒为 derive session_id（与容器内私有副本同名）；allow_empty
+        # 时不迁移旧目录：旧目录里可能是删除前的副本，迁进来会让删除复活。
+        req_dir = await resolve_req_dir(live, migrate=not allow_empty)
         if not req_dir.is_dir() or not any(req_dir.iterdir()):
-            # allow_empty（删除接口显式清空）时不得迁移/自愈：MinIO 存档与旧
-            # 版目录里都还是删除前的旧副本，拉回来会把用户刚删的文件复活。
             if not allow_empty:
-                # 旧版 backend 权威目录以 uuid 路由 id 命名（requirement-docs/{
-                # 路由 sid}），与容器侧 derive 命名不一致；发现旧目录有内容时整体
-                # 迁入 derive 目录，避免已上传文件丢失（仅当新目录为空时迁一次）。
-                legacy = requirement_dir(Path(live.cwd))
-                if legacy != req_dir and legacy.is_dir() and any(legacy.iterdir()):
-                    try:
-                        await asyncio.to_thread(_migrate_legacy_req_dir, legacy, req_dir)
-                        log.info(
-                            "需求文档旧目录迁移完成：%s → %s", legacy, req_dir,
-                        )
-                    except Exception as exc:
-                        log.warning("需求文档旧目录迁移失败（忽略）: %s", exc)
                 # 自愈：backend 权威目录为空（容器重建 / 新 backend），先从 MinIO
                 # 拉回需求文档；拉回失败则说明该会话确实没有需求文档（不提前
                 # 返回——pull 仍会把容器内 Agent 已解析的 .md 回传，避免重复解析）。

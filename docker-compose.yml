@@ -101,9 +101,11 @@ services:
       # base_url/api_key 可省略，继承第一个带 base_url 的条目（默认网关）。
       # 例：[{"name":"deepseek-v4-flash,deepseek-v4-pro","base_url":"https://api.deepseek.com","api_key":"sk-xxx"}]
       - 'MODELS=${MODELS:-[]}'
-      # openharness 行为调优（统一配置，非 per-model）：API 超时 / 上下文窗口 /
-      # auto-compact 阈值，经 pool_agent 写入容器 settings.json；取值见 .env。
+      # openharness 行为调优（统一配置，非 per-model）：API 超时 / 单次输出上限 /
+      # 上下文窗口 / auto-compact 阈值，经 pool_agent 写入容器 settings.json；
+      # 取值见 .env，留空用内置默认。
       - OPENHARNESS_TIMEOUT=${OPENHARNESS_TIMEOUT:-}
+      - OPENHARNESS_MAX_TOKENS=${OPENHARNESS_MAX_TOKENS:-}
       - OPENHARNESS_CONTEXT_WINDOW_TOKENS=${OPENHARNESS_CONTEXT_WINDOW_TOKENS:-}
       - OPENHARNESS_AUTO_COMPACT_THRESHOLD_TOKENS=${OPENHARNESS_AUTO_COMPACT_THRESHOLD_TOKENS:-}
       # 多模态 vision 模型（图片解析，可留空）：主模型不能读图时由它把图片
