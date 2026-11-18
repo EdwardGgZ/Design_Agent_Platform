@@ -148,6 +148,18 @@ app.add_middleware(
 
 @app.middleware("http")
 async def user_identity_middleware(request: Request, call_next):
+    # 诊断：在路由处理之前记录所有 /files 请求到达后端时的原始 query。
+    # 位置在参数校验之前，因此 DELETE 因缺少 filename 报 422 时同样会打印。
+    # 用途：定位「删除文件的 filename 参数在哪一层丢失」——
+    #   raw_query 有 filename → 参数到了后端，问题在后端解析；
+    #   raw_query 为空 → 参数在客户端→网关→后端之间被剥掉。
+    if request.url.path.endswith("/files"):
+        logger.info(
+            "[DIAG-FILES] method=%s raw_query=%r url=%r",
+            request.method,
+            request.scope.get("query_string", b""),
+            str(request.url),
+        )
     if request.url.path in ("/healthz", "/readyz", "/metrics"):
         return await call_next(request)
     request.state.actor_key_id = None

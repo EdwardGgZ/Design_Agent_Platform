@@ -20,6 +20,26 @@ import type {
   UserStats,
 } from '../types/api';
 
+/**
+ * 组装查询参数：必须返回普通对象，不能返回 URLSearchParams。
+ *
+ * ky 判断「有没有查询参数」用的是 `searchParams.size > 0`（ky 内部
+ * hasSearchParameters）。URLSearchParams.size 是 Chrome 113 才引入的属性，
+ * 内网客户端内核为 Chromium 108，读出来是 undefined，于是被判定为「无参数」，
+ * 整段查询串被静默丢弃——表现为请求 URL 上完全没有任何 `?` 参数
+ * （后端收到后报查询参数 missing，例如删除文件 422）。
+ *
+ * 普通对象走 ky 的 `Object.keys().length > 0` 分支，任何内核都支持。
+ */
+function queryOf(entries: Record<string, string | number | undefined>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(entries)) {
+    if (value === undefined || value === '') continue;
+    out[key] = String(value);
+  }
+  return out;
+}
+
 export async function createSession(
   body: SessionCreateRequest,
   opts: { force?: boolean } = {},
@@ -48,11 +68,15 @@ export async function listSessions(params?: {
   offset?: number;
   session_type?: string;
 }): Promise<SessionListResponse> {
-  const searchParams = new URLSearchParams();
-  if (params?.limit !== undefined) searchParams.set('limit', String(params.limit));
-  if (params?.offset !== undefined) searchParams.set('offset', String(params.offset));
-  if (params?.session_type) searchParams.set('session_type', params.session_type);
-  return api.get(`${API_BASE_PATH}/v1/sessions`, { searchParams }).json<SessionListResponse>();
+  return api
+    .get(`${API_BASE_PATH}/v1/sessions`, {
+      searchParams: queryOf({
+        limit: params?.limit,
+        offset: params?.offset,
+        session_type: params?.session_type,
+      }),
+    })
+    .json<SessionListResponse>();
 }
 
 export async function getSession(sid: string): Promise<SessionResponse> {
@@ -74,10 +98,10 @@ export interface SessionOccupant {
  * 目标（正被别处生成的目标会话不算占用者）。预检失败由调用方容错（不阻断切换）。
  */
 export async function getBusyOccupant(excludeSid?: string): Promise<SessionOccupant | null> {
-  const searchParams = new URLSearchParams();
-  if (excludeSid) searchParams.set('exclude', excludeSid);
   const resp = await api
-    .get(`${API_BASE_PATH}/v1/sessions/occupant`, { searchParams })
+    .get(`${API_BASE_PATH}/v1/sessions/occupant`, {
+      searchParams: queryOf({ exclude: excludeSid }),
+    })
     .json<{ occupant: SessionOccupant | null }>();
   return resp.occupant;
 }
@@ -87,10 +111,11 @@ export async function listTurns(
   sid: string,
   params?: { after_index?: number; limit?: number },
 ): Promise<TurnListResponse> {
-  const searchParams = new URLSearchParams();
-  if (params?.after_index !== undefined) searchParams.set('after_index', String(params.after_index));
-  if (params?.limit !== undefined) searchParams.set('limit', String(params.limit));
-  return api.get(`${API_BASE_PATH}/v1/sessions/${sid}/turns`, { searchParams }).json<TurnListResponse>();
+  return api
+    .get(`${API_BASE_PATH}/v1/sessions/${sid}/turns`, {
+      searchParams: queryOf({ after_index: params?.after_index, limit: params?.limit }),
+    })
+    .json<TurnListResponse>();
 }
 
 export async function closeSession(sid: string): Promise<DeleteResponse> {
@@ -153,8 +178,9 @@ export async function uploadSessionFile(sid: string, file: File): Promise<Upload
 
 /** 删除已上传的需求说明文档（源文件与解析出的 markdown 一并清理）。 */
 export async function deleteSessionFile(sid: string, filename: string): Promise<void> {
-  const searchParams = new URLSearchParams({ filename });
-  await api.delete(`${API_BASE_PATH}/v1/sessions/${sid}/files`, { searchParams });
+  await api.delete(`${API_BASE_PATH}/v1/sessions/${sid}/files`, {
+    searchParams: queryOf({ filename }),
+  });
 }
 
 /** REST 兜底提交轮次（WS 不可用时，阻塞直到轮次完成）。files 为已上传需求文档路径列表。 */
