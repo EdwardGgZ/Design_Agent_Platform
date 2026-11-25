@@ -28,6 +28,8 @@ const AGENTS: AgentDescriptor[] = [
     maturity: 'ga',
     status: 'enabled',
     route: '/ui',
+    // 卡片先落到双专区首页（原型生成 / 原型编辑），再由它进工作台 /ui。
+    entryRoute: '/hub',
     sessionType: 'design-taste-frontend',
     theme: { iconClass: 'icon-ui' },
     artifactMediaTypes: ['text/html'],

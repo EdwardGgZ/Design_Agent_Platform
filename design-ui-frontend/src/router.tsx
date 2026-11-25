@@ -1,13 +1,16 @@
 // 路由表（ design-agent-platform）：能力域路由派生自 AgentRegistry，
 // 平台级页面（个人空间）单独声明。布局层承载 AppHeader + 错误横幅。
 //
-// 本工程是**单能力域的独立应用**（见 platform/registry.tsx）：没有主页卡片页，
-// `/` 与未知路径一律重定向进唯一能力域的工作台 —— 打开即是创作界面，
-// 也就不存在「返回首页」这个入口。
+// 本工程是**单能力域的独立应用**（见 platform/registry.tsx）：
+// - `/` 是双专区首页（原型生成 / 原型编辑），也是进入本应用的落地页；
+// - `/ui` 是唯一能力域的工作台，首页点「原型生成」进入；
+// - 未知路径回首页，不再直接落工作台（否则首页永远无法作为默认入口）。
+// 首页自带导航，因此不套 PlatformLayout（那会多出一条 AppHeader）。
 
 import { Suspense, lazy } from 'react';
 import { BrowserRouter, Navigate, Outlet, Route, Routes } from 'react-router-dom';
 import { ErrorBanner } from './components/Common/ErrorBanner';
+import { HomePage } from './modules/home/HomePage';
 import { listAgents } from './platform/registry';
 import { AppHeader } from './shared/AppHeader';
 
@@ -68,9 +71,10 @@ export function AppRouter() {
     // 也会丢端口/前缀。保留尾部 / 后所有站内 URL 统一为 /ui_agent/...。
     <BrowserRouter basename={import.meta.env.BASE_URL}>
       <Routes>
+        {/* 首页：自带导航（logo + 原型生成/原型编辑 + 个人空间 + 消息通知），
+            渲染在 PlatformLayout 之外，避免与 AppHeader 叠成两条导航。 */}
+        <Route path="/" element={<HomePage />} />
         <Route element={<PlatformLayout />}>
-          {/* 单能力域：根路径与未知路径统一落到工作台（无主页卡片页） */}
-          <Route path="/" element={<Navigate to="/ui" replace />} />
           {/* 能力域路由：注册表派生，新增能力域零路由改动 */}
           {listAgents().map((agent) => (
             <Route key={agent.id} path={agent.route}>
@@ -80,8 +84,9 @@ export function AppRouter() {
             </Route>
           ))}
           <Route path="/space" element={<SpacePage />} />
-          <Route path="*" element={<Navigate to="/ui" replace />} />
         </Route>
+        {/* 未知路径回首页（含旧书签里的 /index 之类） */}
+        <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </BrowserRouter>
   );

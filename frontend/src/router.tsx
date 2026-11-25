@@ -1,10 +1,14 @@
 // 路由表（ design-agent-platform）：能力域路由派生自 AgentRegistry，
 // 平台级页面（主页 / 个人空间）单独声明。布局层承载 AppHeader + 错误横幅。
+//
+// 三层入口：卡片页 "/" → 双专区首页 "/hub" → 能力域工作台 "/ui"。
+// "/hub" 自带导航，故渲染在 PlatformLayout 之外（进来会叠出两条导航条）。
 
 import { Suspense, lazy } from 'react';
 import { BrowserRouter, Outlet, Route, Routes } from 'react-router-dom';
 import { ErrorBanner } from './components/Common/ErrorBanner';
 import { HomePage } from './modules/home/HomePage';
+import { HubPage } from './modules/hub/HubPage';
 import { listAgents } from './platform/registry';
 import { AppHeader } from './shared/AppHeader';
 
@@ -65,6 +69,8 @@ export function AppRouter() {
     // 也会丢端口/前缀。保留尾部 / 后所有站内 URL 统一为 /design_agent/...。
     <BrowserRouter basename={import.meta.env.BASE_URL}>
       <Routes>
+        {/* 双专区首页：卡片页点「网页原型界面生成助手」落到这里，点「原型生成」进 /ui */}
+        <Route path="/hub" element={<HubPage />} />
         <Route element={<PlatformLayout />}>
           <Route path="/" element={<HomePage />} />
           {/* 能力域路由：注册表派生，新增能力域零路由改动 */}

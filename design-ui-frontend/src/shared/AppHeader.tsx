@@ -1,7 +1,6 @@
 // 平台顶栏（依据「饺小创 Dumpling Work」HTML 顶部导航栏视觉）。
-// 本工程是单能力域的独立前端：左上角 logo 可点击 —— 在工作台根（/ui）显示品牌
-// logo（纯展示），进入会话详情（/ui/:sid）或其它子页后显示「房子」返回图标，
-// 点击返回工作台首页 /ui（单能力域应用的「首页」）。模块名面包屑由路由派生。
+// 本工程是单能力域的独立前端：左上角 logo 可点击 —— 点击回到双专区首页 /，
+// 未在首页时显示「房子」图标（首页 "/" 自带导航，不渲染本组件）。模块名面包屑由路由派生。
 // 右侧只有一个动作按钮，在个人空间页会切换成「返回工作台」—— 见下方
 // isPlatformPage 处的说明。
 // 样式从 styles/demo.css 迁出至本文件同级 AppHeader.css，便于维护。
@@ -25,8 +24,10 @@ const PLATFORM_PAGE_NAMES: Record<string, string> = {
   '/space': '个人空间',
 };
 
-/** 本应用的根路由 = 唯一能力域的 route（见 src/router.tsx 里 "/" 的重定向）。 */
-const HOME_ROUTE = '/ui';
+/** 双专区首页（"从零设计 / 或让旧页面焕新"）：本应用现在的真正首页。 */
+const HOME_ROUTE = '/';
+/** 唯一能力域工作台：把会话交还给用户的地方（/ui 与其详情页 /ui/:sid）。 */
+const WORKSPACE_ROUTE = '/ui';
 
 /** 个人空间按钮内嵌 SVG（参考 HTML .library-btn 的图标）。 */
 function LibraryIcon() {
@@ -78,14 +79,14 @@ export function AppHeader() {
     <header className="app-header">
       <div className="header-left">
 
-        {/* 左上角 logo：工作台根（/ui）纯展示；子页（会话详情 /ui/:sid）显示房子
-            图标并可点击返回工作台首页 /ui（单能力域应用的「首页」）。与主前端
-            （frontend/）的可点 logo 语义对齐 —— 那里是返回主页卡片页，这里是
-            返回唯一能力域的工作台根。 */}
+        {/* 左上角 logo：点击回双专区首页 /。首页自带导航不渲染此处，所以本组件
+            出现的位置（工作台 /ui、会话详情 /ui/:sid、个人空间 /space）一律显示
+            房子图标 + 「返回首页」，与主前端（frontend/）可点 logo 回主页卡片页
+            的语义对齐。 */}
         <div
           className="header-logo"
           onClick={() => go(HOME_ROUTE)}
-          title={isHome ? undefined : '返回工作台'}
+          title={isHome ? undefined : '返回首页'}
           role={isHome ? undefined : 'button'}
         >
           <div className={`header-logo-icon${isHome ? ' is-home' : ''}`}>
@@ -113,7 +114,7 @@ export function AppHeader() {
         type="button"
         className="header-library-btn"
         aria-label={isPlatformPage ? '返回工作台' : '打开个人空间'}
-        onClick={() => go(isPlatformPage ? HOME_ROUTE : '/space')}
+        onClick={() => go(isPlatformPage ? WORKSPACE_ROUTE : '/space')}
       >
         {isPlatformPage ? <BackIcon /> : <LibraryIcon />}
         <span>{isPlatformPage ? '返回工作台' : '个人空间'}</span>

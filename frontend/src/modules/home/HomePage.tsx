@@ -3,6 +3,7 @@
 
 import { useNavigate } from 'react-router-dom';
 import { UNAVAILABLE_NOTICE, isAgentUnavailable, listAgents } from '../../platform/registry';
+import type { AgentDescriptor } from '../../platform/types';
 import { useUiStore } from '../../store/uiStore';
 import { ArrowRightIcon } from '../../shared/icons';
 import { moduleIconFor } from '../../shared/moduleIcon';
@@ -61,13 +62,15 @@ export function HomePage() {
   const navigate = useNavigate();
   const showToast = useUiStore((s) => s.showToast);
 
-  const handleEnter = (agentId: string, route: string) => {
+  const handleEnter = (agent: AgentDescriptor) => {
     // 暂未开放的能力域（status: 'disabled'，如 drawio / 视频）：仅提示，不进入工作台
-    if (isAgentUnavailable(agentId)) {
+    if (isAgentUnavailable(agent.id)) {
       showToast({ level: 'info', message: UNAVAILABLE_NOTICE });
       return;
     }
-    navigate(route);
+    // 配了 entryRoute 的能力域（网页原型 → /hub 双专区首页）先落到入口页，
+    // 由入口页再进工作台；其余能力域直接进各自工作台。
+    navigate(agent.entryRoute ?? agent.route);
   };
 
   return (
@@ -99,7 +102,7 @@ export function HomePage() {
               subtitle={agent.subtitle}
               description={agent.description}
               tagText={TAG_MAP[agent.theme.iconClass] ?? 'UI · 智能设计'}
-              onEnter={() => handleEnter(agent.id, agent.route)}
+              onEnter={() => handleEnter(agent)}
               icon={<Icon />}
             />
           );
