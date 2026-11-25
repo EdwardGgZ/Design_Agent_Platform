@@ -491,8 +491,31 @@ export function SpacePage() {
   return (
     <section className="page-space visible view-fade-in">
       <div className="space-header">
-        <h1 className="space-title">个人空间</h1>
-        <div className="space-subtitle">您在各设计模块中的历史生成记录与产物文件</div>
+        <div className="space-heading">
+          <h1 className="space-title">个人空间</h1>
+          <div className="space-subtitle">您在各设计模块中的历史生成记录与产物文件</div>
+        </div>
+        <div className="space-actions">
+          <div className="space-paper-frame">
+            <video
+              className="space-paper-animation"
+              src={`${import.meta.env.BASE_URL}paper-ball.webm`}
+              autoPlay
+              loop
+              muted
+              playsInline
+              preload="auto"
+              tabIndex={-1}
+              aria-hidden="true"
+            />
+          </div>
+          <div className="space-save-hint">
+            <span className="space-save-warm">温馨提示</span>
+            <span className="space-save-body">
+              每份产物的保存时间为 <strong>1 个月</strong>
+            </span>
+          </div>
+        </div>
       </div>
 
       <div

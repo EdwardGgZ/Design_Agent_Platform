@@ -16,9 +16,26 @@
   min-height: 100%;
 }
 .page-space.visible { display: block; }
-.space-header { margin-bottom: 12px; }
+.space-header { display: flex; align-items: center; justify-content: space-between; gap: 24px; margin-bottom: 12px; }
+.space-heading { min-width: 0; }
 .space-title { font-size: 24px; font-weight: 700; color: var(--text-primary); margin-bottom: 6px; }
 .space-subtitle { font-size: 14px; color: var(--text-secondary); }
+/* 右侧提示区：动画取景框 + 说明文字。
+ * 视频原始 590x330，主体只占 x131-538 / y81-267（纸团从左飞到右，桶在右端）。
+ * 取景框按这个范围开窗（源坐标 x100-550 / y65-282，即 450x217 的一块），
+ * 再按 0.46 倍铺进 208x100 的框里，纸团与桶都完整、四周留白对称。
+ * 底色与页面一致，所以框本身没有背景和边框。
+ * max-width:none 必须写：全局 img/video 有一条 max-width:100%，会把元素压回框宽，
+ * 导致视频被居中裁掉两侧、桶的右半被切。 */
+.space-actions { display: flex; align-items: center; justify-content: flex-end; gap: 9px; flex: none; }
+.space-paper-frame { width: 208px; height: 100px; flex: none; overflow: hidden; }
+.space-paper-animation { display: block; width: 273px; height: 153px; max-width: none; margin: -30px 0 0 -46px; border: 0; background: transparent; object-fit: cover; pointer-events: none; }
+/* 说明文字下沉 15px，与垃圾桶桶身竖向居中。
+ * 桶身沉在取景框下半部，按盒子居中会让文字明显偏高，所以按画面重心对位。 */
+.space-save-hint { display: flex; flex-direction: column; align-self: flex-end; margin-bottom: 15px; gap: 3px; color: var(--text-secondary); font-size: 13px; line-height: 1.5; }
+.space-save-body { white-space: nowrap; }
+.space-save-hint strong { color: var(--text-primary); font-weight: 600; }
+.space-save-warm { color: var(--app-warning); font-size: 12px; letter-spacing: .02em; }
 
 /* ========== 能力域 tab 栏 ==========
  * tab 全部横向单行展示：数量超出容器宽度时出现横向滚动条，而非换行或压缩变形。 */
