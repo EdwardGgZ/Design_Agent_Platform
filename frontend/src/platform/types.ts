@@ -4,6 +4,7 @@
 
 import type { ComponentType } from 'react';
 import type { ApprovalReply } from '../types/ws';
+import type { GenerationMode } from '../types/session';
 
 // ---- 会话域 ----
 
@@ -16,6 +17,7 @@ export interface SessionSummary {
   last_active_at: string;
   /** 会话设计技能类型（模块域过滤依据，映射后端 SessionType 枚举）。 */
   session_type?: string;
+  generation_mode?: GenerationMode;
   title?: string | null;
   resumable?: boolean;
   read_only?: boolean;
@@ -40,6 +42,8 @@ export interface CreateSessionOptions {
   title?: string;
   /** 会话对应的设计技能类型（由 AgentRegistry 自动确定，不可用户选择）。 */
   sessionType?: string;
+  /** 原型生成模式；仅 UI 原型模块使用 pc/mobile。 */
+  generationMode?: GenerationMode;
   /** OpenHarness 主 agent 模型（建会话时注入 extra_oh_args `--model`）。 */
   model?: string;
   extraOhArgs?: string[];
@@ -252,6 +256,9 @@ export interface AgentDescriptor {
   status: AgentStatus;
   /** 路由路径（/video、/ui、/drawio）。 */
   route: string;
+  /** 进入本能力域前先落到的页内入口（如 /hub 双专区首页）。
+   *  配置后主页卡片跳这里，由入口页再进工作台 route；缺省直接进 route。 */
+  entryRoute?: string;
   /** 映射到后端 SessionType 枚举值，由路由自动确定，不可用户选择。 */
   sessionType: string;
   theme: AgentTheme;

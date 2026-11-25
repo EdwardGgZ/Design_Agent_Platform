@@ -1,9 +1,5 @@
-// html 产物预览（网页原型界面生成助手域专用）：顶层「预览 / 源码」两个独立视图，
-// 预览视图内再做三端设备切换（网页 1440 / 平板 768 / 手机 375）。
-// 预览画布按设备基准宽度渲染 iframe，**按宽度适配**（宽铺满可视区、两侧无
-// 空白）—— 页面长度由 iframe 高度自适应内容真实高度（长自适应铺满、无内部
-// 滚动条），超出面板可视高度时由画布区纵向滚动查看；
-// 源码视图独立撑满内容区，不参与设备宽度约束。
+// html 产物预览：预览视图按会话生成模式使用桌面或移动视口，源码视图独立展示。
+// 预览画布按设备基准宽度渲染 iframe，并按宽度适配；页面超出画布高度时滚动查看。
 // 右栏产物面板 / 空间弹窗嵌入传 compact（隐藏下载按钮，高度随内容伸缩）。
 //
 // v2 布局（参照 产物预览界面原型v2.html）：单行工具栏（视图分段 + 设备分段 +
@@ -20,17 +16,19 @@ import {
   type ReactNode,
 } from 'react';
 import { Minus, Plus } from 'lucide-react';
+import type { GenerationMode } from '../../types/session';
 
 /**
- * 固定视口（px）：网页以桌面 1440×900 为基准，不再提供设备切换。
- * 高度同样固定 —— 视口即「浏览器窗口」，页面超出部分在 iframe 内滚动，
- * 与真实浏览器一致。不可改用内容实测高度：页面里的 100vh / min-height:100vh
- * 会与 iframe 高度形成正反馈（越高→内容越高→越高），画布会被无限拉长。
+ * 按会话生成模式固定预览视口；默认 / PC 为桌面，移动模式为手机。
+ * 视口高度是 iframe 的测量基准，不能用内容高度替代，避免 100vh 正反馈。
  */
-const VIEWPORT = { width: 1440, height: 900 } as const;
+const VIEWPORTS = {
+  default: { width: 1440, height: 900 },
+  pc: { width: 1440, height: 900 },
+  mobile: { width: 375, height: 812 },
+} as const;
 
-/** 顶层视图：预览（含三端切换）与源码各自独立成视图。
- *  纯文字、无图标 —— 对齐 v2 原型 .seg（其 HTML 按钮内只有文字）。 */
+/** 预览与源码各自独立成视图。 */
 const VIEWS = [
   { key: 'preview', label: '预览' },
   { key: 'source', label: '源码' },
@@ -262,6 +260,7 @@ export function HtmlPreview({
   streamUrl,
   sourceUrl,
   name,
+  generationMode = 'default',
   compact = false,
 }: {
   /**
@@ -274,6 +273,8 @@ export function HtmlPreview({
   sourceUrl: string;
   /** 标题栏展示名（产物真实文件名，如 index.html）；不传则标题栏只留浏览器装饰。 */
   name?: string;
+  /** 会话生成模式；移动模式使用 375×812，其余使用 1440×900。 */
+  generationMode?: GenerationMode;
   /** 右栏 / 弹窗嵌入模式：画布撑满父容器（下载由外层提供）。 */
   compact?: boolean;
 }) {
@@ -292,8 +293,7 @@ export function HtmlPreview({
   const frameRef = useRef<HTMLIFrameElement>(null);
   const [contentH, setContentH] = useState<number | null>(null);
 
-  // 固定视口：不再有设备切换，宽高为常量
-  const { width: deviceWidth, height: deviceHeight } = VIEWPORT;
+  const { width: deviceWidth, height: deviceHeight } = VIEWPORTS[generationMode];
   // 画布总高 = 仿制栏 + 页面内容高（自适应，未测得前回落设备基准高度）
   const frameW = deviceWidth;
   const frameH = MINI_BAR_H + (contentH ?? deviceHeight);

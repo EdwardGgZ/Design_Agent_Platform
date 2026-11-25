@@ -247,6 +247,7 @@ class RealSessionProvider implements SessionProvider {
     const guipUser = useAuthStore.getState().guipUser;
     return createSession({
       session_type: (opts?.sessionType ?? 'design-taste-frontend') as SessionType,
+      generation_mode: opts?.generationMode ?? 'default',
       permission_policy: opts?.permissionPolicy ?? 'full_auto',
       extra_oh_args: extraArgs,
       login_name: guipUser?.loginName ?? '',

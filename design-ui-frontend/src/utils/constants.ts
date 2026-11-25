@@ -175,6 +175,8 @@ export const STORAGE_KEYS = {
   model: 'da.model',
   /** 执行策略持久化（平台级，跨会话保留）。 */
   executionPolicy: 'da.executionPolicy',
+  /** 新建 UI 原型会话的默认生成模式。 */
+  generationMode: 'da.generationMode',
 } as const;
 
 /** 已废弃的 localStorage 会话 ID 缓存 key（列表已服务端权威化），启动时清除。 */

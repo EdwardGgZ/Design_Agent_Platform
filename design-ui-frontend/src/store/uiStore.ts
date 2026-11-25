@@ -4,6 +4,7 @@ import { create } from 'zustand';
 import { listModelTypes } from '../api/sessions';
 import { STORAGE_KEYS } from '../utils/constants';
 import { DEFAULT_MODEL, OH_MODEL_OPTIONS, type ModelOption } from '../utils/model';
+import type { GenerationMode } from '../types/session';
 
 /** 执行策略（与 openharness 一一对应）：full_auto=全自动 / default=交互审批。 */
 export type ExecutionPolicy = 'full_auto' | 'default';
@@ -65,6 +66,8 @@ interface UiState {
   selectedModel: string | null;
   /** 执行策略（平台级持久化，跨会话保留；随创建会话一并下发）。 */
   executionPolicy: ExecutionPolicy;
+  /** 新建 UI 原型会话的默认生成模式（持久化；会话内不可切换）。 */
+  generationMode: GenerationMode;
   /** 模型候选列表：初始为前端硬编码兜底，加载成功后替换为后端列表。 */
   modelOptions: readonly ModelOption[];
   /** 是否已成功加载后端模型列表（防重复请求）。 */
@@ -96,6 +99,7 @@ interface UiState {
   /** 记录一次运行时切换的回滚点（乐观更新前调用）。 */
   setModelSwitchPrev: (model: string | null) => void;
   setExecutionPolicy: (policy: ExecutionPolicy) => void;
+  setGenerationMode: (mode: GenerationMode) => void;
   /** 从后端拉取模型列表（后端读 MODELS 注册表）；失败保留硬编码兜底。 */
   loadModelOptions: () => Promise<void>;
 }
@@ -129,6 +133,20 @@ function loadPolicy(): ExecutionPolicy {
   return 'full_auto';
 }
 
+const GENERATION_MODE_VALUES: GenerationMode[] = ['default', 'pc', 'mobile'];
+
+function loadGenerationMode(): GenerationMode {
+  try {
+    const saved = localStorage.getItem(STORAGE_KEYS.generationMode);
+    if (saved && GENERATION_MODE_VALUES.includes(saved as GenerationMode)) {
+      return saved as GenerationMode;
+    }
+  } catch {
+    // ignore
+  }
+  return 'default';
+}
+
 export const useUiStore = create<UiState>((set, get) => ({
   banner: null,
   toasts: [],
@@ -138,6 +156,7 @@ export const useUiStore = create<UiState>((set, get) => ({
   defaultModel: loadModel(),
   selectedModel: loadModel(),
   executionPolicy: loadPolicy(),
+  generationMode: loadGenerationMode(),
   modelOptions: OH_MODEL_OPTIONS,
   modelOptionsLoaded: false,
   modelOptionsLoading: false,
@@ -205,6 +224,14 @@ export const useUiStore = create<UiState>((set, get) => ({
       // ignore
     }
     set({ executionPolicy: policy });
+  },
+  setGenerationMode: (mode) => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.generationMode, mode);
+    } catch {
+      // ignore
+    }
+    set({ generationMode: mode });
   },
   loadModelOptions: async () => {
     if (get().modelOptionsLoaded) return;

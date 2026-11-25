@@ -119,6 +119,9 @@ class Conversation(Base):
     permission_policy: Mapped[str] = mapped_column(
         String(32), nullable=False, default="full_auto"
     )
+    generation_mode: Mapped[str] = mapped_column(
+        String(24), nullable=False, default="default", server_default="default"
+    )
     extra_args: Mapped[str | None] = mapped_column(Text, nullable=True)  # JSON 列表
     # 用户自定义会话标题（PATCH /v1/sessions/{sid} 重命名）。NULL = 未重命名，
     # 列表 / 详情展示回退首轮 prompt 截断值（派生逻辑见 routers/sessions.py）；

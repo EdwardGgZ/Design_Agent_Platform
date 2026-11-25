@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import uuid
 from datetime import date, datetime
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.db.models import SessionStatus, SessionType, TurnStatus
 from app.security import vet_extra_args, InvalidArgError
@@ -19,9 +19,14 @@ from app.security import vet_extra_args, InvalidArgError
 # 与前端 MAX_INPUT_LENGTH 对齐。
 MAX_TURN_TEXT_LEN = 32000
 
+GenerationMode = Literal["default", "pc", "mobile"]
+
 
 class SessionCreateRequest(BaseModel):
     session_type: SessionType = Field(..., description="会话对应的设计技能类型")
+    generation_mode: GenerationMode = Field(
+        default="default", description="原型生成模式：默认 / 行内 PC 端 / 行内移动端"
+    )
 
     @field_validator("session_type")
     @classmethod
@@ -55,6 +60,15 @@ class SessionCreateRequest(BaseModel):
             return vet_extra_args(v)
         except InvalidArgError as exc:
             raise ValueError(str(exc)) from exc
+
+    @model_validator(mode="after")
+    def _validate_generation_mode(self) -> "SessionCreateRequest":
+        if (
+            self.generation_mode != "default"
+            and self.session_type is not SessionType.DESIGN_TASTE_FRONTEND
+        ):
+            raise ValueError("仅 UI 原型会话支持 PC 端或移动端生成规范")
+        return self
 
 
 class SessionRenameRequest(BaseModel):
@@ -138,6 +152,7 @@ class SessionResponse(BaseModel):
     id: uuid.UUID
     status: SessionStatus
     session_type: SessionType
+    generation_mode: GenerationMode = "default"
     permission_policy: str
     # 用户自定义会话标题（PATCH 重命名写入）；None=未重命名，前端回退展示
     # 首轮 prompt 或「新会话」占位。列表接口 SessionSummary.title 同源。
@@ -220,6 +235,7 @@ class SessionSummary(BaseModel):
     session_id: uuid.UUID
     status: SessionStatus
     session_type: SessionType
+    generation_mode: GenerationMode = "default"
     # 展示标题：优先用户自定义标题（PATCH 重命名），否则回退首轮对话的
     # prompt 截断至 80 字符；两者皆无（0-turn 且未重命名）时为 None。
     title: str | None = None

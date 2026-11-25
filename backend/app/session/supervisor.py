@@ -41,6 +41,7 @@ from app.db.models import (
     TurnStatus,
 )
 from app.plugins.registry import get_skill_config
+from app.plugins.frontend.generation_modes import build_generation_mode_prompt
 from app.observability.metrics import SESSIONS_LIVE, track_turn
 from app.core import credentials
 from app.session import logs as log_stream
@@ -318,6 +319,7 @@ class SessionSupervisor(TurnHandler):
         db: AsyncSession,
         login_name: str,
         session_type: SessionType | None = None,
+        generation_mode: str = "default",
         permission_policy: str | None = None,
         extra_args: list[str] | None = None,
         user_name: str = "",
@@ -333,6 +335,8 @@ class SessionSupervisor(TurnHandler):
         # 解析技能专属配置。
         st = session_type or SessionType.DESIGN_TASTE_FRONTEND
         skill_cfg = get_skill_config(st)
+        if generation_mode != "default" and st is not SessionType.DESIGN_TASTE_FRONTEND:
+            raise ValueError("仅 UI 原型会话支持 PC 端或移动端生成规范")
         if permission_policy is None:
             permission_policy = skill_cfg.default_permission_policy
         # 合并 skill 的 extra args 与用户提供的 args（用户 args 在后，优先级更高）。
@@ -342,6 +346,15 @@ class SessionSupervisor(TurnHandler):
         # 则自动注入网关的 --base-url / --api-format / --api-key（模型名由网关按
         # --model 路由，三者共用同一网关与密钥）。幂等：仅当尚未显式指定时追加。
         merged_extra_args = self._apply_model_gateway(merged_extra_args)
+        generation_prompt = await run_in_threadpool(
+            build_generation_mode_prompt, generation_mode
+        )
+        if generation_prompt:
+            merged_extra_args = _merge_system_prompt(
+                merged_extra_args,
+                f"generation-mode:{generation_mode}",
+                generation_prompt,
+            )
         # 系统提示词增强：注入 --append-system-prompt，幂等合并（含标记跳过）。
         # ① 工具调用护栏：约束模型不要发出空参数的工具调用
         #（openharness 0.1.9 对空 arguments 静默降级为 {}，会触发
@@ -408,6 +421,7 @@ class SessionSupervisor(TurnHandler):
                 session_type=st,
                 status=SessionStatus.CREATING,
                 permission_policy=permission_policy,
+                generation_mode=generation_mode,
                 extra_args=json.dumps(merged_extra_args or []),
                 expires_at=expires_at,
                 user_name=user_name,

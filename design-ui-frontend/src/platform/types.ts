@@ -4,6 +4,7 @@
 
 import type { ComponentType } from 'react';
 import type { ApprovalReply } from '../types/ws';
+import type { GenerationMode } from '../types/session';
 
 // ---- 会话域 ----
 
@@ -16,6 +17,7 @@ export interface SessionSummary {
   last_active_at: string;
   /** 会话设计技能类型（模块域过滤依据，映射后端 SessionType 枚举）。 */
   session_type?: string;
+  generation_mode?: GenerationMode;
   title?: string | null;
   resumable?: boolean;
   read_only?: boolean;
@@ -40,6 +42,8 @@ export interface CreateSessionOptions {
   title?: string;
   /** 会话对应的设计技能类型（由 AgentRegistry 自动确定，不可用户选择）。 */
   sessionType?: string;
+  /** 原型生成模式；仅 UI 原型模块使用 pc/mobile。 */
+  generationMode?: GenerationMode;
   /** OpenHarness 主 agent 模型（建会话时注入 extra_oh_args `--model`）。 */
   model?: string;
   extraOhArgs?: string[];

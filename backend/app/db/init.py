@@ -57,6 +57,8 @@ async def init_db() -> None:
     async with engine.begin() as conn:
         for ddl in (
             "ALTER TABLE conversations ADD COLUMN IF NOT EXISTS title VARCHAR(100)",
+            "ALTER TABLE conversations ADD COLUMN IF NOT EXISTS "
+            "generation_mode VARCHAR(24) NOT NULL DEFAULT 'default'",
         ):
             await conn.execute(text(ddl))
 

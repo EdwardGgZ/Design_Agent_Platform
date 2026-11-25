@@ -9,6 +9,15 @@ export type SessionStatus =
 // 执行策略：full_auto（无值守）/ default（审批需客户端回复）。
 export type PermissionPolicy = 'full_auto' | 'default';
 
+/** 原型生成模式；会话创建后不可变。 */
+export type GenerationMode = 'default' | 'pc' | 'mobile';
+
+export const GENERATION_MODE_LABELS: Record<GenerationMode, string> = {
+  default: '默认生成',
+  pc: '行内 PC 端规范',
+  mobile: '行内移动端规范',
+};
+
 /** 设计技能类型 — 与 session-service `SessionType` 枚举对齐 */
 export type SessionType = 'design-taste-frontend' | 'drawio-skill' | 'hyperframes';
 
@@ -34,6 +43,7 @@ export interface Session {
   session_id: string;
   status: SessionStatus;
   session_type: SessionType;
+  generation_mode?: GenerationMode;
   turn_count: number;
   created_at: string;
   last_active_at: string;

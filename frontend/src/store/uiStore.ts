@@ -4,6 +4,7 @@ import { create } from 'zustand';
 import { listModelTypes } from '../api/sessions';
 import { STORAGE_KEYS } from '../utils/constants';
 import { DEFAULT_MODEL, OH_MODEL_OPTIONS, type ModelOption } from '../utils/model';
+import type { GenerationMode } from '../types/session';
 
 /** 执行策略（与 openharness 一一对应）：full_auto=全自动 / default=交互审批。 */
 export type ExecutionPolicy = 'full_auto' | 'default';
@@ -68,6 +69,8 @@ interface UiState {
   selectedModel: string | null;
   /** 执行策略（平台级持久化，跨会话保留；随创建会话一并下发）。 */
   executionPolicy: ExecutionPolicy;
+  /** 新建 UI 原型会话的默认生成模式（持久化；会话内不可切换）。 */
+  generationMode: GenerationMode;
   /**
    * 文生视频模块内视图：「文字图表视频」（默认，现有三栏工作台）/
    * 「人物场景视频」（内嵌 .env 配置链接，见 utils/runtimeConfig）。
@@ -105,6 +108,7 @@ interface UiState {
   /** 记录一次运行时切换的回滚点（乐观更新前调用）。 */
   setModelSwitchPrev: (model: string | null) => void;
   setExecutionPolicy: (policy: ExecutionPolicy) => void;
+  setGenerationMode: (mode: GenerationMode) => void;
   /** 切换文生视频模块内视图（仅内存，不持久化）。 */
   setVideoViewMode: (mode: VideoViewMode) => void;
   /** 从后端拉取模型列表（后端读 MODELS 注册表）；失败保留硬编码兜底。 */
@@ -140,6 +144,20 @@ function loadPolicy(): ExecutionPolicy {
   return 'full_auto';
 }
 
+const GENERATION_MODE_VALUES: GenerationMode[] = ['default', 'pc', 'mobile'];
+
+function loadGenerationMode(): GenerationMode {
+  try {
+    const saved = localStorage.getItem(STORAGE_KEYS.generationMode);
+    if (saved && GENERATION_MODE_VALUES.includes(saved as GenerationMode)) {
+      return saved as GenerationMode;
+    }
+  } catch {
+    // ignore
+  }
+  return 'default';
+}
+
 export const useUiStore = create<UiState>((set, get) => ({
   banner: null,
   toasts: [],
@@ -149,6 +167,7 @@ export const useUiStore = create<UiState>((set, get) => ({
   defaultModel: loadModel(),
   selectedModel: loadModel(),
   executionPolicy: loadPolicy(),
+  generationMode: loadGenerationMode(),
   // 模块内视图默认「文字图表视频」：每次进入文生视频模块都从默认视图开始
   videoViewMode: 'text-chart',
   modelOptions: OH_MODEL_OPTIONS,
@@ -218,6 +237,14 @@ export const useUiStore = create<UiState>((set, get) => ({
       // ignore
     }
     set({ executionPolicy: policy });
+  },
+  setGenerationMode: (mode) => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.generationMode, mode);
+    } catch {
+      // ignore
+    }
+    set({ generationMode: mode });
   },
   setVideoViewMode: (mode) => set({ videoViewMode: mode }),
   loadModelOptions: async () => {

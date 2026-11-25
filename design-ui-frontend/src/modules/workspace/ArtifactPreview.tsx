@@ -8,6 +8,7 @@ import { useEffect, useRef, useState } from 'react';
 import { HtmlPreview } from '../../components/Artifact/HtmlPreview';
 import { VideoModuleIcon } from '../../shared/icons';
 import { MediaPlayer } from './MediaPlayer';
+import type { GenerationMode } from '../../types/session';
 
 export interface ArtifactPreviewProps {
   open: boolean;
@@ -22,6 +23,8 @@ export interface ArtifactPreviewProps {
   onSelectTurn: (turnIndex: number) => void;
   /** 产物媒体类型（由 AgentRegistry 派生，如 video/mp4 / text/html / image/svg+xml）。 */
   mediaType: string;
+  /** 当前会话的原型生成模式；决定 HTML 产物预览视口。 */
+  generationMode?: GenerationMode;
   /** 是否展示多轮产物切换（false → 仅展示当前/最新轮，如文生视频）。默认 true。 */
   showTurnSwitcher?: boolean;
   /** 当前会话已收藏产物的轮次索引（升序；来源后端轮次 saved_at，随历史回显/收藏同步）。 */
@@ -308,11 +311,13 @@ function ArtifactView({
   sid,
   turnIndex,
   mediaType,
+  generationMode,
   filename,
 }: {
   sid: string;
   turnIndex: number;
   mediaType: string;
+  generationMode?: GenerationMode;
   /** 产物真实文件名（仅预览标题展示用）；缺省回退「第 N 轮产物」。 */
   filename?: string | null;
 }) {
@@ -335,10 +340,11 @@ function ArtifactView({
     // html 产物：三端设备切换 + 源码查看（与消息内嵌 HtmlPreview 同源，compact 撑满面板）
     return (
       <HtmlPreview
-        key={turnIndex}
+        key={`${turnIndex}:${generationMode ?? 'default'}`}
         streamUrl={artifactStreamUrl(sid, turnIndex)}
         sourceUrl={artifactSourceUrl(sid, turnIndex)}
         name={filename ? `${filename} · 第 ${turnIndex + 1} 轮` : `第 ${turnIndex + 1} 轮`}
+        generationMode={generationMode}
         compact
       />
     );
@@ -373,6 +379,7 @@ export function ArtifactPreview({
   activeTurn,
   onSelectTurn,
   mediaType,
+  generationMode,
   showTurnSwitcher = true,
   savedTurns,
   onSaveStateChange,
@@ -518,6 +525,7 @@ export function ArtifactPreview({
               sid={sid}
               turnIndex={activeTurn}
               mediaType={mediaType}
+              generationMode={generationMode}
               filename={turnFilenames?.[activeTurn]}
             />
           ) : (

@@ -11,6 +11,8 @@ import { moduleIconFor } from '../../shared/moduleIcon';
 import { ModelSelector } from './ModelSelector';
 import { DocChip, UploadButton } from './DocChips';
 import { PolicySelector } from '../../components/Chat/PolicySelector';
+import { useUiStore } from '../../store/uiStore';
+import { GENERATION_MODE_LABELS, type GenerationMode } from '../../types/session';
 import './startView.css';
 
 export interface StartViewProps {
@@ -41,6 +43,9 @@ export function StartView({
   banner,
 }: StartViewProps) {
   const [text, setText] = useState('');
+  const generationMode = useUiStore((s) => s.generationMode);
+  const setGenerationMode = useUiStore((s) => s.setGenerationMode);
+  const showGenerationMode = agent.sessionType === 'design-taste-frontend';
   const HeroIcon = moduleIconFor(agent.id);
 
   const submit = () => {
@@ -77,6 +82,26 @@ export function StartView({
           <PolicySelector disabled={disabled} />
         </div>
       </div> */}
+
+      {showGenerationMode && (
+        <div className="generation-mode-row" role="group" aria-label="原型生成模式">
+          <span className="generation-mode-label">生成模式</span>
+          <div className="generation-mode-options">
+            {(['default', 'pc', 'mobile'] as const).map((mode: GenerationMode) => (
+              <button
+                key={mode}
+                type="button"
+                className={`generation-mode-option${generationMode === mode ? ' active' : ''}`}
+                aria-pressed={generationMode === mode}
+                disabled={disabled}
+                onClick={() => setGenerationMode(mode)}
+              >
+                {GENERATION_MODE_LABELS[mode]}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       <form
         className="chat-input empty-composer"

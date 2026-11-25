@@ -27,8 +27,8 @@ import type { UploadDocResponse } from '../../types/api';
 import { useSessionStore } from '../../store/sessionStore';
 import { useUiStore } from '../../store/uiStore';
 import { useWsStore } from '../../store/wsStore';
-import type { PermissionPolicy, Session, SessionStatus, SessionType } from '../../types/session';
-import { canResumeSession, isReadonlySession } from '../../types/session';
+import type { GenerationMode, PermissionPolicy, Session, SessionStatus, SessionType } from '../../types/session';
+import { canResumeSession, GENERATION_MODE_LABELS, isReadonlySession } from '../../types/session';
 import type { WsStatus } from '../../types/ws';
 import { MonitorIcon } from '../../shared/icons';
 import {
@@ -195,6 +195,7 @@ export function ModuleWorkspacePage() {
   // 后者在会话内等于该会话的实际模型，不能拿来建新会话。
   const defaultModel = useUiStore((s) => s.defaultModel);
   const executionPolicy = useUiStore((s) => s.executionPolicy);
+  const generationMode = useUiStore((s) => s.generationMode);
   // 文生视频模块内视图（「人物场景视频」仅该模块有，见下方条件早返回）
   const videoViewMode = useUiStore((s) => s.videoViewMode);
   const location = useLocation();
@@ -432,6 +433,8 @@ export function ModuleWorkspacePage() {
     // 经「确认中止会话」授权：新建前可强制中断本模块正在生成中的
     // 会话（含他页驱动）；未授权时仅中断本页自己的会话，他页生成中的会话跳过。
     const authorize = opts?.authorizeInterrupt === true;
+    const mode: GenerationMode =
+      sessionType === 'design-taste-frontend' ? generationMode : 'default';
     // 置 true 表示本次因「全局槽位被生成中会话占用」已弹确认征询用户：
     // 外层 catch 据此不再叠加错误横幅（确认后会自动 force 重试）。
     let conflict = false;
@@ -445,6 +448,7 @@ export function ModuleWorkspacePage() {
       session_id: optimisticId,
       status: 'creating',
       session_type: sessionType,
+      generation_mode: mode,
       turn_count: 0,
       created_at: nowIso,
       last_active_at: nowIso,
@@ -495,6 +499,7 @@ export function ModuleWorkspacePage() {
         try {
           return await sessionProvider.create({
             sessionType,
+            generationMode: mode,
             permissionPolicy: executionPolicy,
             model: defaultModel ?? undefined,
             force: authorize,
@@ -527,6 +532,7 @@ export function ModuleWorkspacePage() {
             await Promise.all(yieldModuleSessions());
             return await sessionProvider.create({
               sessionType,
+              generationMode: mode,
               permissionPolicy: executionPolicy,
               model: defaultModel ?? undefined,
               force: authorize,
@@ -541,7 +547,11 @@ export function ModuleWorkspacePage() {
       // 立即入 store：详情页渲染不依赖列表刷新，创建成功即跳转（不闪 StartView）
       const store = useSessionStore.getState();
       store.addSession(
-        summaryToSession(summary, { sessionType, permissionPolicy: executionPolicy }),
+        summaryToSession(summary, {
+          sessionType,
+          permissionPolicy: executionPolicy,
+          generationMode: mode,
+        }),
       );
       store.removeSession(optimisticId);
       // 创建期间用户已切走（点了其他会话）：不强行跳回新会话 —— 会话已在
@@ -899,6 +909,13 @@ export function ModuleWorkspacePage() {
             <div className="chat-header" style={{ position: 'relative' }}>
               <div className="chat-header-title" style={{ position: 'absolute', left: '50%', transform: 'translateX(-50%)', display: 'flex', alignItems: 'center', gap: 10, whiteSpace: 'nowrap' }}>
                 {sessionDisplayTitle(session.title, agent)}
+                {session.session_type === 'design-taste-frontend' &&
+                  session.generation_mode &&
+                  session.generation_mode !== 'default' && (
+                    <span className="generation-mode-badge">
+                      {GENERATION_MODE_LABELS[session.generation_mode]}
+                    </span>
+                  )}
               </div>
               <div className="chat-header-right" style={{ marginLeft: 'auto' }}>
                 <button
@@ -973,6 +990,7 @@ export function ModuleWorkspacePage() {
           setActiveTurn(turn);
         }}
         mediaType={mediaType}
+        generationMode={session?.generation_mode}
         showTurnSwitcher={agent?.capabilities.multiRoundPreview ?? true}
         savedTurns={savedTurns}
         onSaveStateChange={handleTurnSaved}
@@ -1001,12 +1019,17 @@ function sessionDisplayTitle(title: string | null | undefined, agent?: AgentDesc
 /** 把创建接口返回的 summary 转为 store 用的 Session（补齐会话级字段，供详情页立即渲染）。 */
 function summaryToSession(
   summary: SessionSummary,
-  opts: { sessionType: SessionType; permissionPolicy: PermissionPolicy },
+  opts: {
+    sessionType: SessionType;
+    permissionPolicy: PermissionPolicy;
+    generationMode: GenerationMode;
+  },
 ): Session {
   return {
     session_id: summary.session_id,
     status: summary.status as SessionStatus,
     session_type: opts.sessionType,
+    generation_mode: summary.generation_mode ?? opts.generationMode,
     turn_count: summary.turn_count,
     created_at: summary.created_at,
     last_active_at: summary.last_active_at,

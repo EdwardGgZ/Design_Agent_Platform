@@ -1,10 +1,11 @@
 // REST API 请求 / 响应类型 — 与 session-service `app/schemas.py` 对齐。
 
-import type { PermissionPolicy, Session, SessionStatus, SessionType } from './session';
+import type { GenerationMode, PermissionPolicy, Session, SessionStatus, SessionType } from './session';
 import type { TurnStatus } from './conversation';
 
 export interface SessionCreateRequest {
   session_type: SessionType;
+  generation_mode?: GenerationMode;
   permission_policy: PermissionPolicy;
   extra_oh_args: string[];
   /** OpenHarness 主 agent 模型（网关路由 value，如 glm5.1）；建会话时注入 --model。 */
@@ -34,6 +35,7 @@ export interface SessionSummary {
   session_id: string;
   status: SessionStatus;
   session_type: SessionType;
+  generation_mode?: GenerationMode;
   /** 首轮 prompt 截断 80 字符；0 轮会话为 null。 */
   title: string | null;
   turn_count: number;

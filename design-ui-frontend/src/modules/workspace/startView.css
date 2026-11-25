@@ -103,6 +103,54 @@
 }
 .start-view .empty-composer .chat-textarea::placeholder { color: var(--text-tertiary); }
 
+/* ── 原型生成模式：仅 UI 模块新建页展示 ───────────────────────── */
+.start-view .generation-mode-row {
+  width: var(--start-input-w);
+  max-width: var(--start-input-w);
+  margin: 0 auto 10px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.start-view .generation-mode-label {
+  flex-shrink: 0;
+  color: var(--text-tertiary);
+  font-size: 12.5px;
+}
+.start-view .generation-mode-options {
+  display: inline-flex;
+  min-width: 0;
+  padding: 3px;
+  border: 1px solid var(--border-light);
+  border-radius: 10px;
+  background: var(--bg-module);
+  gap: 2px;
+}
+.start-view .generation-mode-option {
+  border: 0;
+  border-radius: 7px;
+  padding: 6px 12px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: all var(--transition-base);
+}
+.start-view .generation-mode-option:hover:not(:disabled) {
+  color: var(--accent);
+  background: var(--accent-light);
+}
+.start-view .generation-mode-option.active {
+  color: var(--accent);
+  background: var(--accent-light);
+  box-shadow: 0 0 0 1px var(--accent);
+  font-weight: 600;
+}
+.start-view .generation-mode-option:disabled { opacity: 0.5; cursor: not-allowed; }
+
 /* ── 工具行：模型 + 执行策略 + 上传文档 靠左，发送按钮靠右 ───
    与历史会话输入栏 .chat-input-bottom（space-between）保持一致的排布 */
 .start-view .empty-composer .composer-toolbar {
@@ -233,4 +281,6 @@
   }
   /* 窄屏下工具行允许换行，避免选择器被挤压溢出 */
   .start-view .empty-composer .composer-toolbar { flex-wrap: wrap; }
+  .start-view .generation-mode-row { align-items: flex-start; flex-direction: column; gap: 6px; }
+  .start-view .generation-mode-options { max-width: 100%; overflow-x: auto; }
 }
