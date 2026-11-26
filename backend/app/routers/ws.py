@@ -26,7 +26,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSock
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.core.document_parser import build_requirement_context, is_supported_image
+from app.core.document_parser import (
+    build_attachment_context,
+    edit_source_error,
+    is_edit_session,
+)
 from app.db import SessionLocal, get_db
 from app.db.models import Conversation, SessionStatus
 from app.observability import metrics as obs_metrics
@@ -537,27 +541,34 @@ async def session_ws(
                 files = msg.get("files")
                 user_prompt = text
                 image_paths: list[str] = []
+                # 编辑会话必须先有待改页面：与 REST 通道共用同一个校验函数，
+                # 否则两条通道会给出不同结论（WS 放行、REST 报 400）。
+                # 斜杠命令（/model 切换等）不是改造轮次，不参与校验；生成会话
+                # 连目录都不解析，避免给每轮加一次无用的目录归位。
+                if (
+                    live is not None
+                    and is_edit_session(live.session_type)
+                    and not text.lstrip().startswith("/")
+                ):
+                    source_error = edit_source_error(
+                        await resolve_req_dir(live), live.session_type
+                    )
+                    if source_error:
+                        await _send_json(ws, {"type": "error", "message": source_error})
+                        continue
                 if files and live is not None:
                     # 目录名恒为 derive 快照 id（与容器内副本同名），不看当前
                     # 是否占用槽位；归位后再注入，否则源文件找不到会被静默跳过。
-                    req_dir = await resolve_req_dir(live)
+                    await resolve_req_dir(live)
                     await reconcile_requirement_docs(live)
-                    session_id = getattr(live, "session_id", None)
-                    doc_files: list[str] = []
-                    for name in files:
-                        safe_name = Path(name).name
-                        if is_supported_image(safe_name):
-                            p = req_dir / safe_name
-                            if p.is_file():
-                                image_paths.append(str(p))
-                            continue
-                        doc_files.append(name)
-                    if doc_files:
-                        ctx = build_requirement_context(
-                            Path(live.cwd), doc_files, session_id=session_id
-                        )
-                        if ctx:
-                            text = ctx + "\n\n" + text
+                    # 三路分流（待改源码 / 现状截图 / 需求文档）统一在
+                    # document_parser.build_attachment_context 内，勿在此另写一套。
+                    ctx, image_paths = build_attachment_context(
+                        Path(live.cwd), files,
+                        session_id=getattr(live, "session_id", None),
+                    )
+                    if ctx:
+                        text = ctx + "\n\n" + text
                 task = asyncio.create_task(
                     _run_turn_stream(
                         sup, sid, text, permission_mode,

@@ -33,6 +33,9 @@ class ArtifactMeta:
 # 硬编码 mp4 会让 html/svg 产物永远定位不到，has_artifact 恒 false（无预览）。
 SESSION_ARTIFACT_EXTS: dict[str, tuple[str, ...]] = {
     "design-taste-frontend": ("html",),
+    # 存量页面编辑的产物既可能是 .html 也可能是 .vue（单文件 SFC），
+    # 两者都要登记，否则回退 ("mp4",) 会让产物永远定位不到。
+    "design-taste-frontend-edit": ("html", "vue"),
     # 键必须是 SessionType 的 .value（"drawio-skill"），不是技能别名 ——
     # 调用方传的是 live.session_type.value / _pod_state["session_type"]，
     # 写成 "drawio" 会未命中并回退 ("mp4",)，使 svg/png 产物永远定位不到
@@ -66,14 +69,23 @@ def saved_copy_key(conversation_id, turn_index: int, filename: str | None) -> st
 
 
 def _ext_pattern(ext: str) -> re.Pattern[str]:
-    """构建匹配单种扩展名的输出标记正则。"""
-    return re.compile(rf"\*\*输出文件[:：]\*\*\s*`([^`]+\.{ext})`")
+    """构建匹配单种扩展名的输出标记正则。
+
+    一律 IGNORECASE：上传校验按 ``suffix.lower()`` 放行，用户传 ``Page.VUE``
+    完全合法；正则大小写敏感时会匹配不到，表现为「上传成功、也能改，就是
+    没有预览和下载」—— 只能退化到按 mtime 兜底，多轮时还可能认错文件。
+    """
+    return re.compile(rf"\*\*输出文件[:：]\*\*\s*`([^`]+\.{ext})`", re.IGNORECASE)
 
 
 _PATTERN_BUILDERS = (
     lambda ext: _ext_pattern(ext),  # 中文 **输出文件** → `xxx.ext`
-    lambda ext: re.compile(rf"\*\*[Oo]utput[:：]\*\*\s*`([^`]+\.{ext})`"),
-    lambda ext: re.compile(rf"[Oo]utput\s+file[:：]\s*`?([^\s`]+\.{ext})`?"),
+    lambda ext: re.compile(
+        rf"\*\*[Oo]utput[:：]\*\*\s*`([^`]+\.{ext})`", re.IGNORECASE
+    ),
+    lambda ext: re.compile(
+        rf"[Oo]utput\s+file[:：]\s*`?([^\s`]+\.{ext})`?", re.IGNORECASE
+    ),
 )
 
 
@@ -130,10 +142,15 @@ def locate_output_file(
             # 标记指向旧文件（本轮没重写，只是复述路径）不算本轮产物
             if candidate.exists() and _fresh(candidate):
                 return candidate
-    # 兜底：按扩展名取本轮最新写入的文件（含 oh 实际工作目录）
-    globs = [f"*.{ext}" for ext in exts]
+    # 兜底：按扩展名取本轮最新写入的文件（含 oh 实际工作目录）。
+    # 用 suffix.lower() 比较而非 glob "*.{ext}"：后者在 Linux 上大小写敏感，
+    # Page.VUE 会被漏掉。单次遍历也比按扩展名多次 rglob 便宜。
+    suffixes = {f".{ext.lower()}" for ext in exts}
     matches = [
-        p for root in roots for g in globs for p in root.rglob(g) if _fresh(p)
+        p
+        for root in roots
+        for p in root.rglob("*")
+        if p.is_file() and p.suffix.lower() in suffixes and _fresh(p)
     ]
     if matches:
         return max(matches, key=lambda p: p.stat().st_mtime)

@@ -29,6 +29,7 @@ from app.db.models import (
     artifact_kind_from_session_type,
     Conversation,
     ConversationTurn,
+    SessionType,
 )
 from app.routers.sessions import stream_artifact_response
 from app.schemas import (
@@ -62,13 +63,14 @@ def _require_admin(user: GuipUserInfo) -> None:
         raise HTTPException(status_code=403, detail="需要管理员权限")
 
 # kind（作品大类）→ 会话技能类型（反查，用于列表按 kind 过滤）。
+# 从 artifact_kind_from_session_type 派生，不再手写第二张表：两处各维护一份时，
+# 正向加了新类型而反查忘补，表现就是「作品在个人空间可见，按大类筛选却查不到」。
+# kind=other 不建反查项（前端没有这个筛选项）。
 _KIND_TO_SESSION_TYPES: dict[str, set[str]] = {}
-for _st, _k in {
-    "design-taste-frontend": "html",
-    "hyperframes": "video",
-    "drawio-skill": "drawio",
-}.items():
-    _KIND_TO_SESSION_TYPES.setdefault(_k, set()).add(_st)
+for _st in SessionType:
+    _kind = artifact_kind_from_session_type(_st)
+    if _kind != "other":
+        _KIND_TO_SESSION_TYPES.setdefault(_kind, set()).add(_st.value)
 
 
 async def _load_turn_and_own(

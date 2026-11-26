@@ -51,6 +51,27 @@ SUPPORTED_IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".gif")
 def is_supported_image(filename: str) -> bool:
     return Path(filename).suffix.lower() in SUPPORTED_IMAGE_EXTS
 
+
+# 源文件扩展名（待改页面本身，**不是需求文档**）。
+# 与 SUPPORTED_DOC_EXTS 分开维护：.html 两边都有，但语义相反 —— 需求侧的 html
+# 由 read-document 当文本解析，源文件侧的 html 必须保持原样交给 Agent 直接改。
+# 故意不含 .webp / .gif：编辑基线是位图截图，动图/非常见格式不作为基线。
+#
+# 这张表只回答「哪个附件算待改页面」，不是「编辑专区能传什么」：编辑会话同样
+# 可以传 pdf / docx / md 等需求文档，那些走 SUPPORTED_DOC_EXTS、角色记
+# requirement。两类可以混传，但会话里至少要有一个源文件（见 edit_source_error）。
+SUPPORTED_SOURCE_EXTS = (".html", ".vue", ".png", ".jpg", ".jpeg")
+
+# 「页面源码」= 能进入产物定位、可被改造交付的类型。图片同样是 source 角色，
+# 但那是现状截图（基线），不产出文件 —— 两者在「一轮只能改一个页面」的判定
+# 里必须分开，否则用户传两张截图就会被误判成两个待改页面。
+SOURCE_CODE_EXTS = (".html", ".vue")
+
+
+
+def is_supported_source(filename: str) -> bool:
+    return Path(filename).suffix.lower() in SUPPORTED_SOURCE_EXTS
+
 # 需求文档目录名（纯 ASCII，避免路径中文问题）。真实目录位于工作区外的
 # module 级：{workspace_root}/{module}/{REQ_DIR_NAME}/{sid}/
 REQ_DIR_NAME = "requirement-docs"
@@ -64,6 +85,13 @@ UPLOADED_MANIFEST = "_uploaded.json"
 # 单个上传文件大小上限（10MB，解析后文本一般远小于源文件）
 # 与前端「上传文档」悬停须知的第一行同源（DocChips.UPLOAD_TIP_LINES），改动需两侧同步。
 MAX_UPLOAD_SIZE = 10 * 1024 * 1024
+
+# 单张图片上传上限（5MB）。图片与文档走的是两条完全不同的路：
+# 文档由 read-document 解析成文字后才进模型，原文件体积只影响磁盘；
+# 图片则以 base64 直接进请求体（膨胀 1.33 倍），且随会话历史每轮重发。
+# 一张 10MB 图编码后 13.3MB，四张就 53MB —— 上游只会回「模型异常」。
+# 上传时另有 image_compact 把大图压成 JPEG（原件保留），此上限是压缩前的闸门。
+MAX_IMAGE_UPLOAD_SIZE = 5 * 1024 * 1024
 
 # 保留需求文档目录的提示（注入给 Agent 的固定约束）
 _KEEP_REQ_DIR_NOTE = (
@@ -96,16 +124,146 @@ def read_uploaded_manifest(req_dir: Path) -> set[str]:
         return set()
 
 
-def write_uploaded_manifest(req_dir: Path, filenames: set[str]) -> None:
-    """写入用户上传清单（原子写：先写临时文件再替换，避免损坏）。"""
+# 上传角色：需求文档（默认） / 待改源文件。角色只影响「读它干什么」，
+# 不影响存放位置 —— 两者同放在 requirement-docs/{sid}/ 一层，原因是
+# source_files() / collect_all_tar() 都只扫第一层（不递归），另建子目录会让
+# 源文件被判定为「目录内没有源文件」而整目录不镜像。
+ROLE_REQUIREMENT = "requirement"
+ROLE_SOURCE = "source"
+UPLOAD_ROLES = (ROLE_REQUIREMENT, ROLE_SOURCE)
+
+
+def read_upload_roles(req_dir: Path) -> dict[str, str]:
+    """读取文件名 → 上传角色。
+
+    旧清单只有 ``filenames``、没有 ``roles``：此时返回空字典，调用方按
+    requirement 兜底，行为与引入角色前完全一致（存量会话不受影响）。
+    """
+    manifest = req_dir / UPLOADED_MANIFEST
+    try:
+        if not manifest.is_file():
+            return {}
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        roles = data.get("roles", {}) if isinstance(data, dict) else {}
+        if not isinstance(roles, dict):
+            return {}
+        return {
+            str(name): str(role)
+            for name, role in roles.items()
+            if str(role) in UPLOAD_ROLES
+        }
+    except (OSError, ValueError):
+        return {}
+
+
+def write_uploaded_manifest(
+    req_dir: Path,
+    filenames: set[str],
+    roles: dict[str, str] | None = None,
+) -> None:
+    """写入用户上传清单（原子写：先写临时文件再替换，避免损坏）。
+
+    ``roles=None`` 表示「不打算改角色」，此时从磁盘读回既有角色并按新的
+    文件名集合裁剪 —— 淘汰 / 删除 / 旧目录归位等只关心文件名的调用点无需
+    逐个改签名，也不会把已有的 source 角色冲掉。
+    """
     req_dir.mkdir(parents=True, exist_ok=True)
     manifest = req_dir / UPLOADED_MANIFEST
+    payload: dict[str, object] = {"filenames": sorted(filenames)}
+    if roles is None:
+        kept = {n: r for n, r in read_upload_roles(req_dir).items() if n in filenames}
+    else:
+        kept = {n: r for n, r in roles.items() if n in filenames and r in UPLOAD_ROLES}
+    # 无源文件时省略 roles 键，保持与旧版本清单同构（便于回滚）
+    if kept:
+        payload["roles"] = kept
     tmp = req_dir / (UPLOADED_MANIFEST + ".tmp")
     tmp.write_text(
-        json.dumps({"filenames": sorted(filenames)}, ensure_ascii=False, indent=2),
+        json.dumps(payload, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
     tmp.replace(manifest)
+
+
+def uploaded_source_files(req_dir: Path) -> list[Path]:
+    """返回角色为 source 的上传文件（待编辑页面本身），按上传清单顺序无关。"""
+    roles = read_upload_roles(req_dir)
+    req_dir = Path(req_dir)
+    return [
+        req_dir / name
+        for name, role in sorted(roles.items())
+        if role == ROLE_SOURCE and (req_dir / name).is_file()
+    ]
+
+
+def is_edit_session(session_type: object) -> bool:
+    """是否为存量页面编辑会话（枚举与字符串两种入参都接受）。"""
+    from app.db.models import SessionType
+
+    return getattr(session_type, "value", session_type) == (
+        SessionType.DESIGN_TASTE_FRONTEND_EDIT.value
+    )
+
+
+def source_role_error(session_type: object) -> str | None:
+    """上传前的校验：source 角色只对编辑会话成立。
+
+    生成会话收到 role=source 时，提交轮次会注入「复制到工作区改副本、不要
+    整体重做」的指令，与从零生成正面冲突；生成侧的产物定位也不认 .vue。
+    返回给用户看的说明，None 表示允许。
+    """
+    if is_edit_session(session_type):
+        return None
+    return (
+        "当前不是页面编辑会话，不能上传「待编辑页面」。"
+        "如果要改现有页面，请从首页的「存量页面编辑」进入后再上传。"
+    )
+
+
+def page_source_conflict(req_dir: Path, filename: str) -> str | None:
+    """上传前的校验：一个编辑会话只允许一个待改页面源码。
+
+    一轮只登记一个产物（supervisor 每轮只存一个 artifacts 字典）。放行第二个
+    页面会让模型同时收到两份「改造交付指令」，而最终只有一个能预览、下载、
+    收藏 —— 用户看到的是一半成功，且往往不知道自己少了一个。
+
+    - 同名文件是覆盖上传，不算冲突；
+    - 截图（png/jpg）是同一页面的现状基线，可多张，不参与判定。
+    """
+    if Path(filename).suffix.lower() not in SOURCE_CODE_EXTS:
+        return None
+    req_dir = Path(req_dir)
+    for name, role in sorted(read_upload_roles(req_dir).items()):
+        if name == filename or role != ROLE_SOURCE:
+            continue
+        if Path(name).suffix.lower() in SOURCE_CODE_EXTS and (req_dir / name).is_file():
+            return (
+                f"一个编辑会话只能改一个页面：已经上传了「{name}」。"
+                "如果要改另一个页面，请先删掉已上传的页面，或新开一个编辑会话。"
+            )
+    return None
+
+
+def edit_source_error(req_dir: Path, session_type: object) -> str | None:
+    """编辑会话提交前的校验：附件里至少要有一个待改页面（role=source）。
+
+    非编辑会话恒返回 None —— 生成专区只上传需求文档，不需要源文件。
+    按会话目录的**累计**清单判定，不按本轮附件：用户第二轮只发一句「标题改大
+    点」时本轮没有附件，但第一轮上传的页面仍是改造对象。只看清单不看文件内容
+    （与 uploaded_source_files 同源），清单是「上传过什么 + 是什么角色」的唯一记录。
+
+    没有这条校验时，改造提示词会指向一个不存在的文件，模型倾向于凭空重画一版
+    页面 —— 比直接报错更糟，所以宁可在提交处拦住。
+    """
+    if not is_edit_session(session_type):
+        return None
+    if uploaded_source_files(req_dir):
+        return None
+    return (
+        "本会话还没有待编辑的页面：请先上传 html / vue / png / jpg 文件"
+        "（需求说明文档可以一起传），再描述要改什么。"
+    )
+
 
 
 def is_uploaded_doc(req_dir: Path, p: Path) -> bool:
@@ -121,10 +279,10 @@ def is_uploaded_doc(req_dir: Path, p: Path) -> bool:
 
 
 def _has_sibling_source(req_dir: Path, stem: str) -> bool:
-    """判断某 stem 在目录里是否存在同名的非 .md 源文件（含图片）。"""
+    """判断某 stem 在目录里是否存在同名的非 .md 源文件（含图片与 .vue）。"""
     return any(
         (req_dir / (stem + ext)).is_file()
-        for ext in SUPPORTED_DOC_EXTS + SUPPORTED_IMAGE_EXTS
+        for ext in SUPPORTED_DOC_EXTS + SUPPORTED_IMAGE_EXTS + SUPPORTED_SOURCE_EXTS
         if ext != ".md"
     )
 
@@ -226,13 +384,23 @@ def adopt_legacy_req_dir(cwd: Path, target: Path | None = None) -> Path:
     # 清单先合并：_uploaded.json 是「用户上传的 .md 也是源文件」的唯一依据，
     # 两个目录各有一份时不能按同名跳过（丢了旧清单，搬过去的 .md 会被当成
     # Agent 解析产物，不计数量、还可能被当孤儿 .md 丢掉）。
+    # roles 必须一起合并：只搬 filenames 会让旧目录里的待编辑页面降级成需求文档，
+    # 提交轮次不再注入「改造现有页面」的指令 —— 文件在、语义丢了。
     legacy_manifest = legacy / UPLOADED_MANIFEST
     if legacy_manifest.is_file():
-        write_uploaded_manifest(
-            target, read_uploaded_manifest(target) | read_uploaded_manifest(legacy)
-        )
-        legacy_manifest.unlink(missing_ok=True)
+        target_files = read_uploaded_manifest(target)
+        legacy_files = read_uploaded_manifest(legacy)
+        # 目标目录已经有的文件名以目标为准：roles 里没有条目就代表 requirement，
+        # 不能让旧目录的 source 反过来把这个文件标成待改页面。
+        merged_roles = {
+            name: role
+            for name, role in read_upload_roles(legacy).items()
+            if name not in target_files
+        }
+        merged_roles.update(read_upload_roles(target))
+        write_uploaded_manifest(target, target_files | legacy_files, merged_roles)
     moved = 0
+    failed = 0
     for p in list(legacy.iterdir()):
         if not p.is_file() or _is_manifest(p):
             continue
@@ -245,7 +413,11 @@ def adopt_legacy_req_dir(cwd: Path, target: Path | None = None) -> Path:
             shutil.move(str(p), str(dest))
             moved += 1
         except OSError as exc:
+            failed += 1
             log.warning("需求文档旧目录迁移失败（下次访问重试）: %s → %s（%s）", p, dest, exc)
+    # 有文件没搬成功就不能删旧清单：roles 是它的唯一记录，删了下次也无从重试。
+    if legacy_manifest.is_file() and failed == 0:
+        legacy_manifest.unlink(missing_ok=True)
     if moved:
         log.info("需求文档旧目录迁移完成：%s → %s（%d 个文件）", legacy, target, moved)
     return target
@@ -464,3 +636,115 @@ def build_requirement_context(cwd: Path, filenames: list[str], session_id: str |
                 + _KEEP_REQ_DIR_NOTE
             )
     return "\n\n".join(blocks)
+
+
+# ── 轮次附件：按上传角色分三路注入 ────────────────────────────────────────────
+# 「这份附件是待改页面还是需求文档」只在 read_upload_roles 里判定一次，注入文案
+# 在这里集中生成。ws.py（主通道）与 sessions.py（REST 回退）必须都调用本函数 ——
+# 两条通道各写一套的话，改一边忘另一边，行为会静默漂移。
+#
+# 三路：
+#   1. role=source + html/vue → 复制到工作区改副本（改的是副本，交的是完整文件）
+#   2. role=source + 图片     → 作为「现状基线」的多模态输入 + 重建再改的说明
+#   3. 其余（含旧清单无 roles）→ 沿用 build_requirement_context（需求文档解析）
+
+# 产物标记的冒号必须在 `**` 内部：artifacts.py 的正则是
+# `\*\*输出文件[:：]\*\*`，写成 `**输出文件**：` 匹配不到，只能退化到按 mtime
+# 兜底 —— 多轮时容易把别的文件当成本轮产物。提示词里的示例必须写成能匹配的形式。
+_OUTPUT_MARKER_HINT = (
+    "回答结尾单独一行写出产物文件名，格式严格为：**输出文件：**`文件名`"
+    "（冒号在 `**` 内部，文件名取工作区中的相对路径，不要带目录前缀）。"
+)
+
+_SOURCE_CODE_NOTE = (
+    "【待编辑页面源码】用户上传了需要改造的页面源码：{src}\n"
+    "请按以下顺序执行：\n"
+    "1. 先读取该文件，理解它的结构、样式与组件划分；\n"
+    "2. 把该文件**复制一份到当前工作区**（保持原文件名），后续所有修改都在副本上进行，"
+    "不要直接改用户上传的原文件；\n"
+    "3. 只按本次需求改动涉及的部分，未提及的布局、配色、文案与交互一律保持原样，"
+    "不要顺手重写或整体重新设计；\n"
+    "4. 交付物必须是**完整文件**，不要输出片段或 diff（单文件还是组件源码，见下条）；\n"
+    "5. " + _OUTPUT_MARKER_HINT + "\n"
+    + _KEEP_REQ_DIR_NOTE
+)
+
+# 交付口径按类型分开写。原来统一要求「完整可运行的单文件」+ Vue「保留 import、
+# 列出缺失依赖」，两条互斥：Vue 子组件本就不随文件提供，模型只能二选一，
+# 验收时也没有一致标准。
+_SOURCE_HTML_DELIVERY = (
+    "该文件是 HTML 页面：交付一个可直接打开运行的**完整单文件**，"
+    "样式与脚本保持内联；不要为了拆分文件而新增本轮没有提供的资源引用。"
+)
+
+_SOURCE_VUE_DELIVERY = (
+    "该文件是 Vue 单文件组件（SFC）：交付**完整组件源码**，"
+    "保持 `<template>` / `<script>` / `<style>` 结构；"
+    "外部模块（子组件、样式、工具函数）本期不随文件提供，"
+    "**保留原有 import 原样**，不要为了「能单独运行」删掉或改写它们；"
+    "回答末尾列出未能一并提供的依赖，供后续补齐。"
+)
+
+_SOURCE_IMAGE_NOTE = (
+    "【待编辑页面现状】本轮附带的图片中，前 {n} 张是待改造页面的**现状截图**"
+    "（{names}）。\n"
+    "处理要求：\n"
+    "1. 先逐张识别截图的布局结构、配色、字号层级与组件形态，把它当作**基线**，"
+    "不是风格参考；\n"
+    "2. 按本次需求在识别出的现有结构上修改，未涉及的部分保持与截图一致；\n"
+    "3. 截图无法直接编辑，请先依据截图重建为可运行的单文件，再应用本次修改；\n"
+    "4. " + _OUTPUT_MARKER_HINT
+)
+
+
+def build_attachment_context(
+    cwd: Path, filenames: list[str], session_id: str | None = None
+) -> tuple[str, list[str]]:
+    """把本轮提交的附件按上传角色分流，返回（注入文本, 图片绝对路径列表）。
+
+    图片一律进 images（多模态直读），只有 role=source 的图片会被标注为「现状基线」；
+    role=requirement 的图片保持原行为（只喂图、不加说明），避免影响生成专区。
+    不存在的文件静默跳过（用户可能在会话中删除过）。
+    """
+    req_dir = requirement_dir(cwd, session_id)
+    roles = read_upload_roles(req_dir)
+
+    source_codes: list[str] = []
+    source_images: list[str] = []
+    plain_images: list[str] = []
+    docs: list[str] = []
+    for name in filenames:
+        safe_name = Path(name).name
+        if not (req_dir / safe_name).is_file():
+            continue
+        is_source = roles.get(safe_name) == ROLE_SOURCE
+        if is_supported_image(safe_name):
+            (source_images if is_source else plain_images).append(safe_name)
+        elif is_source:
+            source_codes.append(safe_name)
+        else:
+            docs.append(name)
+
+    blocks: list[str] = []
+    # 源码在前、截图在后：源码是可直接改的依据，截图只是用来确认现状的补充基线。
+    for name in source_codes:
+        block = _SOURCE_CODE_NOTE.format(src=req_dir / name)
+        block += "\n" + (
+            _SOURCE_VUE_DELIVERY
+            if Path(name).suffix.lower() == ".vue"
+            else _SOURCE_HTML_DELIVERY
+        )
+        blocks.append(block)
+    if source_images:
+        blocks.append(
+            _SOURCE_IMAGE_NOTE.format(
+                n=len(source_images), names="、".join(source_images)
+            )
+        )
+    if docs:
+        ctx = build_requirement_context(cwd, docs, session_id=session_id)
+        if ctx:
+            blocks.append(ctx)
+
+    images = [str(req_dir / n) for n in source_images + plain_images]
+    return "\n\n".join(blocks), images

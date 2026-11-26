@@ -270,6 +270,18 @@ export interface AgentDescriptor {
   page: ComponentType;
   /** 个人空间 tab 图标（可选，SpacePage 派生用）。 */
   spaceTabLabel?: string;
+  /**
+   * 上传文件的语义角色，决定后端怎么用这份附件（默认 requirement）：
+   * - requirement：需求说明文档，由 Agent 解析成文字后再设计；
+   * - source：待改造的页面本身（html / vue / 截图），原样交给 Agent 改。
+   * 与后端 ``POST /v1/sessions/{sid}/files`` 的 role 字段一一对应。
+   */
+  uploadRole?: 'requirement' | 'source';
+  /**
+   * 不在主页模块卡片里出现（只能从专区首页进入，如 `/hub` 的创作方式卡片）。
+   * 只影响入口展示，路由 / 个人空间 tab / 会话过滤照常生效。
+   */
+  hideFromHome?: boolean;
   /** 智能体头像图片地址（可选，对话区助手头像用；未配置回退为文字徽标「设计」）。 */
   avatar?: string;
   /** 初始「开始会话」页示例提示词（可选，点击填充输入框）。 */

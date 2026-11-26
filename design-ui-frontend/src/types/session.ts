@@ -18,8 +18,12 @@ export const GENERATION_MODE_LABELS: Record<GenerationMode, string> = {
   mobile: '行内移动端规范',
 };
 
-/** 设计技能类型 — 与 session-service `SessionType` 枚举对齐 */
-export type SessionType = 'design-taste-frontend' | 'drawio-skill' | 'hyperframes';
+/** 设计技能类型 — 与 session-service `SessionType` 枚举对齐（新增类型必须同步此处） */
+export type SessionType =
+  | 'design-taste-frontend'
+  | 'design-taste-frontend-edit'
+  | 'drawio-skill'
+  | 'hyperframes';
 
 /** 技能类型信息（GET /v1/sessions/skill-types） */
 export interface SkillTypeInfo {

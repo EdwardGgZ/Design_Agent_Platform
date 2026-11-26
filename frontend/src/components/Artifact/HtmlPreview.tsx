@@ -37,6 +37,14 @@ const VIEWS = [
 type ViewKey = (typeof VIEWS)[number]['key'];
 
 /**
+ * 产物是否只能看源码：`.vue` 单文件组件没有构建步骤，塞进 iframe 只会空白。
+ * 判定放在此处由组件自用，调用方不必各自记住这条规则。
+ */
+export function prefersSourceView(name?: string | null): boolean {
+  return /\.vue(\s|$)/i.test(name ?? '');
+}
+
+/**
  * v2 原型（产物预览界面原型v2.html）的精确色值，集中定义便于整体维护。
  *
  * 工具栏按需求像素级对齐原型，故不走 --app-* 令牌 —— 预览区是独立悬浮窗口，
@@ -262,6 +270,7 @@ export function HtmlPreview({
   name,
   generationMode = 'default',
   compact = false,
+  initialView,
 }: {
   /**
    * 预览流地址，由调用方按产物来源给出：会话产物走 artifactStreamUrl，
@@ -277,9 +286,16 @@ export function HtmlPreview({
   generationMode?: GenerationMode;
   /** 右栏 / 弹窗嵌入模式：画布撑满父容器（下载由外层提供）。 */
   compact?: boolean;
+  /**
+   * 初始视图；缺省按 name（产物真实文件名）推断：`.vue` 进源码，其余进预览。
+   * 显式传入仅在需要覆盖推断时使用。
+   */
+  initialView?: ViewKey;
 }) {
   const src = streamUrl;
-  const [view, setView] = useState<ViewKey>('preview');
+  const [view, setView] = useState<ViewKey>(
+    initialView ?? (prefersSourceView(name) ? 'source' : 'preview'),
+  );
   const [zoom, setZoom] = useState(1);
   const [loaded, setLoaded] = useState(false);
   // 画布可视区尺寸（已扣除内边距），用于自动适配缩放

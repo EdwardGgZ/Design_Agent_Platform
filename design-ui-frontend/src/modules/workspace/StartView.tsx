@@ -9,10 +9,16 @@ import type { ReactNode } from 'react';
 import type { AgentDescriptor } from '../../platform/types';
 import { moduleIconFor } from '../../shared/moduleIcon';
 import { ModelSelector } from './ModelSelector';
-import { DocChip, UploadButton } from './DocChips';
+import {
+  DocChip,
+  EDIT_DOC_UPLOAD_TIP_LINES,
+  SOURCE_UPLOAD_TIP_LINES,
+  UploadButton,
+} from './DocChips';
 import { PolicySelector } from '../../components/Chat/PolicySelector';
 import { useUiStore } from '../../store/uiStore';
 import { GENERATION_MODE_LABELS, type GenerationMode } from '../../types/session';
+import type { PendingUpload, UploadRole } from '../../utils/model';
 import './startView.css';
 
 export interface StartViewProps {
@@ -24,9 +30,9 @@ export interface StartViewProps {
   onFirstMessage: (text: string) => void;
   /** 是否展示「上传文档」（按能力域 capabilities.upload）。 */
   showUpload?: boolean;
-  /** 建会话前暂存的需求文档（无 sid，待会话创建后统一上传）。 */
-  pendingFiles?: File[];
-  onPickFile?: (file: File) => void;
+  /** 建会话前暂存的附件（带角色，待会话创建后按同一角色统一上传）。 */
+  pendingFiles?: PendingUpload[];
+  onPickFile?: (file: File, role: UploadRole) => void;
   onRemovePendingFile?: (index: number) => void;
   /** 起始页底部（输入框与示例下方）展示的提示横幅。 */
   banner?: ReactNode;
@@ -46,6 +52,11 @@ export function StartView({
   const generationMode = useUiStore((s) => s.generationMode);
   const setGenerationMode = useUiStore((s) => s.setGenerationMode);
   const showGenerationMode = agent.sessionType === 'design-taste-frontend';
+  // 编辑专区没有「生成模式」，输入框提示也要换成「要改什么」而不是「要设计什么」
+  const placeholder =
+    agent.uploadRole === 'source'
+      ? '先上传现有页面（改造需求文档可一起传），再描述要改什么，例如：主色改成交行蓝，其余保持不动…'
+      : `描述您的需求，开始${agent.title}创作…`;
   const HeroIcon = moduleIconFor(agent.id);
 
   const submit = () => {
@@ -110,15 +121,15 @@ export function StartView({
           submit();
         }}
       >
-        {/* 暂存的需求文档（无会话时先本地展示，建会话后自动上传） */}
+        {/* 暂存的附件（无会话时先本地展示，建会话后按角色自动上传） */}
         {pendingFiles.length > 0 && (
-          <div className="start-pending-docs" role="list" aria-label="待上传需求文件">
+          <div className="start-pending-docs" role="list" aria-label="待上传附件">
             <style>{`@keyframes oh-chip-in{from{opacity:0;transform:translateY(-6px) scale(.96)}to{opacity:1;transform:translateY(0) scale(1)}}`}</style>
-            {pendingFiles.map((file, i) => (
+            {pendingFiles.map((item, i) => (
               <DocChip
-                key={`${file.name}-${i}`}
-                filename={file.name}
-                size={file.size}
+                key={`${item.file.name}-${i}`}
+                filename={item.file.name}
+                size={item.file.size}
                 disabled={disabled}
                 onDelete={() => onRemovePendingFile?.(i)}
               />
@@ -129,7 +140,7 @@ export function StartView({
           className="chat-textarea"
           value={text}
           disabled={disabled}
-          placeholder={`描述您的需求，开始${agent.title}创作…`}
+          placeholder={placeholder}
           rows={3}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
@@ -145,9 +156,33 @@ export function StartView({
           <div className="composer-tools">
             <ModelSelector disabled={disabled} />
             <PolicySelector disabled={disabled} />
-            {showUpload && (
-              <UploadButton onPickFile={onPickFile} disabled={disabled} />
-            )}
+            {showUpload &&
+              (agent.uploadRole === 'source' ? (
+                // 编辑专区两个按钮：原型存量（要改造的对象）与文件（改正什么样）分开传。
+                // 扩展名两边都收，只有用户点的按钮能表达意图。
+                <>
+                  <UploadButton
+                    onPickFile={onPickFile}
+                    role="source"
+                    label="上传原型存量"
+                    tipLines={SOURCE_UPLOAD_TIP_LINES}
+                    disabled={disabled}
+                  />
+                  <UploadButton
+                    onPickFile={onPickFile}
+                    role="requirement"
+                    label="上传文件"
+                    tipLines={EDIT_DOC_UPLOAD_TIP_LINES}
+                    disabled={disabled}
+                  />
+                </>
+              ) : (
+                <UploadButton
+                  onPickFile={onPickFile}
+                  role={agent.uploadRole}
+                  disabled={disabled}
+                />
+              ))}
           </div>
           <button
             type="submit"

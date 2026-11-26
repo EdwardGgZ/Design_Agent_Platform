@@ -621,7 +621,7 @@ async def _restore_from_minio(
     session_id: str, login_name: str, session_type: str, workspace_dir: Path,
 ) -> bool:
     """按 session_type 委托对应技能归档器从 MinIO 恢复工作产物。"""
-    from app.plugins.registry import get_skill_archiver
+    from app.plugins.registry import SKILL_ARCHIVER_MAP, get_skill_archiver
 
     client = _get_minio()
     archiver_cls = get_skill_archiver(session_type)
@@ -642,8 +642,10 @@ async def _restore_from_minio(
     except S3Error:
         pass
 
-    # 未知类型：回退 workspace.tar.gz 格式（带模块层）
-    if session_type not in ("design-taste-frontend", "drawio-skill", "hyperframes"):
+    # 主路径已按该类型的 ARCHIVE_NAME 试过一遍；只有未注册的类型才回退
+    # workspace.tar.gz 老格式。用注册表判定而非硬编码名单，新增技能类型
+    # （如 design-taste-frontend-edit）无需再改此处。
+    if session_type not in SKILL_ARCHIVER_MAP:
         try:
             resp = client.get_object(
                 MINIO_BUCKET, _session_key(login_name, session_id, "workspace.tar.gz", module),

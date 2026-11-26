@@ -112,8 +112,13 @@ export interface UploadDocResponse {
   /** 相对会话工作区的源文件路径，如「requirement-docs/需求说明.pdf」 */
   path: string;
   size: number;
-  /** Agent 解析产物的预期路径（与源文件同目录、同名 .md），如「requirement-docs/需求说明.md」 */
+  /**
+   * Agent 解析产物的预期路径（与源文件同目录、同名 .md），如「requirement-docs/需求说明.md」。
+   * role=source 时为空串：待编辑页面不做文本解析，没有对应的 .md。
+   */
   markdown_path: string;
+  /** 上传角色：requirement=需求文档（默认）；source=待编辑页面本身（html/vue/png/jpg） */
+  role?: 'requirement' | 'source';
   message: string;
   /** 本次上传（含淘汰）后会话内当前留存的源文件总数 */
   total?: number;
@@ -221,14 +226,35 @@ export interface ModuleStatsItem {
   session_count: number;
   /** 对话轮数：累计产生的对话轮数（软删除不扣除）。 */
   turn_count: number;
+  /** 成果数：有产物的轮次行数（一轮一个产物；视频只计最新一轮）。 */
+  artifact_count: number;
   /** 活跃量：进入过模块的去重用户数（点击侧，跨模块/跨天可加）。 */
   active_user_count: number;
   /** 实际量：产生过会话的去重用户数（会话侧，不可加）。 */
   actual_user_count: number;
 }
 
+/** 累计口径的模块统计：在通用指标上补充「多轮深度」（仅 /overview 返回）。 */
+export interface ModuleStatsOverviewItem extends ModuleStatsItem {
+  /** 曾在该模块做到第 2 轮的去重用户数（turn_index >= 1，序号从 0 起）。 */
+  round2_user_count: number;
+  /** 曾在该模块做到第 3 轮的去重用户数（turn_index >= 2）。 */
+  round3_user_count: number;
+}
+
 /** 分模块使用统计：三模块明细 + 合计。 */
 export interface ModuleStatsOverview {
-  modules: ModuleStatsItem[];
-  totals: { access_count: number; session_count: number; turn_count: number };
+  modules: ModuleStatsOverviewItem[];
+  totals: {
+    access_count: number;
+    session_count: number;
+    turn_count: number;
+    artifact_count: number;
+    active_user_count: number;
+    actual_user_count: number;
+    /** 做到第 2 轮的去重用户数（跨模块去重，不可由各模块求和得到）。 */
+    round2_user_count: number;
+    /** 做到第 3 轮的去重用户数（同上）。 */
+    round3_user_count: number;
+  };
 }

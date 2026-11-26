@@ -11,20 +11,42 @@ import { deleteSessionFile, uploadSessionFile } from '../../api/sessions';
 import { extractErrorDetail } from '../../api/client';
 import { useConversationStore } from '../../store/conversationStore';
 import { HoverTip } from '../../components/Common/HoverTip';
-import { acceptForModel } from '../../utils/model';
-import { useUiStore } from '../../store/uiStore';
+import { acceptForUploadRole } from '../../utils/model';
+import type { UploadRole } from '../../utils/model';
 
 
 /**
- * 「上传文档」悬停须知（逐行展示）。
- * 第 1 行的 10MB 与后端硬拦截同源：`document_parser.MAX_UPLOAD_SIZE`（超限
- * 返回 413）；调整那一侧时需同步本文案。
+ * 悬停须知（逐行展示）。上限与后端硬拦截同源（超限返回 413）：图片为
+ * `document_parser.MAX_IMAGE_UPLOAD_SIZE`，其余为 `MAX_UPLOAD_SIZE`；
+ * 调整那一侧时需同步本文案。
+ *
+ * 三份文案对应三种按钮：生成专区的「上传文件」、编辑专区的「上传原型存量」、
+ * 编辑专区的「上传文件」。分开写是因为三者的白名单与处理方式都不同 ——
+ * 原型原样作改造基线，资料要先解析，混在一张提示里用户读不出区别。
  */
 export const UPLOAD_TIP_LINES = [
-  '1、文件大小<10MB',
+  '1、图片<5MB、文档<10MB（图片发送前自动压缩）',
   '2、请勿上传涉密文件',
   '3、若对图片理解能力要求较高，建议优先选用多模态模型',
-  '4、本对话最多保留5个文件，超出自动删除最早的文件',
+  '4、本对话最多保留 5 个文件，超出自动删除最早的文件',
+] as const;
+
+/** 「上传原型存量」按钮（编辑专区）：传要改造的那一个原型。 */
+export const SOURCE_UPLOAD_TIP_LINES = [
+  '1、这里传「要改造的原型」：HTML / Vue / 截图',
+  '2、图片每张<5MB、代码文件<10MB（图片发送前自动压缩）',
+  '3、一个会话只改一个页面，截图可以传多张',
+  '4、请勿上传涉密文件',
+  '5、本对话最多保留 5 个文件，超出自动删除最早的文件',
+] as const;
+
+/** 「上传文件」按钮（编辑专区）：传改成什么样，会先解析成文本。 */
+export const EDIT_DOC_UPLOAD_TIP_LINES = [
+  '1、这里传「改造要求」：PDF / Word / PPT / 文本 / 图片',
+  '2、图片每张<5MB、文档<10MB（图片发送前自动压缩）',
+  '3、会先解析成文本，再作为改造依据',
+  '4、请勿上传涉密文件',
+  '5、本对话最多保留 5 个文件，超出自动删除最早的文件',
 ] as const;
 
 /** 字节数 → 展示文案（附件卡副标题用，格式对齐原型 formatSize）。 */
@@ -41,7 +63,7 @@ export function docIconType(name: string): string {
   if (ext === 'pdf') return 'pdf';
   if (['doc', 'docx', 'txt'].includes(ext)) return 'doc';
   if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'].includes(ext)) return 'img';
-  if (['js', 'ts', 'py', 'java', 'c', 'cpp', 'go', 'rs', 'html', 'css', 'json', 'xml', 'yml', 'yaml', 'sh'].includes(ext)) return 'code';
+  if (['js', 'ts', 'py', 'java', 'c', 'cpp', 'go', 'rs', 'html', 'vue', 'css', 'json', 'xml', 'yml', 'yaml', 'sh'].includes(ext)) return 'code';
   return 'generic';
 }
 
@@ -128,9 +150,14 @@ export function DocChipList({ children }: { children: React.ReactNode }) {
 }
 
 /**
- * 「上传文件」按钮：有 sid → 上传并写入会话状态（随每次消息提交注入 Agent）；
+ * 上传按钮：有 sid → 上传并写入会话状态（随每次消息提交注入 Agent）；
  * 无 sid → 交给 onPickFile 暂存（StartView 建会话前）。
- * 外层 HoverTip 展示上传须知（大小 / 涉密 / 图片选多模态）：卡片走 Portal，
+ *
+ * 角色由按钮决定，不看扩展名：编辑专区渲染两个实例（「上传原型存量」= source、
+ * 「上传文件」= requirement），各自只有一张白名单，用户点了哪个按钮就是哪类
+ * 文件。扩展名推断做不到这件事 —— .html 与 .png 两种按钮都收，语义相反。
+ *
+ * 外层 HoverTip 展示须知（大小 / 涉密 / 图片选多模态）：卡片走 Portal，
  * 因为按钮所在的 .upload-wrap 与 .chat-input-box 都带 overflow:hidden；
  * 按钮上原有的原生 title 同时移除，避免与说明卡重叠出两层悬浮提示。
  */
@@ -138,14 +165,27 @@ export function UploadButton({
   sid,
   onPickFile,
   disabled,
+  role = 'requirement',
+  label = '上传文件',
+  tipLines = UPLOAD_TIP_LINES,
 }: {
   sid?: string | null;
-  onPickFile?: (file: File) => void;
+  onPickFile?: (file: File, role: UploadRole) => void;
   disabled?: boolean;
+  /** 上传角色：source = 待改造的页面本身，requirement = 需求资料（默认）。 */
+  role?: UploadRole;
+  /** 按钮文字：编辑专区传「上传原型存量」/「上传文件」，生成专区省略走默认。 */
+  label?: string;
+  /** 悬停须知：按角色传对应那份文案。 */
+  tipLines?: readonly string[];
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
-  const slectedModel = useUiStore((s) => s.selectedModel);
+  const isSource = role === 'source';
+  // 上传成功后的系统消息尾注：说明这批文件接下来会被怎么用。
+  const effectNote = isSource
+    ? '页面将作为改造基线'
+    : 'Agent 将在对话中解析';
 
   const handlePick = async (e: ChangeEvent<HTMLInputElement>) => {
     // 必须先拷成真数组再清空 value：清空会让 FileList 立即变空，
@@ -164,11 +204,10 @@ export function UploadButton({
       return true;
     });
 
-    // 无会话（StartView 首条消息前）：逐个交给调用方暂存，
-    // 建会话后由 ModuleWorkspacePage 统一上传。addPendingFile 是
-    // 函数式 setState，连续调用不会互相覆盖。
+    // 无会话（StartView 首条消息前）：逐个交给调用方暂存，连角色一起带上 ——
+    // 建会话后按同一角色入库，不能到那时再按扩展名猜。
     if (!sid) {
-      files.forEach((f) => onPickFile?.(f));
+      files.forEach((f) => onPickFile?.(f, role));
       return;
     }
 
@@ -184,7 +223,9 @@ export function UploadButton({
     // 并发 N 个等于 N 份全量快照同时覆盖同一目录，做重复的活且落地顺序不确定。
     for (const file of files) {
       try {
-        const doc = await uploadSessionFile(sid, file);
+        // 角色就是本按钮的角色：按钮①恒 source（页面），按钮②恒 requirement
+        // （资料）。不再逐文件按扩展名判 —— 同一批里不会混出两种语义。
+        const doc = await uploadSessionFile(sid, file, role);
         useConversationStore.getState().addUploadedDoc(sid, doc);
         if (doc.evicted?.length) evicted.push(...doc.evicted);
         if (doc.synced === false) unsynced += 1;
@@ -207,18 +248,19 @@ export function UploadButton({
       evictedNames.length > 0 ? `；已自动删除最早的文件：${evictedNames.join('、')}` : '';
     // 统一「当前保留 N 个」快照口径：不报「本次传了几个」，避免用户
     // 拿本次数与上次留存数对不上而产生歧义。
+
     if (ok.length === 1 && failed.length === 0) {
       store.addSystemMessage(
         sid,
         'info',
-        `文件「${ok[0]}」上传成功，当前会话共保留 ${total} 个文件（上限 5 个${evictedNote}），Agent 将在对话中解析`,
+        `文件「${ok[0]}」上传成功，当前会话共保留 ${total} 个文件（上限 5 个${evictedNote}），${effectNote}`,
       );
     } else {
       if (ok.length > 0) {
         store.addSystemMessage(
           sid,
           'info',
-          `已上传 ${ok.length} 个文件，当前会话共保留 ${total} 个文件（上限 5 个${evictedNote}），Agent 将在对话中解析`,
+          `已上传 ${ok.length} 个文件，当前会话共保留 ${total} 个文件（上限 5 个${evictedNote}），${effectNote}`,
         );
       }
       if (failed.length > 0) {
@@ -234,12 +276,12 @@ export function UploadButton({
   };
 
   return (
-    <HoverTip lines={UPLOAD_TIP_LINES} ariaLabel="上传须知">
+    <HoverTip lines={tipLines} ariaLabel="上传须知">
       <div className="upload-wrap">
         <input
           ref={inputRef}
           type="file"
-          accept={acceptForModel(slectedModel)}
+          accept={acceptForUploadRole(role)}
           multiple
           className="upload-input-hidden"
           onChange={(e) => void handlePick(e)}
@@ -252,7 +294,7 @@ export function UploadButton({
           disabled={uploading || disabled}
         >
           {uploading ? <Loader2 size={14} className="animate-spin" /> : <FileText size={14} />}
-          {uploading ? '上传中…' : '上传文件'}
+          {uploading ? '上传中…' : label}
         </button>
       </div>
     </HoverTip>

@@ -116,6 +116,41 @@ def _register_builtins() -> None:
         tags=["前端设计"],
     )
     _register_plugin(
+        name="design-taste-frontend-edit",
+        config=SkillConfig(
+            # skill_dir 复用生成专区的目录：技能内容完全相同，只是提示词与
+            # 上传语义不同，没必要复制一份技能包（复制会导致两边漂移）。
+            skill_dir="design-taste-frontend",
+            # ⚠ skill_name 是 SKILL_REGISTRY 的键，而 get_skill_config() 用
+            # session_type 去查 —— 必须写成新类型值。写成 "design-taste-frontend"
+            # 会覆盖生成专区的条目，导致生成会话取到编辑配置。
+            skill_name="design-taste-frontend-edit",
+            display_name="存量页面编辑",
+            description="上传现有页面（HTML / Vue / 截图），在既有结构上按需求改造",
+            default_permission_policy="full_auto",
+            extra_args=[
+                "--append-system-prompt",
+                DESIGN_TASTE_SYSTEM_PROMPT,
+            ],
+            # 与生成共用同一个模块层（design-workspace/{sid}）：工作区按会话 ID
+            # 分层，不会互相踩；复用后 FrontendArchiver 冷恢复路径不变。
+            workspace_base_name="design-workspace",
+            retain_artifact_turns=10,
+        ),
+        info=SkillInfo(
+            type_name="design-taste-frontend-edit",
+            display_name="存量页面编辑",
+            description="在已有页面上迭代改造，输出完整 HTML / Vue 文件",
+            icon="✏️",
+        ),
+        archiver=FrontendArchiver,
+        # router 故意不传：frontend_router 的 prefix 是 /ui，同一对象注册两次
+        # 会让 main.py 重复 include_router，产生重复路由。该路由只有占位端点，
+        # 会话创建走通用的 /v1/sessions。
+        router=None,
+        tags=["前端设计"],
+    )
+    _register_plugin(
         name="drawio-skill",
         config=SkillConfig(
             skill_dir="drawio-skill",

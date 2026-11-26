@@ -77,6 +77,14 @@ interface UiState {
    * 仅内存不持久化；离开文生视频模块时由 AppHeader 复位为默认。
    */
   videoViewMode: VideoViewMode;
+  /**
+   * 「进入该会话时自动打开产物预览」的一次性请求（点击产物通知时写入）。
+   * 值为会话 id，工作台挂载 / 会话切换时消费并清空 —— 用一次性请求而不是
+   * 常驻布尔，避免用户手动关掉预览后又被下一次渲染重新打开。
+   */
+  artifactOpenRequest: string | null;
+  requestArtifactOpen: (sid: string) => void;
+  consumeArtifactOpen: () => void;
   /** 模型候选列表：初始为前端硬编码兜底，加载成功后替换为后端列表。 */
   modelOptions: readonly ModelOption[];
   /** 是否已成功加载后端模型列表（防重复请求）。 */
@@ -170,6 +178,9 @@ export const useUiStore = create<UiState>((set, get) => ({
   generationMode: loadGenerationMode(),
   // 模块内视图默认「文字图表视频」：每次进入文生视频模块都从默认视图开始
   videoViewMode: 'text-chart',
+  artifactOpenRequest: null,
+  requestArtifactOpen: (sid) => set({ artifactOpenRequest: sid }),
+  consumeArtifactOpen: () => set({ artifactOpenRequest: null }),
   modelOptions: OH_MODEL_OPTIONS,
   modelOptionsLoaded: false,
   modelOptionsLoading: false,

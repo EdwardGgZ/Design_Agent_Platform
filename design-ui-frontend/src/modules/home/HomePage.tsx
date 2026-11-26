@@ -6,12 +6,12 @@
 // 本页自带导航，所以不套 PlatformLayout 里的 AppHeader —— 否则会出现上下两条导航。
 // 路由层因此把 "/" 放在 PlatformLayout 之外（见 src/router.tsx）。
 //
-// 两个入口暂未接线（用户要求先留白）：存量页面编辑、消息通知 —— 保留外观、点击无反应。
-// 接功能时把 is-idle 的 <span> 换成 <button>/<Link> 并补上 onClick 即可。
+// 两个入口已接线：存量页面编辑 → /ui-edit、消息通知 → NotificationCenter（消息 + 公告）。
 
 import { useRef, useState } from 'react';
 import type { CSSProperties, KeyboardEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { NotificationCenter } from '../../components/Common/NotificationCenter';
 import './HomePage.css';
 
 type PreviewKey = 'dashboard' | 'mobile' | 'form';
@@ -247,7 +247,7 @@ export function HomePage() {
             }}
           >
             <img className="hp-logo" src={`${import.meta.env.BASE_URL}jtyh.png`} alt="交通银行" />
-            <span className="hp-brand-name">UI设计创作平台</span>
+            <span className="hp-brand-name">网络原型界面生成助手</span>
           </div>
 
           <nav className="hp-nav-right" aria-label="主导航">
@@ -255,18 +255,20 @@ export function HomePage() {
               <button type="button" className="hp-nav-cap" onClick={() => navigate('/ui')}>
                 生成新原型
               </button>
-              {/* 待接线：存量页面编辑 */}
-              <span className="hp-nav-cap is-idle" aria-disabled="true">
+              {/* 存量页面编辑：进 /ui-edit（独立 session_type，会话与生成互不可见） */}
+              <button
+                type="button"
+                className="hp-nav-cap"
+                onClick={() => navigate('/ui-edit')}
+              >
                 存量页面编辑
-              </span>
+              </button>
             </div>
             <button type="button" className="hp-nav-link" onClick={() => navigate('/space')}>
               个人空间
             </button>
-            {/* 待接线：消息通知 */}
-            <span className="hp-nav-link hp-notif hp-optional is-idle" aria-disabled="true">
-              消息通知<span className="hp-badge">3</span>
-            </span>
+            {/* 消息通知 + 公告通知：与顶栏同一套数据（产物完成 / 功能更新） */}
+            <NotificationCenter variant="nav" />
           </nav>
         </div>
       </header>
@@ -275,12 +277,12 @@ export function HomePage() {
         <section className="hp-left" aria-labelledby="hp-title">
           <div className="hp-eyebrow">
             <span className="hp-eyebrow-dot" />
-            AI 驱动的 UI 设计工作台
+            AI 驱动的 原型设计工作台
           </div>
           <h1 className="hp-title" id="hp-title">
             从零设计，
             <br />
-            <span>或让旧页面焕新</span>
+            <span>或让存量页面焕新</span>
           </h1>
 
           <div className="hp-choice-label">选择你的创作方式</div>
@@ -306,11 +308,12 @@ export function HomePage() {
               <span className="hp-choice-desc">描述需求，从零生成完整页面</span>
             </button>
 
-            {/* 待接线：存量页面编辑 —— 保留外观，点击无反应 */}
-            <span
-              className="hp-choice is-idle"
-              aria-disabled="true"
-              aria-label="存量页面编辑：上传现有页面，按需求持续改造（暂未开放）"
+            {/* 存量页面编辑：上传现有页面按需求改造（去掉 is-idle 才有 hover 抬升） */}
+            <button
+              type="button"
+              className="hp-choice"
+              aria-label="存量页面编辑：上传现有页面，按需求持续改造"
+              onClick={() => navigate('/ui-edit')}
             >
               <span className="hp-choice-top">
                 <span className="hp-choice-icon">
@@ -325,7 +328,7 @@ export function HomePage() {
               </span>
               <span className="hp-choice-title">存量页面编辑</span>
               <span className="hp-choice-desc">上传现有页面，按需求持续改造</span>
-            </span>
+            </button>
           </div>
 
           <div className="hp-divider" />

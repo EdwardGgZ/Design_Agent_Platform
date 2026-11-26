@@ -30,7 +30,17 @@ from app.session.supervisor import _model_arg
 
 log = logging.getLogger(__name__)
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    UploadFile,
+)
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select
@@ -38,15 +48,25 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.core.document_parser import (
+    MAX_IMAGE_UPLOAD_SIZE,
     MAX_UPLOAD_SIZE,
     REQ_DIR_NAME,
-    build_requirement_context,
+    ROLE_REQUIREMENT,
+    ROLE_SOURCE,
+    UPLOAD_ROLES,
+    build_attachment_context,
+    edit_source_error,
+    is_edit_session,
     is_orphan_md,
     is_supported,
     is_supported_image,
+    is_supported_source,
     is_uploaded_doc,
+    page_source_conflict,
+    read_upload_roles,
     read_uploaded_manifest,
     source_files,
+    source_role_error,
     write_uploaded_manifest,
 )
 from app.db import get_db
@@ -135,6 +155,9 @@ def _attachment_disposition(name: str) -> str:
 _ARTIFACT_CONTENT_TYPES = {
     ".html": "text/html; charset=utf-8",
     ".htm": "text/html; charset=utf-8",
+    # 单文件组件没有构建步骤，浏览器拿到 text/html 会把 <template> 当正文渲染或直接白屏；
+    # 按纯文本返回，预览区、缩略图 iframe 至少能看到源码。
+    ".vue": "text/plain; charset=utf-8",
     ".svg": "image/svg+xml",
     ".png": "image/png",
     ".mp4": "video/mp4",
@@ -793,31 +816,29 @@ async def submit_turn_rest(
     # 用 409 显式拒绝，前端据此提示「等待 WS 连接就绪后重试」并走 WS 通道。
     if _is_model_command(body.text):
         raise HTTPException(status_code=409, detail="模型切换请通过 WebSocket 提交")
-    # 注入上传的需求说明文档：源文件路径 + read-document 解析提示
-    #（同名 .md 已存在时直接附解析内容，避免模型重复解析）。
+    # 注入本轮附件：按上传角色分三路（待改源码 / 现状截图 / 需求文档）。
     text = body.text
     image_paths: list[str] = []
+    # 编辑会话必须先有待改页面。校验放在提交处而不是上传处：用户可以先传改造
+    # 说明、再传页面，上传阶段逐文件判必然误伤；而「一句话都没附件」的第二轮
+    # 也该放行（第一轮传的页面仍是改造对象），所以按目录累计口径判。
+    # 斜杠命令已在上面被 409 拦掉；生成会话不解析目录，避免每轮多做一次归位。
+    if is_edit_session(live.session_type):
+        source_error = edit_source_error(await resolve_req_dir(live), live.session_type)
+        if source_error:
+            raise HTTPException(status_code=400, detail=source_error)
     if body.files:
         # 目录归位（历史 uuid 目录 → derive 目录）必须在注入前完成，否则
-        # build_requirement_context 会按 derive 目录找不到源文件而静默跳过。
-        req_dir = await resolve_req_dir(live)
+        # 找不到源文件而被静默跳过。
+        await resolve_req_dir(live)
         await reconcile_requirement_docs(live)
-        doc_files: list[str] = []
-        for name in body.files:
-            safe_name = Path(name).name
-            if is_supported_image(safe_name):
-                p = req_dir / safe_name
-                if p.is_file():
-                    image_paths.append(str(p))
-                continue
-            doc_files.append(name)
-        if doc_files:
-            ctx = build_requirement_context(
-                Path(live.cwd), doc_files,
-                session_id=_runtime_req_session_id(live),
-            )
-            if ctx:
-                text = ctx + "\n\n" + text
+        # 与 ws.py 共用同一个分流函数，两条通道不能各写一套。
+        ctx, image_paths = build_attachment_context(
+            Path(live.cwd), body.files,
+            session_id=getattr(live, "session_id", None),
+        )
+        if ctx:
+            text = ctx + "\n\n" + text
     # 运行对话轮次直至完成（收集最终帧集合）。
     final_turn = None
     has_artifact = False
@@ -864,6 +885,10 @@ def _evict_oldest_docs(req_dir: Path) -> tuple[int, list[str]]:
     源文件口径与 ``document_parser.source_files`` 同源（非 .md + 清单内的
     .md 源文档），Agent 解析产物与孤儿 .md 不计数、不参与淘汰。淘汰时同步
     把文件名从上传清单移除，保持「清单 = 当前真实上传集」。
+
+    淘汰顺序：需求文档先出局，源文件后出局（同类内按 mtime 旧→新）。源文件是
+    编辑会话的改造基线，常是最早上传的，纯按 mtime 会让后补的说明材料把页面
+    挤掉；全目录只剩源文件时仍按旧→新淘汰，保证 5 个上限能收敛。
     """
     req_dir = Path(req_dir)
     if not req_dir.is_dir():
@@ -877,9 +902,19 @@ def _evict_oldest_docs(req_dir: Path) -> tuple[int, list[str]]:
             except OSError:
                 pass
     srcs = sorted(source_files(req_dir), key=lambda p: p.stat().st_mtime)
+    # 淘汰顺序：先需求文档、后源文件，同类内按 mtime 从旧到新。
+    # 源文件是编辑会话的改造基线，而它往往是最早上传的 —— 纯按 mtime 排会让
+    # 「后补的说明材料」把页面本身挤掉。全目录只剩源文件时仍按旧→新淘汰，
+    # 否则 5 个上限在纯截图场景下永远收敛不了。
+    roles = read_upload_roles(req_dir)
+    order = sorted(
+        srcs,
+        key=lambda p: (roles.get(p.name) == ROLE_SOURCE, p.stat().st_mtime),
+    )
     evicted: list[str] = []
     while len(srcs) > MAX_REQ_DOCS:
-        oldest = srcs.pop(0)
+        oldest = order.pop(0)
+        srcs.remove(oldest)
         try:
             oldest.unlink(missing_ok=True)
             # 同名 .md 一起删：它是该源文件的解析产物，源文件没了就是孤儿，
@@ -922,11 +957,20 @@ def _safe_upload_name(name: str) -> str:
     return base[:200] or "document"
 
 
-def _record_upload(req_dir: Path, filename: str) -> None:
-    """把新上传的文件名写入用户上传清单（_uploaded.json）。"""
+def _record_upload(req_dir: Path, filename: str, role: str = ROLE_REQUIREMENT) -> None:
+    """把新上传的文件名（及其角色）写入用户上传清单（_uploaded.json）。
+
+    只有 source 角色才落 roles 项：requirement 是默认语义，不写进去可以让
+    普通上传会话的清单与引入角色前保持同构；同名覆盖上传时按新角色改写。
+    """
     uploaded = read_uploaded_manifest(req_dir)
     uploaded.add(filename)
-    write_uploaded_manifest(req_dir, uploaded)
+    roles = read_upload_roles(req_dir)
+    if role == ROLE_SOURCE:
+        roles[filename] = ROLE_SOURCE
+    else:
+        roles.pop(filename, None)
+    write_uploaded_manifest(req_dir, uploaded, roles)
 
 
 def _record_delete(req_dir: Path, filename: str) -> None:
@@ -936,34 +980,42 @@ def _record_delete(req_dir: Path, filename: str) -> None:
     write_uploaded_manifest(req_dir, uploaded)
 
 
-def _runtime_req_session_id(live: Any) -> str | None:
-    """需求文档目录命名所用的会话标识：恒为 derive 快照 id。
-
-    目录名只取决于会话工作区，与「此刻有没有预暖槽位」无关 —— 槽位在每轮
-    结束时归还（warm_pool_index 清空），拿它当命名依据会让轮次间的上传落到
-    ``requirement-docs/{uuid}``、而提交注入读的是 ``{derive_id}``，用户侧表现
-    为「文件上传成功但对话里看不到」。
-    """
-    return getattr(live, "session_id", None)
-
-
 @router.post("/{sid}/files", response_model=UploadDocResponse)
 async def upload_doc(
     sid: uuid.UUID,
     file: UploadFile = File(...),
+    role: str = Form(
+        ROLE_REQUIREMENT,
+        description=(
+            "上传角色：requirement=需求说明文档（默认，会被 read-document 解析）；"
+            "source=待编辑页面本身（html / vue / png / jpg，原样交给 Agent 改）。"
+            "编辑会话允许两类混传，但至少要有一个 source（提交轮次时校验）"
+        ),
+    ),
     user: GuipUserInfo = Depends(get_guip_user_info),
     db: AsyncSession = Depends(get_db),
 ) -> UploadDocResponse:
-    """上传需求说明文档（pdf / docx / pptx / html），仅保存源文件。
+    """上传需求说明文档或待编辑源文件，仅保存源文件本身。
 
-    源文件保存在会话工作区**之外**的 module 级用户资料目录
+    两类文件都落在会话工作区**之外**的 module 级用户资料目录
     ``{workspace_root}/{module}/requirement-docs/{sid}/``（与 Agent 项目产物
-    目录完全隔离，Agent 清空工作区不会误删）；解析由会话内 Agent 调用
-    read-document 技能完成（池容器恒携带该技能），解析产物输出到与源文件
-    同目录、同名 .md。后续 turn 提交时携带 ``files`` 字段，平台把源文件
-    **绝对路径** + 解析提示注入对话，引导 Agent 先解析再设计。
+    目录完全隔离，Agent 清空工作区不会误删），并把「角色」记进
+    ``_uploaded.json``：
+
+    - ``role=requirement``（默认）：需求文档，由会话内 Agent 调用
+      read-document 解析成同名 .md，提交轮次时注入解析内容 + 解析提示。
+    - ``role=source``：待编辑页面（html / vue / 截图），不解析、不改写，
+      提交轮次时注入「原文件绝对路径 + 复制到工作区改副本」的指令。
+
+    编辑会话的两类附件可以混传（页面 + 改造需求说明），由前端按扩展名逐文件
+    定角色；「至少要有一个 source」不在这里判，放到提交轮次（用户可以先传文档
+    再传页面，上传阶段逐文件判必然误伤）。
+
+    角色只写清单、不建子目录：``source_files()`` / ``collect_all_tar()`` 都是
+    只扫第一层的，另开子目录会让源文件被判定为「目录内没有源文件」而整目录
+    不镜像到容器。
     """
-    await _load_owned(sid, db, user.login_name)
+    conv = await _load_owned(sid, db, user.login_name)
     sup = get_supervisor()
     try:
         live = sup.get(sid)
@@ -972,11 +1024,34 @@ async def upload_doc(
     if live.busy:
         raise HTTPException(status_code=409, detail="当前正在处理对话轮次，请稍后重试")
 
+    if role not in UPLOAD_ROLES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"未知的上传角色：{role}；只支持 {' / '.join(UPLOAD_ROLES)}",
+        )
+
+    # source 的语义是「改造已有页面」，只对编辑会话成立。
+    if role == ROLE_SOURCE:
+        err = source_role_error(conv.session_type)
+        if err:
+            raise HTTPException(status_code=400, detail=err)
+
     filename = _safe_upload_name(file.filename or "document")
     ext = Path(filename).suffix.lower()
+    if role == ROLE_SOURCE:
+        # 源文件白名单独立于需求文档白名单：.html 两边都有但语义相反，
+        # .vue 只在这里放行（需求文档侧它没有意义）。
+        if not is_supported_source(filename):
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"不支持的文件类型：{ext or '(无扩展名)'}；"
+                    "待编辑页面支持 html / vue / png / jpg / jpeg"
+                ),
+            )
     # 图片对所有主模型放行：多模态模型直接看图，其余由平台 .env 的 VISION_*
     # 模型转成文字。图片解析是平台级能力，不在上传入口按模型裁剪。
-    if not (is_supported(filename) or is_supported_image(filename)):
+    elif not (is_supported(filename) or is_supported_image(filename)):
         raise HTTPException(
             status_code=400,
             detail=(
@@ -984,13 +1059,19 @@ async def upload_doc(
                 "支持 pdf / docx / pptx / html / md / txt 与 jpg / png / webp / gif"
             ),
         )
-    data = await file.read(MAX_UPLOAD_SIZE + 1)
-    if len(data) > MAX_UPLOAD_SIZE:
-        # 上限数字直接从 MAX_UPLOAD_SIZE 推导，避免文案与常量漂移
-        raise HTTPException(
-            status_code=413,
-            detail=f"文件过大（上限 {MAX_UPLOAD_SIZE // (1024 * 1024)}MB）",
+    # 图片单独一档上限：它不走 read-document，而是 base64 直接进模型请求体，
+    # 且随历史每轮重发。文档 10MB 只占磁盘，图片 10MB 会让几轮之后必然超限。
+    limit = MAX_IMAGE_UPLOAD_SIZE if is_supported_image(filename) else MAX_UPLOAD_SIZE
+    data = await file.read(limit + 1)
+    if len(data) > limit:
+        # 上限数字从常量推导，避免文案与常量漂移。
+        mb = limit // (1024 * 1024)
+        detail = (
+            f"图片过大（上限 {mb}MB）；请压缩后重传，或改用截图工具降低分辨率"
+            if limit == MAX_IMAGE_UPLOAD_SIZE
+            else f"文件过大（上限 {mb}MB）"
         )
+        raise HTTPException(status_code=413, detail=detail)
 
     # 写盘 → 记录清单 → 淘汰 → 镜像整体串行：并发上传时这几步必须基于同一份
     # 目录状态，否则会出现「A 刚写入被 B 的淘汰删掉」、清单丢条目或数量抖动。
@@ -998,6 +1079,12 @@ async def upload_doc(
     async with _upload_lock(sid):
         req_dir = await resolve_req_dir(live)
         await run_in_threadpool(req_dir.mkdir, parents=True, exist_ok=True)
+        # 一轮只登记一个产物，所以一个编辑会话只接受一个待改页面源码。
+        # 第二个页面在这里就拦下，不留到提交时才失败。
+        if role == ROLE_SOURCE:
+            err = page_source_conflict(req_dir, filename)
+            if err:
+                raise HTTPException(status_code=400, detail=err)
         src = req_dir / filename
         # 同名覆盖：先清理旧的解析产物，避免 Agent 读到过期内容。用户自己
         # 上传的 .md（清单记录）是源文件，不能当作别人的解析产物删掉。
@@ -1007,7 +1094,7 @@ async def upload_doc(
         await run_in_threadpool(src.write_bytes, data)
         # 记录用户上传清单：显式标记「该文件名是用户上传的源文件」，供后续
         # 区分「用户上传的 .md」与「Agent 解析产物 / 孤儿 .md」。
-        await run_in_threadpool(_record_upload, req_dir, filename)
+        await run_in_threadpool(_record_upload, req_dir, filename, role)
         # 落盘后统计同一会话目录内累计源文件数，超出上限淘汰最旧（连带同名
         # .md）。同一 sid 的目录跨多轮对话、分批上传持续累积，此处是唯一
         # 收敛点；返回留存总数（前端提示「共 N 个」）与被淘汰名单（前端移除
@@ -1028,9 +1115,18 @@ async def upload_doc(
         filename=filename,
         path=f"{REQ_DIR_NAME}/{filename}",
         size=len(data),
-        # Agent 解析后的预期产物路径（与源文件同目录、同名 .md）
-        markdown_path=f"{REQ_DIR_NAME}/{Path(filename).stem}.md",
-        message="上传成功，Agent 将在对话中解析该文件",
+        # Agent 解析后的预期产物路径（与源文件同目录、同名 .md）；
+        # 源文件不做解析，没有对应 .md，返回空串而不是一个不存在的路径。
+        markdown_path=(
+            "" if role == ROLE_SOURCE
+            else f"{REQ_DIR_NAME}/{Path(filename).stem}.md"
+        ),
+        role=role,
+        message=(
+            "上传成功，Agent 将在此基础上改造现有页面"
+            if role == ROLE_SOURCE
+            else "上传成功，Agent 将在对话中解析该文件"
+        ),
         total=total,
         evicted=evicted,
         synced=synced,

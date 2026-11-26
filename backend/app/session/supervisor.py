@@ -41,6 +41,10 @@ from app.db.models import (
     TurnStatus,
 )
 from app.plugins.registry import get_skill_config
+from app.plugins.frontend.edit_mode import (
+    PROMPT_MARKER as EDIT_PROMPT_MARKER,
+    build_edit_mode_prompt,
+)
 from app.plugins.frontend.generation_modes import build_generation_mode_prompt
 from app.observability.metrics import SESSIONS_LIVE, track_turn
 from app.core import credentials
@@ -346,6 +350,9 @@ class SessionSupervisor(TurnHandler):
         # 则自动注入网关的 --base-url / --api-format / --api-key（模型名由网关按
         # --model 路由，三者共用同一网关与密钥）。幂等：仅当尚未显式指定时追加。
         merged_extra_args = self._apply_model_gateway(merged_extra_args)
+        # 三个状态落在两个独立过滤器上：自由生成（default）两段都为 None，
+        # 只剩技能身份 + 平台护栏；PC/移动生成只填模式段；编辑会话只填编辑段。
+        # 「互斥」指两者不会同时非 None，不是指总有一段生效。
         generation_prompt = await run_in_threadpool(
             build_generation_mode_prompt, generation_mode
         )
@@ -354,6 +361,14 @@ class SessionSupervisor(TurnHandler):
                 merged_extra_args,
                 f"generation-mode:{generation_mode}",
                 generation_prompt,
+            )
+        # 存量页面编辑：注入「改造既有页面」的规范（references/edit.md）。
+        # 它要求「只改提及的部分、不要整体重做」，与从零生成的取向相反，
+        # 所以不能和模式段共存 —— 靠 schemas / 本函数的模式校验保证。
+        edit_prompt = await run_in_threadpool(build_edit_mode_prompt, st)
+        if edit_prompt:
+            merged_extra_args = _merge_system_prompt(
+                merged_extra_args, EDIT_PROMPT_MARKER, edit_prompt
             )
         # 系统提示词增强：注入 --append-system-prompt，幂等合并（含标记跳过）。
         # ① 工具调用护栏：约束模型不要发出空参数的工具调用
@@ -406,7 +421,10 @@ class SessionSupervisor(TurnHandler):
             # merged_extra_args 含 --model 及网关注入的 --base-url/--api-key/
             # --api-format，池子 oh 需要它们才能拿到凭据并路由模型
             extra_args=merged_extra_args or [],
-            session_type=session_type.value if session_type else "unknown",
+            # 容器侧的类型必须与 DB / LiveSession 同源（st）：此前取形参，
+            # 未显式传 session_type 时容器得到 "unknown"，工作区会落到
+            # workspace/ 而非 design-workspace/，与 cwd 分叉。
+            session_type=getattr(st, "value", st),
             env_overrides=self._backend_env(login_name, session_id),
         )
         try:

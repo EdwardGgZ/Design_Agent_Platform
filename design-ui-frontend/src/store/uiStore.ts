@@ -68,6 +68,14 @@ interface UiState {
   executionPolicy: ExecutionPolicy;
   /** 新建 UI 原型会话的默认生成模式（持久化；会话内不可切换）。 */
   generationMode: GenerationMode;
+  /**
+   * 「进入该会话时自动打开产物预览」的一次性请求（点击产物通知时写入）。
+   * 值为会话 id，工作台挂载 / 会话切换时消费并清空 —— 用一次性请求而不是
+   * 常驻布尔，避免用户手动关掉预览后又被下一次渲染重新打开。
+   */
+  artifactOpenRequest: string | null;
+  requestArtifactOpen: (sid: string) => void;
+  consumeArtifactOpen: () => void;
   /** 模型候选列表：初始为前端硬编码兜底，加载成功后替换为后端列表。 */
   modelOptions: readonly ModelOption[];
   /** 是否已成功加载后端模型列表（防重复请求）。 */
@@ -157,6 +165,9 @@ export const useUiStore = create<UiState>((set, get) => ({
   selectedModel: loadModel(),
   executionPolicy: loadPolicy(),
   generationMode: loadGenerationMode(),
+  artifactOpenRequest: null,
+  requestArtifactOpen: (sid) => set({ artifactOpenRequest: sid }),
+  consumeArtifactOpen: () => set({ artifactOpenRequest: null }),
   modelOptions: OH_MODEL_OPTIONS,
   modelOptionsLoaded: false,
   modelOptionsLoading: false,

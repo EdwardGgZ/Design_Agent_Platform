@@ -19,6 +19,9 @@ playwright-report/
 .env
 !.env.example
 
+# 本机联调覆盖（文件内自述「不要提交到版本库」：只把 minio 探活换成 mc）
+docker-compose.override.yml
+
 # Build artifacts / binaries
 *.mp4
 *.zip

@@ -36,6 +36,32 @@ export function acceptForModel(modelName?: string | null): string {
   void modelName;
   return `${DOC_EXTS},${IMAGE_EXTS}`;
 }
+
+// 「待改页面」的扩展名（后端 SUPPORTED_SOURCE_EXTS 同源白名单）。
+// 与 DOC_EXTS 分开：.html 两边都有但语义相反（这边不解析，直接交给 Agent 改），
+// .vue 只在编辑专区有意义。
+export const SOURCE_EXTS = ['.html', '.vue', '.png', '.jpg', '.jpeg'] as const;
+
+/** 上传角色：source = 待改页面本身（编辑专区），requirement = 需求资料（默认）。 */
+export type UploadRole = 'requirement' | 'source';
+
+/** 建会话前暂存的文件：角色由用户点的那个上传按钮决定。 */
+export interface PendingUpload {
+  file: File;
+  role: UploadRole;
+}
+
+/**
+ * 上传控件的 accept 值：由按钮角色决定。
+ *
+ * 编辑专区是两个按钮、各管一类 —— 页面按钮只收页面源码与截图，资料按钮收
+ * 文档与图片。图片两边都收是故意的：按钮①的截图是「要改的页面现在长什么样」，
+ * 按钮②的截图是「想改成什么样」的参考图，扩展名相同但语义相反，只能由按钮区分。
+ */
+export function acceptForUploadRole(role?: UploadRole): string {
+  return role === 'source' ? SOURCE_EXTS.join(',') : acceptForModel();
+}
+
 /** 是否为多模态模型（由后端 /model-types 的 multimodal 字段给出）。 */
 export function isMultimodalModel(option: Pick<ModelOption, 'multimodal'>): boolean {
   return !!option.multimodal;

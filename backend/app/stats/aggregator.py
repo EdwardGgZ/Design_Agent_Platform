@@ -55,6 +55,7 @@ _TZ = timezone(timedelta(hours=8))
 # 与该属性内兜底一致，仅供类型标注/文档参考）。
 DEFAULT_MODULE_SESSION_TYPES: tuple[str, ...] = (
     "design-taste-frontend",
+    "design-taste-frontend-edit",
     "drawio-skill",
     "hyperframes",
 )
@@ -353,6 +354,74 @@ async def aggregate_window(
         },
         "window": {st: _out(window[st]) for st in keys},
         "daily_users": {day: user_detail.get(day, {}) for day in days},
+    }
+
+
+async def turn_depth_users(
+    db: AsyncSession, *, session_types: str | Sequence[str] | None = None
+) -> dict:
+    """多轮深度：曾做到第 2 轮 / 第 3 轮的去重用户数（累计口径）。
+
+    ``turn_index`` 从 **0** 开始编号（见 ``session/turn.py`` 的写入逻辑）：
+    第 1 轮 = 0、第 2 轮 = 1、第 3 轮 = 2。因此「做到第 2 轮」等价于
+    该会话存在 ``turn_index >= 1`` 的轮次。
+
+    实现先按 ``(session_type, login_name)`` 取 ``max(turn_index)``，
+    再判阈值 —— 同一用户在多个会话里反复追问只算一人，同一用户在同一
+    模块的多个会话也合并成一行。返回结构::
+
+        {
+          "by_module": {session_type: {"round2_user_count": n, "round3_user_count": n}},
+          "platform": {"round2_user_count": n, "round3_user_count": n},
+        }
+
+    ``platform`` 是**跨模块去重**值（同一用户在两个模块都做到第 2 轮只算
+    一人），MUST NOT 由各模块求和得到。
+
+    只统计**发起过**的轮次，不区分 status：用户追问到第 2 轮这个行为本身
+    已经发生，即便该轮随后失败，也说明他有继续使用的意愿。空 ``login_name``
+    不计入（与其它用户指标口径一致）。
+    """
+    q = (
+        select(
+            Conversation.session_type,
+            Conversation.login_name,
+            func.max(ConversationTurn.turn_index),
+        )
+        .select_from(ConversationTurn)
+        .join(Conversation, ConversationTurn.conversation_id == Conversation.id)
+        .where(Conversation.login_name != "")
+        .group_by(Conversation.session_type, Conversation.login_name)
+    )
+    if session_types is not None:
+        values = (session_types,) if isinstance(session_types, str) else tuple(session_types)
+        q = q.where(Conversation.session_type.in_([SessionType(v) for v in values]))
+
+    rows = (await db.execute(q)).all()
+
+    # session_type -> login_name -> 该用户在此模块达到过的最大轮次序号
+    depth: dict[str, dict[str, int]] = {}
+    # login_name -> 跨模块达到过的最大轮次序号（用于平台整体去重）
+    platform_depth: dict[str, int] = {}
+    for session_type, login_name, max_index in rows:
+        st = _st(session_type)
+        idx = int(max_index or 0)
+        per_module = depth.setdefault(st, {})
+        if idx > per_module.get(login_name, -1):
+            per_module[login_name] = idx
+        if idx > platform_depth.get(login_name, -1):
+            platform_depth[login_name] = idx
+
+    def _counts(per_user: dict[str, int]) -> dict[str, int]:
+        values = per_user.values()
+        return {
+            "round2_user_count": sum(1 for v in values if v >= 1),
+            "round3_user_count": sum(1 for v in values if v >= 2),
+        }
+
+    return {
+        "by_module": {st: _counts(per_user) for st, per_user in depth.items()},
+        "platform": _counts(platform_depth),
     }
 
 

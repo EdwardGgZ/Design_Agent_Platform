@@ -7,6 +7,7 @@ import { getSession } from '../api/sessions';
 import { requestSessionListRefresh } from '../hooks/useSessionList';
 import { useAuthStore } from '../store/authStore';
 import { useConversationStore } from '../store/conversationStore';
+import { useNotificationStore } from '../store/notificationStore';
 import { useSessionHandoffStore } from '../store/sessionHandoffStore';
 import { useSessionStore } from '../store/sessionStore';
 import { useUiStore } from '../store/uiStore';
@@ -431,6 +432,11 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
               sticky: true,
             });
           } else {
+            // 无 code 的 error 都是提交阶段的拒绝（附件不满足要求 / 报文非法 /
+            // 会话已释放）：本轮未被受理，必须回滚 submit 时的乐观 turnActive，
+            // 否则输入区永久停在「轮次执行中」，与 busy 分支同理。
+            conv.setTurnActive(sid, false);
+            conv.clearPendingTurnFiles(sid);
             conv.addSystemMessage(sid, 'error', frame.message);
           }
           break;
@@ -449,6 +455,15 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
           // 帧携带 has_artifact —— 标记该轮 assistant 消息，预览立即出现。
           if (frame.has_artifact && frame.turn_index != null) {
             conv.markTurnArtifact(sid, frame.turn_index);
+            // 通知中心在这里补发：watcher 靠 turnActive true→false 判定，
+            // 而上面已置 false、产物又是这一刻才标上的，按 watcher 的判据
+            // 永远抓不到这一轮。标题走「异常结束」而非「已完成」，因为
+            // 本轮确实失败了 —— 产物有，对话没走完。
+            useNotificationStore.getState().pushArtifactNotice({
+              sid,
+              turnIndex: frame.turn_index,
+              abnormal: true,
+            });
           }
           // 审批超时优先按结构化 code 判定（后端已下发 code=approval_timeout）；
           // 文案匹配仅作无 code 旧后端的回退，待后端全量升级后可移除

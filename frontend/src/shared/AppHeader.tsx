@@ -11,6 +11,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { releaseSessionWithGate } from '../platform/sessionRelease';
 import { getAgentByRoute, stripBasePath } from '../platform/registry';
 import { SessionLeaveConfirm } from '../components/Common/SessionLeaveConfirm';
+import { NotificationCenter } from '../components/Common/NotificationCenter';
 import { useConversationStore } from '../store/conversationStore';
 import { useSessionStore } from '../store/sessionStore';
 import { useUiStore } from '../store/uiStore';
@@ -124,6 +125,8 @@ export function AppHeader() {
       </div>
       <div className="header-right">
         {isVideoModule && <VideoViewSwitch />}
+        {/* 消息通知 + 公告通知：产物生成中显示呼吸红点，完成后可一键跳回会话 */}
+        <NotificationCenter />
         <button
           type="button"
           className="header-library-btn"

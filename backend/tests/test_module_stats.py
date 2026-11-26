@@ -109,6 +109,36 @@ async def _add_turn(
     await db.commit()
 
 
+async def _add_session_with_turns(
+    db, session_type: SessionType, login_name: str, turns: int
+) -> None:
+    """建一个会话并写入 ``turns`` 轮（``turn_index`` 从 0 递增）。
+
+    用于构造多轮深度：``turns=1`` 只有第 1 轮，``turns=3`` 表示做到过第 3 轮。
+    轮次状态一律默认（RUNNING）—— 深度统计只看是否发起过，不看成败。
+    """
+    conv = Conversation(
+        id=uuid.uuid4(),
+        session_type=session_type,
+        login_name=login_name,
+        turn_count=turns,
+    )
+    db.add(conv)
+    await db.flush()
+    now = datetime.now(_TZ)
+    for index in range(turns):
+        db.add(
+            ConversationTurn(
+                id=uuid.uuid4(),
+                conversation_id=conv.id,
+                turn_index=index,
+                prompt=f"第 {index + 1} 轮",
+                started_at=now,
+            )
+        )
+    await db.commit()
+
+
 async def _overview(client) -> dict:
     resp = await client.get("/v1/stats/overview", headers=HEADERS)
     assert resp.status_code == 200
@@ -124,8 +154,8 @@ def _by_key(data: dict, key: str) -> dict:
 
 async def test_overview_initial_zero(client):
     data = await _overview(client)
-    assert len(data["modules"]) == 3
-    for key in ("ui", "drawio", "video"):
+    assert len(data["modules"]) == 4
+    for key in ("ui", "ui-edit", "drawio", "video"):
         item = _by_key(data, key)
         assert (
             item["access_count"],
@@ -141,6 +171,8 @@ async def test_overview_initial_zero(client):
         "artifact_count": 0,
         "active_user_count": 0,
         "actual_user_count": 0,
+        "round2_user_count": 0,
+        "round3_user_count": 0,
     }
 
 
@@ -202,6 +234,8 @@ async def test_soft_deleted_not_deducted(client, db_session):
         "artifact_count": 0,
         "active_user_count": 0,
         "actual_user_count": 0,
+        "round2_user_count": 0,
+        "round3_user_count": 0,
     }
 
 
@@ -230,7 +264,52 @@ async def test_modules_isolated(client, db_session):
         "artifact_count": 0,
         "active_user_count": 1,
         "actual_user_count": 0,
+        "round2_user_count": 0,
+        "round3_user_count": 0,
     }
+
+
+async def test_round_depth_users_dedup(client, db_session):
+    """多轮深度：第 2/3 轮用户数按人去重，序号从 0 起，合计跨模块去重。
+
+    构造：
+    - alice 在 ui 做满 3 轮 → 第 2、第 3 轮都算她；
+    - bob 在 ui 做 2 轮 → 只算第 2 轮；
+    - carol 在 ui 只做 1 轮 → 两个指标都不算；
+    - alice 又在 drawio 做 2 轮 → drawio 模块内算 1 人，但合计仍只有 1 个 alice。
+    """
+    ui = SessionType.DESIGN_TASTE_FRONTEND
+    drawio = SessionType.DRAWIO_SKILL
+    await _add_session_with_turns(db_session, ui, "alice", 3)
+    await _add_session_with_turns(db_session, ui, "bob", 2)
+    await _add_session_with_turns(db_session, ui, "carol", 1)
+    await _add_session_with_turns(db_session, drawio, "alice", 2)
+
+    data = await _overview(client)
+    ui_item = _by_key(data, "ui")
+    assert ui_item["round2_user_count"] == 2  # alice, bob
+    assert ui_item["round3_user_count"] == 1  # alice
+    drawio_item = _by_key(data, "drawio")
+    assert drawio_item["round2_user_count"] == 1  # alice
+    assert drawio_item["round3_user_count"] == 0
+    # 合计是跨模块去重值：alice 在两个模块都做到第 2 轮，合计只算一人
+    assert data["totals"]["round2_user_count"] == 2
+    assert data["totals"]["round3_user_count"] == 1
+
+
+async def test_round_depth_same_user_multiple_sessions(client, db_session):
+    """同一用户在同一模块开多个会话：各会话最大轮次不叠加，只算一人一次。
+
+    深度看的是「达到过的最大轮次」，不是轮次条数 —— 两个各 2 轮的会话
+    不会把用户抬成「做到第 3 轮」。
+    """
+    ui = SessionType.DESIGN_TASTE_FRONTEND
+    await _add_session_with_turns(db_session, ui, "dave", 2)
+    await _add_session_with_turns(db_session, ui, "dave", 2)
+
+    ui_item = _by_key(await _overview(client), "ui")
+    assert ui_item["round2_user_count"] == 1
+    assert ui_item["round3_user_count"] == 0
 
 
 async def test_invalid_session_type_422(client):
@@ -246,7 +325,7 @@ async def test_invalid_session_type_422(client):
 
 
 async def test_minimax_module_excluded_by_default(client, db_session):
-    """默认白名单（三设计模块）下，minimax-h3-prompt-writing 完全不参与统计。
+    """默认白名单（四个统计模块）下，minimax-h3-prompt-writing 完全不参与统计。
 
     覆盖三层口径：
     - 埋点入口：该类型 session_type 返回 422（不被 schema 白名单接受）；
@@ -281,7 +360,7 @@ async def test_minimax_module_excluded_by_default(client, db_session):
     assert resp.status_code == 422
 
     data = await _overview(client)
-    assert len(data["modules"]) == 3
+    assert len(data["modules"]) == 4
     assert all(m["session_type"] != "minimax-h3-prompt-writing" for m in data["modules"])
     assert data["totals"]["session_count"] == 0
     assert data["totals"]["turn_count"] == 0
@@ -296,6 +375,39 @@ async def test_minimax_module_excluded_by_default(client, db_session):
         for m in d["by_module"]
     )
     assert daily["totals"]["actual_user_count"] == 0
+
+
+async def test_edit_module_tracked_by_default(client, db_session):
+    """默认白名单含编辑专区：埋点 201，overview 独立一行（key=ui-edit）。
+
+    生成与编辑分开计：编辑的会话不得被并到 ``ui`` 名下，totals 为两者之和。
+    """
+    resp = await client.post(
+        "/v1/stats/module-access",
+        json={"session_type": "design-taste-frontend-edit"},
+        headers=HEADERS,
+    )
+    assert resp.status_code == 201
+
+    await _add_turn(
+        db_session,
+        SessionType.DESIGN_TASTE_FRONTEND_EDIT,
+        "bob",
+        _at(date(2026, 9, 1)),
+    )
+
+    data = await _overview(client)
+    edit = _by_key(data, "ui-edit")
+    assert edit["session_type"] == "design-taste-frontend-edit"
+    assert (edit["access_count"], edit["session_count"], edit["turn_count"]) == (1, 1, 1)
+
+    # 生成专区不被编辑数据污染
+    ui = _by_key(data, "ui")
+    assert (ui["access_count"], ui["session_count"], ui["turn_count"]) == (0, 0, 0)
+
+    assert data["totals"]["access_count"] == 1
+    assert data["totals"]["session_count"] == 1
+    assert data["totals"]["turn_count"] == 1
 
 
 async def test_stats_modules_config_can_include_new_module(
@@ -512,7 +624,7 @@ async def test_daily_descending_and_zero_filled(client, db_session):
         assert item["totals"]["artifact_count"] == 0
         assert item["totals"]["active_user_count"] == 0
         assert item["totals"]["actual_user_count"] == 0
-        assert len(item["by_module"]) == 3
+        assert len(item["by_module"]) == 4
         assert item["by_user"] == []
 
 

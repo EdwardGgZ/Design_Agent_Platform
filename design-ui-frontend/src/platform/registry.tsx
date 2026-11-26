@@ -17,6 +17,12 @@ const ModuleWorkspacePage = lazy(() =>
 );
 
 const uiAdapter = createSessionServiceAdapter({ artifactMediaType: 'text/html', sessionType: 'design-taste-frontend' });
+// 存量页面编辑：与生成共用同一套技能与工作台，只换 session_type（会话天然隔离）、
+// 上传角色（附件是待改页面而非需求文档）与系统提示词（后端按类型注入 edit.md）。
+const editAdapter = createSessionServiceAdapter({
+  artifactMediaType: 'text/html',
+  sessionType: 'design-taste-frontend-edit',
+});
 
 /** 注册顺序即个人空间 tab 顺序。 */
 const AGENTS: AgentDescriptor[] = [
@@ -39,6 +45,31 @@ const AGENTS: AgentDescriptor[] = [
       '帮我设计一个 SaaS 数据看板首页，包含图表与侧边导航',
       '生成一个移动端个人中心页面，风格简洁现代',
       '设计一个产品落地页，突出核心卖点与行动按钮',
+    ],
+  },
+  {
+    // 存量页面编辑：入口在首页的创作方式卡片，本工程首页即双专区首页，
+    // 因此不需要 hideFromHome（这里没有模块卡片网格）。
+    // 会话按 session_type 与生成专区完全隔离；个人空间单独一个 tab。
+    id: 'ui-page-edit',
+    title: '存量页面编辑',
+    subtitle: '在既有页面上迭代改造',
+    description: '上传已有页面（HTML / Vue / 截图）与改造需求，AI 在原结构上修改，未涉及的部分保持原样。',
+    maturity: 'ga',
+    status: 'enabled',
+    route: '/ui-edit',
+    sessionType: 'design-taste-frontend-edit',
+    theme: { iconClass: 'icon-ui' },
+    artifactMediaTypes: ['text/html'],
+    capabilities: { modelSwitch: true, approvals: true, upload: true },
+    providers: editAdapter,
+    page: ModuleWorkspacePage,
+    spaceTabLabel: '存量页面编辑',
+    uploadRole: 'source',
+    examples: [
+      '把这个页面的主色改成交通银行蓝，其余保持不动',
+      '给这个列表页增加一列「状态」并在顶部加筛选',
+      '按截图把这个页面重建成响应式布局，内容不变',
     ],
   },
 ];

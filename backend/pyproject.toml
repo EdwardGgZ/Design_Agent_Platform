@@ -17,6 +17,11 @@ dependencies = [
     "pydantic-settings>=2.6.0,<3",
     "sse-starlette>=2.1.0,<3",
     "python-multipart>=0.0.9",
+    # 图片进模型前压缩（core/image_compact）。版本与 Dockerfile 的
+    # "Pillow>=10.0.0,<12" 同源 —— 镜像本来就装（也是 python-pptx 的依赖），
+    # 这里只为本地 `pip install -e .` 能跑测试；该包缺失时压缩降级为原样发送，
+    # 上传上限仍然生效，不影响功能可用性。
+    "pillow>=10.0,<12",
     # WebSocket support ships with uvicorn[standard] / starlette; websockets is
     # pulled in transitively but pinned explicitly for clarity.
     "websockets>=13.0,<14",

@@ -83,6 +83,9 @@ class SessionType(str, enum.Enum):
     EXISTS`` 幂等迁移，否则存量库插入新值会报 invalid input value。
     """
     DESIGN_TASTE_FRONTEND = "design-taste-frontend"
+    # 存量页面编辑：与生成共用同一套技能目录 / 工作区模块，仅提示词与上传语义不同。
+    # 独立的 session_type 让两个专区的会话列表天然隔离（列表接口按类型过滤）。
+    DESIGN_TASTE_FRONTEND_EDIT = "design-taste-frontend-edit"
     DRAWIO_SKILL = "drawio-skill"
     HYPERFRAMES = "hyperframes"
     MINIMAX_H3_PROMPT_WRITING = "minimax-h3-prompt-writing"
@@ -240,6 +243,9 @@ def artifact_kind_from_session_type(session_type: "SessionType | str") -> str:
     value = session_type.value if isinstance(session_type, SessionType) else str(session_type)
     mapping = {
         SessionType.DESIGN_TASTE_FRONTEND.value: "html",
+        # 存量页面编辑的产物是页面源码，归 html 大类：个人空间沿用网页缩略图
+        # 与「UI · 智能设计」标签，不需要为它新增一种封面形态。
+        SessionType.DESIGN_TASTE_FRONTEND_EDIT.value: "html",
         SessionType.HYPERFRAMES.value: "video",
         SessionType.DRAWIO_SKILL.value: "drawio",
         # H3 提示词为纯文本产物，落 other（当前该类型无 TurnArtifact，仅占位显式声明）

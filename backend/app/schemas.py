@@ -115,7 +115,7 @@ class TurnSubmitRequest(BaseModel):
 
 
 class UploadDocResponse(BaseModel):
-    """需求文档上传（read-document 解析）结果。"""
+    """需求文档 / 待改源文件上传结果。"""
 
     filename: str
     # requirement-docs/ 目录下的展示路径（该目录位于会话工作区之外，
@@ -123,8 +123,11 @@ class UploadDocResponse(BaseModel):
     path: str
     size: int
     # Agent 解析产物的预期路径（与源文件同目录、同名 .md），
-    # 如「requirement-docs/需求说明.md」
+    # 如「requirement-docs/需求说明.md」；role=source 时为空串 ——
+    # 源文件不做文本解析，没有对应的 .md 产物。
     markdown_path: str
+    # 上传角色：requirement（需求文档，默认）/ source（待编辑页面本身）
+    role: str = "requirement"
     message: str = ""
     # 本次上传（含淘汰）后，会话内当前留存的源文件总数；供前端展示
     # 「会话内共 N 个文件」，让跨轮累计计数有意义。
@@ -403,8 +406,8 @@ class ModuleAccessRequest(BaseModel):
     """模块访问埋点请求体：仅接受统计白名单内的 session_type。
 
     白名单来自 ``STATS_MODULES`` 配置（``settings.stats_module_types``，
-    默认三设计模块）——未列入白名单的模块（如 minimax-h3-prompt-writing）
-    埋点返回 422，保证"配置排除即完全不统计"。
+    默认为 UI 生成 / UI 编辑 / 画图 / 视频四个模块）——未列入白名单的模块
+    （如 minimax-h3-prompt-writing）埋点返回 422，保证"配置排除即完全不统计"。
     """
 
     session_type: SessionType = Field(..., description="模块对应的设计技能类型")
@@ -445,13 +448,29 @@ class ModuleStatsItem(BaseModel):
     actual_user_count: int
 
 
+class ModuleStatsOverviewItem(ModuleStatsItem):
+    """累计口径专用的模块统计：在通用指标上补充「多轮深度」。
+
+    ``round2_user_count`` / ``round3_user_count``：曾在该模块做到第 2 轮 /
+    第 3 轮的去重用户数（``turn_index >= 1`` / ``>= 2``，序号从 0 开始）。
+    同一用户多个会话只算一人。
+
+    只用于 ``/v1/stats/overview``（累计）。按日口径不提供这两项 ——
+    「曾做到第 2 轮的用户」是累计概念，按日切分会让同一用户在多天重复
+    出现，读起来像"人数翻倍"，容易误判。
+    """
+
+    round2_user_count: int
+    round3_user_count: int
+
+
 class ModuleStatsOverview(BaseModel):
     """分模块使用统计：三模块明细 + 合计。
 
     累计口径下两个用户指标均为跨模块整体去重值，MUST NOT 由三模块求和得到。
     """
 
-    modules: list[ModuleStatsItem]
+    modules: list[ModuleStatsOverviewItem]
     totals: dict[str, int]
 
 

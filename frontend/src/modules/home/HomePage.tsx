@@ -92,21 +92,24 @@ export function HomePage() {
 
       {/* 卡片网格 */}
       <div className="module-grid">
-        {listAgents().map((agent) => {
-          const Icon = moduleIconFor(agent.id);
-          return (
-            <ModuleCard
-              key={agent.id}
-              iconClass={agent.theme.iconClass}
-              title={agent.title}
-              subtitle={agent.subtitle}
-              description={agent.description}
-              tagText={TAG_MAP[agent.theme.iconClass] ?? 'UI · 智能设计'}
-              onEnter={() => handleEnter(agent)}
-              icon={<Icon />}
-            />
-          );
-        })}
+        {listAgents()
+          // hideFromHome 的能力域（存量页面编辑）入口在双专区首页，不在卡片页
+          .filter((agent) => !agent.hideFromHome)
+          .map((agent) => {
+            const Icon = moduleIconFor(agent.id);
+            return (
+              <ModuleCard
+                key={agent.id}
+                iconClass={agent.theme.iconClass}
+                title={agent.title}
+                subtitle={agent.subtitle}
+                description={agent.description}
+                tagText={TAG_MAP[agent.theme.iconClass] ?? 'UI · 智能设计'}
+                onEnter={() => handleEnter(agent)}
+                icon={<Icon />}
+              />
+            );
+          })}
         {/* <ModuleCard
           iconClass="icon-space"
           title="个人空间"

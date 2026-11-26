@@ -28,6 +28,7 @@ from sqlalchemy import update
 
 from app.config import settings
 from app.core.adapter import ProtocolAdapter
+from app.core.image_compact import compact_image_file
 from app.core.protocol import BackendEvent
 from app.db.models import (
     Conversation,
@@ -395,6 +396,11 @@ class TurnHandler:
             每个元素形如 {"media_type": "...", "data": "<纯 base64>", "source_path": "..."}。
             data 是纯 base64（不含 data: 前缀），oh 的 openai_client 会自行拼前缀。
             未知格式 / 文件不存在的路径直接跳过，不阻塞主流程。
+
+            送进模型的那一份先过大图压缩（见 core/image_compact）：原图 3MB
+            编码后 4MB，四张就 16MB 且随历史每轮重发，上游只会回「模型异常」，
+            而 compact 按固定 token 估算不会兜底。source_path 仍指向**原图**，
+            模型需要看清细节时可自行读取，用户上传的文件也不被改写。
             """
             out = []
             for p in image_paths:
@@ -402,10 +408,19 @@ class TurnHandler:
                 media_type = _MIME_BY_EXT.get(path.suffix.lower())
                 if media_type is None or not path.is_file():
                     continue
-                data = base64.b64encode(path.read_bytes()).decode("ascii")
+                compacted = compact_image_file(path)
+                if compacted is not None:
+                    payload, note = compacted
+                    media_type = "image/jpeg"
+                    log.info(
+                        "图片进模型前已压缩 name=%s %dKB -> %dKB (%s)",
+                        path.name, path.stat().st_size // 1024, len(payload) // 1024, note,
+                    )
+                else:
+                    payload = path.read_bytes()
                 out.append({
                     "media_type": media_type,
-                    "data": data,
+                    "data": base64.b64encode(payload).decode("ascii"),
                     "source_path": str(path),
                 })
             return out

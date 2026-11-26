@@ -168,9 +168,21 @@ export async function listMinioSessions(): Promise<Record<string, unknown>[]> {
 }
 
 /** 上传需求说明文档（pdf/docx/pptx/html）：后端保存源文件，Agent 在对话中调用 read-document 技能解析。 */
-export async function uploadSessionFile(sid: string, file: File): Promise<UploadDocResponse> {
+/**
+ * 上传附件到会话。
+ *
+ * role 决定后端怎么用这份文件：requirement（默认）= 需求说明文档，由 Agent
+ * 解析成文字；source = 待改造的页面本身（html / vue / 截图），原样交给 Agent。
+ * 不传时后端按 requirement 处理，与旧行为一致。
+ */
+export async function uploadSessionFile(
+  sid: string,
+  file: File,
+  role?: 'requirement' | 'source',
+): Promise<UploadDocResponse> {
   const form = new FormData();
   form.append('file', file);
+  if (role) form.append('role', role);
   return api
     .post(`${API_BASE_PATH}/v1/sessions/${sid}/files`, { body: form })
     .json<UploadDocResponse>();

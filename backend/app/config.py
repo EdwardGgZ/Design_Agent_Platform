@@ -167,8 +167,11 @@ class Settings(BaseSettings):
     # （POST /v1/stats/module-access）与聚合读取（/v1/stats/overview、
     # /v1/stats/daily）只统计 / 只接受列表内的模块，未列入的模块完全不
     # 参与统计（含 totals 跨模块去重）。仅接受 SessionType 合法值：
-    # 非法项忽略并告警；全部非法时回退默认三设计模块。
-    stats_modules: str = "design-taste-frontend,drawio-skill,hyperframes"
+    # 非法项忽略并告警；全部非法时回退默认统计模块。
+    # 生成专区与编辑专区是两个独立模块，各自一条统计口径。
+    stats_modules: str = (
+        "design-taste-frontend,design-taste-frontend-edit,drawio-skill,hyperframes"
+    )
 
     # ── 会话日志流 ──
     # 每会话内存日志队列上限（近似 maxlen）
@@ -304,9 +307,10 @@ class Settings(BaseSettings):
             if name not in out:
                 out.append(name)
         if not out:
-            logger.warning("STATS_MODULES 解析结果为空，回退默认三设计模块")
+            logger.warning("STATS_MODULES 解析结果为空，回退默认统计模块")
             return (
                 "design-taste-frontend",
+                "design-taste-frontend-edit",
                 "drawio-skill",
                 "hyperframes",
             )

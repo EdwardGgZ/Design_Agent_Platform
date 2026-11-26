@@ -37,6 +37,7 @@ from app.schemas import (
     ModuleAccessRequest,
     ModuleStatsItem,
     ModuleStatsOverview,
+    ModuleStatsOverviewItem,
     StatsDailyResponse,
     StatsRange,
     StatsTotals,
@@ -52,6 +53,7 @@ from app.stats.aggregator import (
     cumulative_artifact_counts,
     module_session_types,
     today_in_tz,
+    turn_depth_users,
 )
 from app.stats.recorder import record_access
 
@@ -60,6 +62,7 @@ router = APIRouter(prefix="/v1", tags=["stats"])
 # 已知模块的展示短名（与 frontend/src/platform/registry.tsx 对齐）。
 _KNOWN_KEYS = {
     "design-taste-frontend": "ui",
+    "design-taste-frontend-edit": "ui-edit",
     "drawio-skill": "drawio",
     "hyperframes": "video",
 }
@@ -68,8 +71,8 @@ _KNOWN_KEYS = {
 def _module_keys() -> dict[str, str]:
     """统计白名单（settings.stats_modules）内 session_type -> 展示短名。
 
-    三设计模块沿用既有短名；白名单新增的其它类型以完整 session_type
-    作为 key（前端按 key 区分模块，值稳定即可）。
+    UI 生成与 UI 编辑各有短名（ui / ui-edit）；白名单新增的其它类型以
+    完整 session_type 作为 key（前端按 key 区分模块，值稳定即可）。
     """
     return {st: _KNOWN_KEYS.get(st, st) for st in module_session_types()}
 
@@ -144,7 +147,12 @@ async def stats_overview(
     user: GuipUserInfo = Depends(get_guip_user_info),
     db: AsyncSession = Depends(get_db),
 ) -> ModuleStatsOverview:
-    """分模块返回访问数 / 会话数 / 对话轮数 / 用户数（累计口径，软删除不扣除）。"""
+    """分模块返回访问数 / 会话数 / 对话轮数 / 用户数（累计口径，软删除不扣除）。
+
+    另给出多轮深度 ``round2_user_count`` / ``round3_user_count``：曾做到
+    第 2 轮 / 第 3 轮的去重用户数（``turn_index >= 1`` / ``>= 2``，序号从 0
+    开始）。模块值为模块内去重、合计为跨模块去重，均不可由各模块求和得到。
+    """
     # 1) access_count：module_access_daily 按 session_type 求和
     #    （读按日聚合值，不再对逐次点击全表 COUNT）
     access_rows = (
@@ -180,10 +188,16 @@ async def stats_overview(
     artifact_map = await cumulative_artifact_counts(db)
 
     module_keys = _module_keys()
-    modules: list[ModuleStatsItem] = []
+
+    # 4) 多轮深度：一次查询覆盖所有模块（按 (模块, 用户) 取最大轮次序号），
+    #    避免在下面的循环里逐模块各查一次。platform 为跨模块去重值。
+    depth = await turn_depth_users(db, session_types=tuple(module_keys))
+
+    modules: list[ModuleStatsOverviewItem] = []
     for session_type, key in module_keys.items():
+        module_depth = depth["by_module"].get(session_type, {})
         modules.append(
-            ModuleStatsItem(
+            ModuleStatsOverviewItem(
                 key=key,
                 session_type=session_type,
                 access_count=access_map.get(session_type, 0),
@@ -193,6 +207,8 @@ async def stats_overview(
                 # 4) 活跃量（点击侧）/ 实际量（会话侧），各自独立统计不做并集。
                 active_user_count=await active_users(db, session_types=session_type),
                 actual_user_count=await actual_users(db, session_types=session_type),
+                round2_user_count=module_depth.get("round2_user_count", 0),
+                round3_user_count=module_depth.get("round3_user_count", 0),
             )
         )
 
@@ -206,6 +222,9 @@ async def stats_overview(
         # 的会话 / 埋点不得影响 totals（否则"排除模块"的配置语义失效）。
         "active_user_count": await active_users(db, session_types=tuple(module_keys)),
         "actual_user_count": await actual_users(db, session_types=tuple(module_keys)),
+        # 多轮深度同样是跨模块去重值，不求和。
+        "round2_user_count": depth["platform"]["round2_user_count"],
+        "round3_user_count": depth["platform"]["round3_user_count"],
     }
     return ModuleStatsOverview(modules=modules, totals=totals)
 

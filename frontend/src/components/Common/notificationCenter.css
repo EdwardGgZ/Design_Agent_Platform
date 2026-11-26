@@ -1,0 +1,436 @@
+/* 顶栏通知中心：入口 / 下拉面板 / 公告弹窗 / 产物完成浮层。
+ * 公告 = 一次投产的「平台更新通知」，正文分「功能更新 / 缺陷修复」两个分节。
+ * 配色沿用 AppHeader：交行蓝 #1B5BA8、正文 #1A1F36、边框 #E5E1D8。 */
+
+.notif {
+  position: relative;
+  flex-shrink: 0;
+}
+
+/* ── 入口按钮（与「个人空间」同款外观） ── */
+.notif-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 18px;
+  background: #ffffff;
+  border: 1.5px solid #e5e1d8;
+  border-radius: 8px;
+  font-size: 15px;
+  font-weight: 500;
+  color: #1a1f36;
+  cursor: pointer;
+  transition: all 0.25s ease;
+  font-family: inherit;
+  position: relative;
+}
+.notif-btn:hover,
+.notif-btn.is-open {
+  border-color: #1b5ba8;
+  color: #1b5ba8;
+  box-shadow: 0 1px 3px rgba(26, 31, 54, 0.06);
+}
+
+/* 首页导航里的变体：无边框纯文字，配色跟随首页导航（#6a6a6a → 深色） */
+.notif-btn--nav {
+  padding: 0;
+  border: none;
+  background: none;
+  border-radius: 0;
+  font-size: 14px;
+  font-weight: 500;
+  color: #6a6a6a;
+}
+.notif-btn--nav:hover,
+.notif-btn--nav.is-open {
+  color: #1a1f36;
+  box-shadow: none;
+}
+
+/* 未读数字 */
+.notif-badge {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: #dc2626;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 18px;
+  text-align: center;
+}
+
+/* 生成中：只有红点，不显示数字，带呼吸光晕 */
+.notif-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #dc2626;
+  flex-shrink: 0;
+}
+.notif-dot--pulse {
+  animation: notif-pulse 1.4s ease-in-out infinite;
+}
+@keyframes notif-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.55); opacity: 1; }
+  50% { box-shadow: 0 0 0 6px rgba(220, 38, 38, 0); opacity: 0.72; }
+}
+
+/* ── 下拉面板 ── */
+.notif-panel {
+  position: absolute;
+  top: calc(100% + 10px);
+  right: 0;
+  width: 380px;
+  max-width: calc(100vw - 32px);
+  background: #fff;
+  border: 1px solid #e8e5dd;
+  border-radius: 12px;
+  box-shadow: 0 12px 32px rgba(26, 31, 54, 0.14);
+  z-index: 200;
+  overflow: hidden;
+  animation: notif-panel-in 0.16s ease-out;
+}
+@keyframes notif-panel-in {
+  from { opacity: 0; transform: translateY(-6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.notif-tabs {
+  display: flex;
+  border-bottom: 1px solid #f0ede6;
+}
+.notif-tab {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 12px 8px;
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid transparent;
+  font-size: 14px;
+  font-weight: 500;
+  color: #6b7280;
+  cursor: pointer;
+  font-family: inherit;
+  transition: color 0.16s ease, border-color 0.16s ease;
+}
+.notif-tab:hover { color: #1a1f36; }
+.notif-tab.active {
+  color: #1b5ba8;
+  border-bottom-color: #1b5ba8;
+  font-weight: 600;
+}
+.notif-tab-count {
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: #fdecec;
+  color: #dc2626;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 16px;
+}
+
+.notif-list {
+  max-height: 380px;
+  overflow-y: auto;
+}
+.notif-empty {
+  padding: 36px 16px;
+  text-align: center;
+  font-size: 13px;
+  color: #9aa0ad;
+}
+
+/* ── 列表项 ── */
+.notif-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 12px 16px;
+  background: #fff;
+  border: none;
+  border-bottom: 1px solid #f5f3ee;
+  font-family: inherit;
+  cursor: pointer;
+  transition: background 0.14s ease;
+}
+.notif-item:hover { background: #faf9f6; }
+.notif-item:last-child { border-bottom: none; }
+
+.notif-item-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.notif-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: #1a1f36;
+  line-height: 1.45;
+}
+.notif-item.unread .notif-title { font-weight: 600; }
+
+.notif-unread-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #dc2626;
+  flex-shrink: 0;
+}
+
+/* 类型标签：功能更新 / 缺陷修复 / 产物更新 */
+.notif-kind {
+  flex-shrink: 0;
+  padding: 1px 7px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 18px;
+}
+/* 平台更新：一条公告整体是一次投产，不再按功能/缺陷分色 */
+.notif-kind--update { background: #e8f1fb; color: #1b5ba8; }
+.notif-kind--artifact { background: #e9f7ef; color: #2f8f5b; }
+/* 异常结束：与「缺陷修复」的橙区分开，用红 —— 这一轮没有正常完成 */
+.notif-kind--warn { background: #fdecea; color: #bf4a42; }
+
+.notif-meta {
+  display: block;
+  margin-top: 5px;
+  font-size: 12px;
+  color: #9aa0ad;
+}
+
+/* 展开的公告正文 */
+.notif-body {
+  display: block;
+  margin-top: 10px;
+  padding: 10px 12px;
+  background: #faf9f6;
+  border-radius: 8px;
+  font-size: 12.5px;
+  line-height: 1.7;
+  color: #4b5563;
+  white-space: pre-wrap;
+}
+
+/* ── 底部操作 ── */
+.notif-actions {
+  display: flex;
+  gap: 8px;
+  padding: 10px 12px;
+  border-top: 1px solid #f0ede6;
+  background: #fcfbf8;
+}
+.notif-action {
+  flex: 1;
+  padding: 7px 10px;
+  border-radius: 7px;
+  border: 1px solid #e5e1d8;
+  background: #fff;
+  font-size: 13px;
+  font-weight: 500;
+  color: #4b5563;
+  cursor: pointer;
+  font-family: inherit;
+  transition: all 0.16s ease;
+}
+.notif-action:hover:not(:disabled) { border-color: #1b5ba8; color: #1b5ba8; }
+.notif-action:disabled { opacity: 0.45; cursor: not-allowed; }
+.notif-action--primary {
+  border-color: #1b5ba8;
+  background: #1b5ba8;
+  color: #fff;
+}
+.notif-action--primary:hover:not(:disabled) {
+  background: #174b8b;
+  border-color: #174b8b;
+  color: #fff;
+}
+
+/* ── 公告弹窗 ── */
+.notif-modal-mask {
+  position: fixed;
+  inset: 0;
+  /* 不做暗色蒙层：公告是「平台更新通知」，浮在屏幕中间即可，压暗整页会让人
+     误以为进了新页面。透明层仍然占满视口，负责定位居中与拦截底下的误点。 */
+  background: transparent;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 1000;
+  padding: 24px;
+}
+.notif-modal {
+  position: relative;
+  width: 520px;
+  max-width: 100%;
+  max-height: 76vh;
+  display: flex;
+  flex-direction: column;
+  background: #fff;
+  border: 1px solid #ece8df;
+  border-radius: 14px;
+  box-shadow: 0 24px 56px rgba(26, 31, 54, 0.18);
+  padding: 26px 28px 20px;
+  animation: notif-modal-in 0.18s ease-out;
+}
+@keyframes notif-modal-in {
+  from { opacity: 0; transform: translateY(8px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+.notif-modal-close {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: #9aa0ad;
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+}
+.notif-modal-close:hover { background: #f3f1ec; color: #1a1f36; }
+
+.notif-modal-title {
+  margin: 0;
+  padding: 0 24px;
+  text-align: center;
+  font-size: 20px;
+  font-weight: 700;
+  color: #1a1f36;
+  line-height: 1.4;
+}
+.notif-modal-time {
+  display: block;
+  margin-top: 6px;
+  text-align: center;
+  font-size: 12.5px;
+  color: #9aa0ad;
+}
+.notif-modal-body {
+  margin-top: 20px;
+  overflow-y: auto;
+}
+
+/* 分节：功能更新 / 缺陷修复（同一条公告的两个部分，空的不渲染） */
+.notif-section { display: block; }
+.notif-section + .notif-section { margin-top: 16px; }
+.notif-section-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+  font-weight: 700;
+  color: #1a1f36;
+}
+.notif-section-head svg { color: #1b5ba8; flex-shrink: 0; }
+.notif-section-item {
+  position: relative;
+  display: block;
+  margin-top: 8px;
+  padding-left: 14px;
+  font-size: 13.5px;
+  line-height: 1.75;
+  color: #4b5563;
+}
+.notif-section-item::before {
+  content: '•';
+  position: absolute;
+  left: 2px;
+  top: 0;
+  color: #9aa0ad;
+}
+
+/* 下拉列表里的紧凑版：只压间距与字号，内容不删 */
+.notif-section--compact .notif-section-head { font-size: 12.5px; }
+.notif-section--compact .notif-section-item {
+  margin-top: 5px;
+  font-size: 12.5px;
+  line-height: 1.65;
+}
+
+.notif-modal-foot {
+  display: flex;
+  justify-content: center;
+  margin-top: 22px;
+}
+.notif-modal-foot .notif-action { flex: 0 0 auto; min-width: 96px; }
+
+/* ── 产物完成浮层（可点击前往） ── */
+.notif-toast {
+  position: fixed;
+  top: 96px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 300px;
+  max-width: 440px;
+  padding: 12px 12px 12px 16px;
+  background: #fff;
+  border: 1px solid #e8e5dd;
+  border-radius: 12px;
+  box-shadow: 0 14px 34px rgba(26, 31, 54, 0.18);
+  z-index: 1001;
+  animation: notif-toast-in 0.2s ease-out;
+}
+@keyframes notif-toast-in {
+  from { opacity: 0; transform: translate(-50%, -10px); }
+  to { opacity: 1; transform: translate(-50%, 0); }
+}
+.notif-toast-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #2f8f5b;
+  flex-shrink: 0;
+}
+.notif-toast-body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  background: transparent;
+  border: none;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+  font-family: inherit;
+}
+.notif-toast-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #1a1f36;
+}
+.notif-toast-sub {
+  font-size: 12px;
+  color: #1b5ba8;
+}
+/* 异常结束的浮层：圆点与副标题转红，跟「已完成」的绿一眼分得开 */
+.notif-toast--warn .notif-toast-dot { background: #d0534b; }
+.notif-toast--warn .notif-toast-sub { color: #bf4a42; }
+.notif-toast-close {
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: #9aa0ad;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+.notif-toast-close:hover { background: #f3f1ec; color: #1a1f36; }

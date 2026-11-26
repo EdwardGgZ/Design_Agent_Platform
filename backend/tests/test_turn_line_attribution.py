@@ -50,7 +50,7 @@ class _FakeAdapter:
         self.submitted: list[str] = []
         self.stopped = False
 
-    async def submit_line(self, line: str) -> None:
+    async def submit_line(self, line: str, images=None) -> None:
         self.submitted.append(line)
 
     async def stop(self) -> None:
@@ -64,7 +64,7 @@ class _ScriptedAdapter(_FakeAdapter):
         super().__init__()
         self._script = script
 
-    async def submit_line(self, line: str) -> None:
+    async def submit_line(self, line: str, images=None) -> None:
         await super().submit_line(line)
         for event in self._script.get(line, []):
             await self.events.put(event)
@@ -73,7 +73,7 @@ class _ScriptedAdapter(_FakeAdapter):
 class _AutoReplyAdapter(_FakeAdapter):
     """每次提交都回一段文本 + line_complete（用于验证恢复上下文合并）。"""
 
-    async def submit_line(self, line: str) -> None:
+    async def submit_line(self, line: str, images=None) -> None:
         await super().submit_line(line)
         await self.events.put(BackendEvent(type="assistant_delta", message="收到"))
         await self.events.put(BackendEvent(type="line_complete"))
@@ -132,7 +132,7 @@ async def test_submit_oh_line_tracks_and_rolls_back(monkeypatch) -> None:
 
     # 写入失败：pending 回滚
     class _BrokenAdapter(_FakeAdapter):
-        async def submit_line(self, line: str) -> None:
+        async def submit_line(self, line: str, images=None) -> None:
             raise ConnectionError("bridge closed")
 
     live.adapter = _BrokenAdapter()  # type: ignore[assignment]

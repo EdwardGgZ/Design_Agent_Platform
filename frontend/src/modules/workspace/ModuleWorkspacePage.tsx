@@ -37,9 +37,10 @@ import {
   WAKEUP_SLOW_HINT_MS,
 } from '../../utils/constants';
 import { modelSwitchCommand } from '../../utils/model';
+import type { PendingUpload, UploadRole } from '../../utils/model';
 import { PersonSceneVideoView } from '../person-scene/PersonSceneVideoView';
 import { ArtifactPreview } from './ArtifactPreview';
-import { DocChip, UploadButton, removeUploadedDoc } from './DocChips';
+import { DocChip, EDIT_DOC_UPLOAD_TIP_LINES, SOURCE_UPLOAD_TIP_LINES, UploadButton, removeUploadedDoc } from './DocChips';
 import { ModelSelector } from './ModelSelector';
 import { SessionHistory } from './SessionHistory';
 import { StartView } from './StartView';
@@ -212,6 +213,9 @@ export function ModuleWorkspacePage() {
   const sessionType = (agent?.sessionType ?? 'design-taste-frontend') as SessionType;
   const mediaType = agent?.artifactMediaTypes[0] ?? 'video/mp4';
   const capabilities = agent?.capabilities;
+  // 编辑专区渲染两个上传按钮（页面 / 资料）：uploadRole=source 是它的标记。
+  const uploadRole: UploadRole = agent?.uploadRole ?? 'requirement';
+  const isEditSpace = uploadRole === 'source';
   // 列表刷新触发器（认证成功 + 能力域切换 + window focus 节流），仅拉取本域会话
   useSessionList(agent?.sessionType);
 
@@ -414,14 +418,15 @@ export function ModuleWorkspacePage() {
     submitRef.current = (text: string) => conversation?.submit(text);
   }, [conversation]);
 
-  // StartView 阶段（尚无会话、无 sid）暂存的需求文档：会话创建后统一上传，
-  // 随首条消息一起注入 Agent（与历史会话中上传文档的行为一致）。
-  const [pendingFiles, setPendingFiles] = useState<File[]>([]);
+  // StartView 阶段（尚无会话、无 sid）暂存的附件：会话创建后统一上传，
+  // 随首条消息一起注入 Agent。带上 role —— 两个按钮各自的语义要一路保留，
+  // 不能等到补传时再按扩展名猜。
+  const [pendingFiles, setPendingFiles] = useState<PendingUpload[]>([]);
   // 新建撞「全局并发槽位被生成中会话占用」（可能他模块/他前端）时待用户
   // 确认中止：确认后带 force 重试新建。
   const [pendingCreateConfirm, setPendingCreateConfirm] = useState(false);
-  const addPendingFile = useCallback((file: File) => {
-    setPendingFiles((prev) => [...prev, file]);
+  const addPendingFile = useCallback((file: File, role: UploadRole) => {
+    setPendingFiles((prev) => [...prev, { file, role }]);
   }, []);
   const removePendingFile = useCallback((index: number) => {
     setPendingFiles((prev) => prev.filter((_, i) => i !== index));
@@ -578,6 +583,11 @@ export function ModuleWorkspacePage() {
         const newSid = summary.session_id;
         const files = pendingFiles;
         setPendingFiles([]);
+        // 这批里有没有「要改的页面」决定尾注措辞：有页面才提改造基线，
+        // 纯资料（生成专区）仍沿用「Agent 将在对话中解析」。
+        const uploadEffectNote = files.some((f) => f.role === 'source')
+          ? '页面将作为改造基线，资料会先解析'
+          : 'Agent 将在对话中解析';
         // 上传 Promise 登记在 pendingUploadsRef：首条消息的提交会等它落地
         // （见 pendingFirst effect），避免与轮次抢跑被 409。
         // 每个文件只入库、不在此逐条提示：成功/失败先收集，Promise.all 后
@@ -589,9 +599,10 @@ export function ModuleWorkspacePage() {
         // 后端返回的「会话内留存总数」，最终取最后一次成功上传的值
         let total = 0;
         const uploads = Promise.all(
-          files.map(async (file) => {
+          files.map(async ({ file, role }) => {
             try {
-              const doc = await uploadSessionFile(newSid, file);
+              // 按暂存时点下的按钮角色入库，不再按扩展名推断
+              const doc = await uploadSessionFile(newSid, file, role);
               useConversationStore.getState().addUploadedDoc(newSid, doc);
               if (doc.evicted?.length) evicted.push(...doc.evicted);
               if (doc.synced === false) unsynced += 1;
@@ -619,14 +630,14 @@ export function ModuleWorkspacePage() {
             store.addSystemMessage(
               newSid,
               'info',
-              `文件「${ok[0]}」上传成功，当前会话共保留 ${total} 个文件（上限 5 个${evictedNote}），Agent 将在对话中解析`,
+              `文件「${ok[0]}」上传成功，当前会话共保留 ${total} 个文件（上限 5 个${evictedNote}），${uploadEffectNote}`,
             );
           } else {
             if (ok.length > 0) {
               store.addSystemMessage(
                 newSid,
                 'info',
-                `已上传 ${ok.length} 个文件，当前会话共保留 ${total} 个文件（上限 5 个${evictedNote}），Agent 将在对话中解析`,
+                `已上传 ${ok.length} 个文件，当前会话共保留 ${total} 个文件（上限 5 个${evictedNote}），${uploadEffectNote}`,
               );
             }
             if (failed.length > 0) {
@@ -668,6 +679,9 @@ export function ModuleWorkspacePage() {
   };
 
   const [previewOpen, setPreviewOpen] = useState(false);
+  // 点击顶栏「产物已完成」通知后的自动展开：请求带会话 id，只在匹配本页时消费。
+  // 一次性消费（consume）而不是常驻布尔：用户随即手动关掉预览，不会被再次打开。
+  const artifactOpenRequest = useUiStore((s) => s.artifactOpenRequest);
   const [activeTurn, setActiveTurn] = useState<number | null>(null);
   // 用户主动钉选某历史轮（在「当前 artifact 集合」下保持；新产物轮到达后由下方 effect 解除）
   const pinnedRef = useRef(false);
@@ -696,6 +710,15 @@ export function ModuleWorkspacePage() {
 
   // 列表 summary 不含 permission_policy，选中后懒加载 detail 补齐
   const sid = session?.session_id ?? null;
+
+  // 点击顶栏「产物已完成」通知后的自动展开：请求带会话 id，只在本页匹配时消费。
+  // 一次性消费，避免用户手动关掉预览后又被下一次渲染重新打开。
+  useEffect(() => {
+    if (!artifactOpenRequest || !sid || artifactOpenRequest !== sid) return;
+    setPreviewOpen(true);
+    useUiStore.getState().consumeArtifactOpen();
+  }, [artifactOpenRequest, sid]);
+
   // 模型切换入口的就绪门控（与输入框 canSubmit 同一信号源）：
   // 「切换会话 / 恢复会话」的建连与 rehydrate 窗口内一律不可切 —— 此刻
   // WebSocket 可能已 OPEN（WebSocketClient.send 只认 readyState，帧会真的发出），
@@ -861,7 +884,31 @@ export function ModuleWorkspacePage() {
       {/* 轮次执行中禁用：后端 upload_doc 对 busy 会话返回 409（上传只写盘、
           但提交轮次前会重新对齐文档，故仍按忙时拒绝），禁用优于让用户点了才报错 */}
       {capabilities?.upload && sid && (
-        <UploadButton sid={sid} disabled={conversation?.turnActive || readonly} />
+        isEditSpace ? (
+          // 编辑专区两个按钮：原型存量（要改造的对象）与文件（改正什么样）分开传
+          <>
+            <UploadButton
+              sid={sid}
+              role="source"
+              label="上传原型存量"
+              tipLines={SOURCE_UPLOAD_TIP_LINES}
+              disabled={conversation?.turnActive || readonly}
+            />
+            <UploadButton
+              sid={sid}
+              role="requirement"
+              label="上传文件"
+              tipLines={EDIT_DOC_UPLOAD_TIP_LINES}
+              disabled={conversation?.turnActive || readonly}
+            />
+          </>
+        ) : (
+          <UploadButton
+            sid={sid}
+            role={uploadRole}
+            disabled={conversation?.turnActive || readonly}
+          />
+        )
       )}
     </>
   );

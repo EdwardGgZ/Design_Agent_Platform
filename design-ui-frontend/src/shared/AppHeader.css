@@ -207,6 +207,14 @@
   flex-shrink: 0;
 }
 
+/* 右侧动作区：消息通知 + 个人空间（/ 返回工作台） */
+.header-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 0;
+}
+
 /* ===== 响应式 ===== */
 @media (max-width: 640px) {
   .header-logo-ename {
