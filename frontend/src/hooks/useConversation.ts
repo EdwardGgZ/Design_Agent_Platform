@@ -7,6 +7,7 @@ import { useCallback, useMemo } from 'react';
 import { submitTurnRest } from '../api/sessions';
 import { errorStatus, extractErrorDetail } from '../api/client';
 import { useConversationStore } from '../store/conversationStore';
+import { isTaskRunning, useTaskStore } from '../store/taskStore';
 import { useUiStore } from '../store/uiStore';
 import { useSessionStore } from '../store/sessionStore';
 import { useWsStore } from '../store/wsStore';
@@ -74,16 +75,22 @@ export function useConversation(sessionId: string | null): UseConversationResult
       // 记录本轮已消费的文档：轮次结束后据此从输入框移除附件
       // （轮次执行中上传的文档不在本轮 files 内，保留到下一轮）
       useConversationStore.getState().markTurnFiles(sessionId, files);
-      if (ws.submit(text, permissionMode, files)) return true;
+      if (ws.submit(text, permissionMode, files)) {
+        if (!isModelSwitchCommand(text)) useTaskStore.getState().startTask(sessionId);
+        return true;
+      }
 
       // REST 兜底：WS 未就绪时阻塞式提交（design：REST 是兜底通道）
       const conv = useConversationStore.getState();
+      let taskId: string | null = null;
       if (!isModelSwitchCommand(text)) {
         conv.addUserMessage(sessionId, text);
+        taskId = useTaskStore.getState().startTask(sessionId);
       }
       conv.pushInputHistory(sessionId, text);
       void submitTurnRest(sessionId, text, permissionMode, files)
         .then((turn) => {
+          if (taskId && !isTaskRunning(taskId)) return;
           const store = useConversationStore.getState();
           // 双通道去重：WS 兜底期间恢复并流式推送了同一轮次时，
           // REST 的权威全文以 replace 语义落盘，避免 append 重复拼接。
@@ -97,6 +104,18 @@ export function useConversation(sessionId: string | null): UseConversationResult
               store.appendAssistantText(sessionId, turn.turn_index, turn.assistant_text);
             }
           }
+          useTaskStore.getState().finishTask(sessionId, {
+            taskId: taskId ?? undefined,
+            turnIndex: turn.turn_index,
+            status:
+              turn.status === 'failed' || turn.status === 'timed_out'
+                ? 'failed'
+                : turn.status === 'interrupted'
+                  ? 'interrupted'
+                  : 'completed',
+            hasArtifact: turn.has_artifact ?? false,
+            error: turn.error_message ?? undefined,
+          });
           store.completeTurn(sessionId, turn.turn_index, {
             interrupted: turn.status === 'interrupted',
             hasArtifact: turn.has_artifact ?? false,
@@ -111,16 +130,30 @@ export function useConversation(sessionId: string | null): UseConversationResult
           }
         })
         .catch(async (err: unknown) => {
+          if (taskId && !isTaskRunning(taskId)) return;
           const store = useConversationStore.getState();
+          const status = errorStatus(err);
+          const detail = (await extractErrorDetail(err)) ?? '提交失败';
+          if (taskId) {
+            if (status === 502) {
+              useTaskStore.getState().finishTask(sessionId, {
+                taskId,
+                status: 'failed',
+                error: detail,
+              });
+            } else {
+              useTaskStore.getState().rejectTask(sessionId, taskId);
+            }
+          }
           store.setTurnActive(sessionId, false);
           // 提交未受理：本轮没有真正消费文档，撤销「已消费」标记（附件保留）
           store.clearPendingTurnFiles(sessionId);
           // 409：会话未在本节点 live（cold/让位中），REST 兜底不可用
-          if (errorStatus(err) === 409) {
+          if (status === 409) {
             store.addSystemMessage(sessionId, 'error', '会话未激活，请等待 WS 连接就绪后重试');
             return;
           }
-          store.addSystemMessage(sessionId, 'error', (await extractErrorDetail(err)) ?? '提交失败');
+          store.addSystemMessage(sessionId, 'error', detail);
         });
       return true;
     },

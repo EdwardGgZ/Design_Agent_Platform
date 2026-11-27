@@ -116,12 +116,36 @@ def test_html_delivery_asks_for_single_file(tmp_path):
 
 
 def test_vue_delivery_keeps_imports_instead_of_single_file(tmp_path):
+    """存量会话（早先上传过 .vue）仍按组件源码交付，不受新上传白名单影响。"""
     text = _context(tmp_path, "订单列表.vue", ROLE_SOURCE)
 
     assert "完整组件源码" in text
     assert "保留原有 import" in text
     assert "完整单文件" not in text
     assert "完整可运行的单文件" not in text
+
+
+# ── 4. 待改页面的类型白名单：只收 html / mhtml / 截图 ────────────────────────
+
+
+def test_source_whitelist_accepts_mhtml_and_rejects_vue():
+    from app.core.document_parser import is_supported_source
+
+    assert is_supported_source("订单列表.html")
+    assert is_supported_source("订单列表.mhtml")
+    assert is_supported_source("订单列表.MHT")
+    assert is_supported_source("订单列表.png")
+    # .vue 已不在白名单：存量页面拿到的是线上页面，不是跑不起来的组件源码
+    assert not is_supported_source("订单列表.vue")
+
+
+def test_legacy_vue_still_counts_as_a_page(tmp_path):
+    """白名单收紧了，但存量 .vue 仍是「一个待改页面」，否则再传一个 html 就成两页。"""
+    req_dir = tmp_path / "requirement-docs" / "sid"
+    _mk(req_dir, "订单列表.vue")
+    _manifest(req_dir, [("订单列表.vue", ROLE_SOURCE)])
+
+    assert page_source_conflict(req_dir, "新页面.html")
 
 
 # ── 4. legacy 目录迁移不能丢角色 ────────────────────────────────────────────

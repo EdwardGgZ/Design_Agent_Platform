@@ -212,6 +212,13 @@
   flex-shrink: 0;
 }
 
+.header-right .task-center-btn,
+.header-right .notif-btn,
+.header-library-btn {
+  height: 38px;
+  box-sizing: border-box;
+}
+
 /* 文生视频模块内视图切换（分段控件；仅该模块渲染）：
    选中态品牌蓝底白字，未选中白底灰字 */
 .header-view-switch {
@@ -253,15 +260,30 @@
 
 /* ===== 响应式 ===== */
 @media (max-width: 640px) {
-  .header-logo-ename {
+  .app-header {
+    padding: 16px 20px;
+  }
+  .header-logo-ename,
+  .header-title-current {
     display: none;
   }
+  .header-right {
+    gap: 8px;
+  }
+  .header-right .task-center-btn,
+  .header-right .notif-btn,
   .header-library-btn {
-    padding: 8px 14px;
+    padding: 8px 12px;
     font-size: 13px;
   }
   .header-view-switch-btn {
     padding: 6px 10px;
     font-size: 12.5px;
+  }
+}
+
+@media (max-width: 420px) {
+  .header-logo-text {
+    display: none;
   }
 }

@@ -12,12 +12,15 @@
 // 路由层因此把 "/hub" 放在 PlatformLayout 之外（见 src/router.tsx）。
 //
 // 三个入口已接线：生成新原型 → /ui、存量页面编辑 → /ui-edit、个人空间 → /space。
-// 「消息通知」也已接线：与顶栏共用同一个 NotificationCenter（消息 + 公告）。
+// 「任务中心」与「公告通知」也已接线：分别展示生成 / 编辑进度和平台更新。
 
 import { useRef, useState } from 'react';
 import type { CSSProperties, KeyboardEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { NotificationCenter } from '../../components/Common/NotificationCenter';
+import { TaskCenter } from '../../components/Common/TaskCenter';
+import { TaskReminder } from '../../components/Common/TaskReminder';
+import { TaskRunningIndicator } from '../../components/Common/TaskRunningIndicator';
 import './hubPage.css';
 
 type PreviewKey = 'dashboard' | 'mobile' | 'form';
@@ -273,7 +276,10 @@ export function HubPage() {
             <button type="button" className="hp-nav-link" onClick={() => navigate('/space')}>
               个人空间
             </button>
-            {/* 消息通知 + 公告通知：与顶栏同一套数据（产物完成 / 功能更新） */}
+            {/* 任务状态与平台公告分开显示 */}
+            <TaskRunningIndicator />
+            <TaskCenter variant="nav" />
+            <TaskReminder />
             <NotificationCenter variant="nav" />
           </nav>
         </div>

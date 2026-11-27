@@ -106,6 +106,20 @@ export async function getBusyOccupant(excludeSid?: string): Promise<SessionOccup
   return resp.occupant;
 }
 
+/**
+ * 本登录名下「正在生成」的会话（GET /v1/sessions/generating）。
+ *
+ * 通知中心的呼吸红点靠它跨页签 / 跨设备：另一个页签（或另一台设备）用同一
+ * 登录名发起轮次时，本页签也能看到「有对话在跑」。数据源是后端 live 会话而非
+ * 库里的 ``running`` 行，进程崩溃不会留下永不消失的红点。
+ */
+export async function listGeneratingSessions(): Promise<SessionOccupant[]> {
+  const resp = await api
+    .get(`${API_BASE_PATH}/v1/sessions/generating`)
+    .json<{ items: SessionOccupant[] }>();
+  return resp.items;
+}
+
 /** 轮次历史（§2.7，按 turn_index 升序，after_index 游标分页）。 */
 export async function listTurns(
   sid: string,
@@ -172,7 +186,7 @@ export async function listMinioSessions(): Promise<Record<string, unknown>[]> {
  * 上传附件到会话。
  *
  * role 决定后端怎么用这份文件：requirement（默认）= 需求说明文档，由 Agent
- * 解析成文字；source = 待改造的页面本身（html / vue / 截图），原样交给 Agent。
+ * 解析成文字；source = 待改造的页面本身（html / mhtml / 截图），原样交给 Agent。
  * 不传时后端按 requirement 处理，与旧行为一致。
  */
 export async function uploadSessionFile(

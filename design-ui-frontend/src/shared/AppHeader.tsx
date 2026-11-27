@@ -15,6 +15,9 @@ import { releaseSessionWithGate } from '../platform/sessionRelease';
 import { getAgentByRoute, stripBasePath } from '../platform/registry';
 import { SessionLeaveConfirm } from '../components/Common/SessionLeaveConfirm';
 import { NotificationCenter } from '../components/Common/NotificationCenter';
+import { TaskCenter } from '../components/Common/TaskCenter';
+import { TaskReminder } from '../components/Common/TaskReminder';
+import { TaskRunningIndicator } from '../components/Common/TaskRunningIndicator';
 import { useConversationStore } from '../store/conversationStore';
 import { useSessionStore } from '../store/sessionStore';
 import { BackIcon, HomeIcon } from './icons';
@@ -111,8 +114,11 @@ export function AppHeader() {
           「返回工作台」—— 与左上角 logo 的「返回工作台」入口语义一致，只是位置
           不同（logo 仅会话详情等子页显示返回图标）。不并排放两个按钮：那会在
           每个页面上留一个死控件（在个人空间上「个人空间」本身就是死控件）。 */}
-      {/* 右侧动作区：消息通知（含公告）+ 个人空间 / 返回工作台 */}
+      {/* 右侧动作区：任务状态、平台公告与个人空间 / 返回工作台 */}
       <div className="header-right">
+        <TaskRunningIndicator />
+        <TaskCenter />
+        <TaskReminder />
         <NotificationCenter />
         <button
           type="button"

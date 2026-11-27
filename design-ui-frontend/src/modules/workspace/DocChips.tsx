@@ -10,8 +10,9 @@ import { FileText, Loader2, X } from 'lucide-react';
 import { deleteSessionFile, uploadSessionFile } from '../../api/sessions';
 import { extractErrorDetail } from '../../api/client';
 import { useConversationStore } from '../../store/conversationStore';
+import { useUiStore } from '../../store/uiStore';
 import { HoverTip } from '../../components/Common/HoverTip';
-import { acceptForUploadRole } from '../../utils/model';
+import { acceptForUploadRole, isAcceptedForRole } from '../../utils/model';
 import type { UploadRole } from '../../utils/model';
 
 
@@ -25,7 +26,7 @@ import type { UploadRole } from '../../utils/model';
  * 原型原样作改造基线，资料要先解析，混在一张提示里用户读不出区别。
  */
 export const UPLOAD_TIP_LINES = [
-  '1、图片<5MB、文档<10MB（图片发送前自动压缩）',
+  '1、图片<5MB、文档<10MB',
   '2、请勿上传涉密文件',
   '3、若对图片理解能力要求较高，建议优先选用多模态模型',
   '4、本对话最多保留 5 个文件，超出自动删除最早的文件',
@@ -33,8 +34,8 @@ export const UPLOAD_TIP_LINES = [
 
 /** 「上传原型存量」按钮（编辑专区）：传要改造的那一个原型。 */
 export const SOURCE_UPLOAD_TIP_LINES = [
-  '1、这里传「要改造的原型」：HTML / Vue / 截图',
-  '2、图片每张<5MB、代码文件<10MB（图片发送前自动压缩）',
+  '1、这里传「要改造的原型」：HTML / MHTML / 截图',
+  '2、图片每张<5MB、代码文件<10MB',
   '3、一个会话只改一个页面，截图可以传多张',
   '4、请勿上传涉密文件',
   '5、本对话最多保留 5 个文件，超出自动删除最早的文件',
@@ -43,7 +44,7 @@ export const SOURCE_UPLOAD_TIP_LINES = [
 /** 「上传文件」按钮（编辑专区）：传改成什么样，会先解析成文本。 */
 export const EDIT_DOC_UPLOAD_TIP_LINES = [
   '1、这里传「改造要求」：PDF / Word / PPT / 文本 / 图片',
-  '2、图片每张<5MB、文档<10MB（图片发送前自动压缩）',
+  '2、图片每张<5MB、文档<10MB',
   '3、会先解析成文本，再作为改造依据',
   '4、请勿上传涉密文件',
   '5、本对话最多保留 5 个文件，超出自动删除最早的文件',
@@ -198,11 +199,25 @@ export function UploadButton({
     // 并删除旧 .md 解析产物；若不去重，后传的会静默盖掉先传的，
     // 而前端会留下两个同名 chip，界面看起来两个都成功了。
     const seen = new Set<string>();
-    const files = picked.filter((f) => {
+    const deduped = picked.filter((f) => {
       if (seen.has(f.name)) return false;
       seen.add(f.name);
       return true;
     });
+
+    // accept 只是系统对话框的默认过滤：用户切「所有文件」仍能选中 .vue 这类
+    // 不在名单里的类型。在这里按同一份白名单再挡一次，并当场说清为什么不行 ——
+    // 否则文件会先暂存/上传，等后端 400 才报错，用户以为是自己传坏了。
+    const rejected = deduped.filter((f) => !isAcceptedForRole(f.name, role));
+    const files = deduped.filter((f) => isAcceptedForRole(f.name, role));
+    if (rejected.length > 0) {
+      useUiStore.getState().showToast({
+        level: 'error',
+        message: `不支持的文件类型：${rejected.map((f) => f.name).join('、')}`,
+        detail: `这里只收 ${acceptForUploadRole(role).split(',').join(' / ')}`,
+      });
+    }
+    if (files.length === 0) return;
 
     // 无会话（StartView 首条消息前）：逐个交给调用方暂存，连角色一起带上 ——
     // 建会话后按同一角色入库，不能到那时再按扩展名猜。
@@ -215,6 +230,9 @@ export function UploadButton({
     const ok: string[] = [];
     const failed: string[] = [];
     const evicted: string[] = [];
+    // 单文件网页（.mhtml）由后端转成 .html 落地：返回的文件名与用户选的文件名
+    // 不同，据实提示一次，避免用户以为自己传错了文件。
+    const converted: string[] = [];
     let unsynced = 0;
     // 后端每次上传返回「会话内当前留存总数 total」；串行上传时最后一次成功
     // 的 total 即最终留存数（跨轮累计，含本次淘汰）。
@@ -229,6 +247,7 @@ export function UploadButton({
         useConversationStore.getState().addUploadedDoc(sid, doc);
         if (doc.evicted?.length) evicted.push(...doc.evicted);
         if (doc.synced === false) unsynced += 1;
+        if (doc.filename !== file.name) converted.push(`「${file.name}」→「${doc.filename}」`);
         ok.push(doc.filename);
         total = doc.total ?? total;
       } catch (err) {
@@ -266,6 +285,13 @@ export function UploadButton({
       if (failed.length > 0) {
         store.addSystemMessage(sid, 'error', `上传失败：${failed.join('；')}`);
       }
+    }
+    if (converted.length > 0) {
+      store.addSystemMessage(
+        sid,
+        'info',
+        `单文件网页已转换为可编辑 HTML：${converted.join('、')}，样式与图片已内联，改造基于转换后的页面进行`,
+      );
     }
     // 容器未同步（槽位未激活 / 控制端口失败）：文件已落 backend，提交轮次前
     // 会再次收敛，明确告知用户不必重新上传。

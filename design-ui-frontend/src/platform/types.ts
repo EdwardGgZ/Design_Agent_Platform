@@ -270,7 +270,7 @@ export interface AgentDescriptor {
   /**
    * 上传文件的语义角色，决定后端怎么用这份附件（默认 requirement）：
    * - requirement：需求说明文档，由 Agent 解析成文字后再设计；
-   * - source：待改造的页面本身（html / vue / 截图），原样交给 Agent 改。
+   * - source：待改造的页面本身（html / mhtml / 截图），原样交给 Agent 改。
    * 与后端 ``POST /v1/sessions/{sid}/files`` 的 role 字段一一对应。
    */
   uploadRole?: 'requirement' | 'source';

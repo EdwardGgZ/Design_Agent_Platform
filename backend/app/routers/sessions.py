@@ -69,6 +69,7 @@ from app.core.document_parser import (
     source_role_error,
     write_uploaded_manifest,
 )
+from app.core.mhtml import MHTML_EXTS, MhtmlError, convert_mhtml
 from app.db import get_db
 from app.pool.requirement_docs import reconcile_requirement_docs, resolve_req_dir
 from app.deps import GuipUserInfo, get_guip_user_info
@@ -581,6 +582,48 @@ async def create_session(
     return _to_response(conv, request)
 
 
+# ── 正在生成的会话（通知中心红点数据源）──
+# 静态路由，必须声明在 ``/{sid}`` 之前（理由同 /occupant）。
+@router.get("/generating")
+async def list_generating_sessions(
+    user: GuipUserInfo = Depends(get_guip_user_info),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, object]:
+    """本登录名下「正在生成」的会话（跨标签页 / 跨设备 / 跨模块）。
+
+    通知中心据此驱动呼吸红点：同一登录名在另一个页签或另一台设备发起轮次时，
+    本页签也能看到「有对话在跑」，而不只是发起轮次的那个页签。
+
+    数据源是 supervisor 的 live 会话，**不读** ``conversation_turns.status``：
+    进程崩溃时库里会残留 ``running`` 行，读库会让红点永不消失。严格按
+    login_name 隔离，不返回他人会话。
+    """
+    lives = get_supervisor().busy_sessions_for_login(user.login_name)
+    if not lives:
+        return {"items": []}
+    convs = (
+        await db.execute(
+            select(Conversation).where(Conversation.id.in_([s.sid for s in lives]))
+        )
+    ).scalars().all()
+    titles = {c.id: c.title for c in convs}
+    return {
+        "items": [
+            {
+                "session_id": str(s.sid),
+                "session_type": (
+                    s.session_type.value
+                    if hasattr(s.session_type, "value")
+                    else str(s.session_type)
+                ),
+                # 标题可能为空（用户没改过名、首轮 prompt 未回填），前端回退模块名
+                "title": titles.get(s.sid),
+            }
+            for s in lives
+        ]
+    }
+
+
 @router.get("/{sid}", response_model=SessionResponse)
 async def get_session(
     sid: uuid.UUID,
@@ -988,7 +1031,7 @@ async def upload_doc(
         ROLE_REQUIREMENT,
         description=(
             "上传角色：requirement=需求说明文档（默认，会被 read-document 解析）；"
-            "source=待编辑页面本身（html / vue / png / jpg，原样交给 Agent 改）。"
+            "source=待编辑页面本身（html / mhtml / png / jpg，原样交给 Agent 改）。"
             "编辑会话允许两类混传，但至少要有一个 source（提交轮次时校验）"
         ),
     ),
@@ -1004,7 +1047,7 @@ async def upload_doc(
 
     - ``role=requirement``（默认）：需求文档，由会话内 Agent 调用
       read-document 解析成同名 .md，提交轮次时注入解析内容 + 解析提示。
-    - ``role=source``：待编辑页面（html / vue / 截图），不解析、不改写，
+    - ``role=source``：待编辑页面（html / mhtml / 截图），不解析、不改写，
       提交轮次时注入「原文件绝对路径 + 复制到工作区改副本」的指令。
 
     编辑会话的两类附件可以混传（页面 + 改造需求说明），由前端按扩展名逐文件
@@ -1040,13 +1083,14 @@ async def upload_doc(
     ext = Path(filename).suffix.lower()
     if role == ROLE_SOURCE:
         # 源文件白名单独立于需求文档白名单：.html 两边都有但语义相反，
-        # .vue 只在这里放行（需求文档侧它没有意义）。
+        # .mhtml / .mht（浏览器单文件网页）只在这里有意义 —— 需求文档侧
+        # 读不了归档，编辑侧要先转成可编辑的 HTML。
         if not is_supported_source(filename):
             raise HTTPException(
                 status_code=400,
                 detail=(
                     f"不支持的文件类型：{ext or '(无扩展名)'}；"
-                    "待编辑页面支持 html / vue / png / jpg / jpeg"
+                    "待编辑页面支持 html / mhtml / png / jpg / jpeg"
                 ),
             )
     # 图片对所有主模型放行：多模态模型直接看图，其余由平台 .env 的 VISION_*
@@ -1072,6 +1116,27 @@ async def upload_doc(
             else f"文件过大（上限 {mb}MB）"
         )
         raise HTTPException(status_code=413, detail=detail)
+
+    # 单文件网页（.mhtml / .mht）在入口处转成自包含 HTML：归档是 MIME 分段，
+    # 模型读不出页面结构、预览也只能显示一段 base64，转换一次之后下游
+    # （轮次注入、产物定位、预览、下载）全部只认 .html，不必再开分支。
+    # 文件名随之改成 .html：用户再传同名归档就是覆盖，会话里不会堆出两份基线。
+    converted_from = ""
+    if role == ROLE_SOURCE and ext in MHTML_EXTS:
+        try:
+            html = await run_in_threadpool(convert_mhtml, data)
+        except MhtmlError as exc:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"「{filename}」无法解析为网页：{exc}。"
+                    "请用浏览器「另存为 → 网页，单个文件」重新保存，"
+                    "或改传 HTML / 页面截图。"
+                ),
+            )
+        converted_from = filename
+        filename = Path(filename).stem + ".html"
+        data = html.encode("utf-8")
 
     # 写盘 → 记录清单 → 淘汰 → 镜像整体串行：并发上传时这几步必须基于同一份
     # 目录状态，否则会出现「A 刚写入被 B 的淘汰删掉」、清单丢条目或数量抖动。
@@ -1123,7 +1188,12 @@ async def upload_doc(
         ),
         role=role,
         message=(
-            "上传成功，Agent 将在此基础上改造现有页面"
+            (
+                f"上传成功，已将单文件网页「{converted_from}」转为「{filename}」"
+                "（样式与图片已内联），Agent 将在此基础上改造现有页面"
+                if converted_from
+                else "上传成功，Agent 将在此基础上改造现有页面"
+            )
             if role == ROLE_SOURCE
             else "上传成功，Agent 将在对话中解析该文件"
         ),

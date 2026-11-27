@@ -56,7 +56,7 @@ const AGENTS: AgentDescriptor[] = [
     id: 'ui-page-edit',
     title: '存量页面编辑',
     subtitle: '在既有页面上迭代改造',
-    description: '上传已有页面（HTML / Vue / 截图）与改造需求，AI 在原结构上修改，未涉及的部分保持原样。',
+    description: '上传已有页面（HTML / MHTML / 截图）与改造需求，AI 在原结构上修改，未涉及的部分保持原样。',
     maturity: 'ga',
     status: 'enabled',
     route: '/ui-edit',

@@ -222,6 +222,22 @@ class SessionSupervisor(TurnHandler):
             if s.login_name == login_name and s.is_live()
         )
 
+    def busy_sessions_for_login(self, login_name: str) -> list[LiveSession]:
+        """该登录名下所有「正在生成」的 live 会话（跨标签页、跨模块）。
+
+        busy 挂在 LiveSession 上，与哪个 WS 连接无关：另一标签页、另一台设备
+        用同一登录名发起的轮次同样可见 —— 通知中心的呼吸红点据此判断
+        「本账号此刻有对话在跑」，而不是只看当前页签内存里的状态。
+
+        进程内 ``--workers 1`` 单例，本方法是该判据的唯一来源；改成多 worker
+        部署时须改为跨进程共享（如独立心跳表），当前部署形态下不适用。
+        """
+        return [
+            s
+            for s in self._sessions.values()
+            if s.login_name == login_name and s.is_live() and s.busy
+        ]
+
     def has_generating_session_for_login(self, login_name: str) -> bool:
         """该登录名下是否存在「正在生成」的 live 会话（全局权威判据）。
 
@@ -229,10 +245,7 @@ class SessionSupervisor(TurnHandler):
         （yield_for_login(force=False)）永远归还不了它 —— 无需空等让位窗口
         （最长 8s）再回冲突码，直接即时返回让前端秒弹「确认中止会话」。
         """
-        return any(
-            s.login_name == login_name and s.is_live() and s.busy
-            for s in self._sessions.values()
-        )
+        return bool(self.busy_sessions_for_login(login_name))
 
     def find_busy_occupant_for_login(
         self, login_name: str, *, exclude_sid: uuid.UUID | str | None = None

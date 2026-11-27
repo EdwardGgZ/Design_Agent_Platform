@@ -17,7 +17,7 @@ import {
 } from './DocChips';
 import { PolicySelector } from '../../components/Chat/PolicySelector';
 import { useUiStore } from '../../store/uiStore';
-import { GENERATION_MODE_LABELS, type GenerationMode } from '../../types/session';
+import { GenerationModeSelector } from './GenerationModeSelector';
 import type { PendingUpload, UploadRole } from '../../utils/model';
 import './startView.css';
 
@@ -95,22 +95,12 @@ export function StartView({
       </div> */}
 
       {showGenerationMode && (
-        <div className="generation-mode-row" role="group" aria-label="原型生成模式">
-          <span className="generation-mode-label">生成模式</span>
-          <div className="generation-mode-options">
-            {(['default', 'pc', 'mobile'] as const).map((mode: GenerationMode) => (
-              <button
-                key={mode}
-                type="button"
-                className={`generation-mode-option${generationMode === mode ? ' active' : ''}`}
-                aria-pressed={generationMode === mode}
-                disabled={disabled}
-                onClick={() => setGenerationMode(mode)}
-              >
-                {GENERATION_MODE_LABELS[mode]}
-              </button>
-            ))}
-          </div>
+        <div className="start-view-mode">
+          <GenerationModeSelector
+            value={generationMode}
+            onChange={setGenerationMode}
+            disabled={disabled}
+          />
         </div>
       )}
 

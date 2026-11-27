@@ -6,12 +6,15 @@
 // 本页自带导航，所以不套 PlatformLayout 里的 AppHeader —— 否则会出现上下两条导航。
 // 路由层因此把 "/" 放在 PlatformLayout 之外（见 src/router.tsx）。
 //
-// 两个入口已接线：存量页面编辑 → /ui-edit、消息通知 → NotificationCenter（消息 + 公告）。
+// 两个入口已接线：存量页面编辑 → /ui-edit、任务中心与公告通知 → 独立入口。
 
 import { useRef, useState } from 'react';
 import type { CSSProperties, KeyboardEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { NotificationCenter } from '../../components/Common/NotificationCenter';
+import { TaskCenter } from '../../components/Common/TaskCenter';
+import { TaskReminder } from '../../components/Common/TaskReminder';
+import { TaskRunningIndicator } from '../../components/Common/TaskRunningIndicator';
 import './HomePage.css';
 
 type PreviewKey = 'dashboard' | 'mobile' | 'form';
@@ -267,7 +270,10 @@ export function HomePage() {
             <button type="button" className="hp-nav-link" onClick={() => navigate('/space')}>
               个人空间
             </button>
-            {/* 消息通知 + 公告通知：与顶栏同一套数据（产物完成 / 功能更新） */}
+            {/* 任务状态与平台公告分开显示 */}
+            <TaskRunningIndicator />
+            <TaskCenter variant="nav" />
+            <TaskReminder />
             <NotificationCenter variant="nav" />
           </nav>
         </div>

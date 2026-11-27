@@ -117,7 +117,7 @@ export interface UploadDocResponse {
    * role=source 时为空串：待编辑页面不做文本解析，没有对应的 .md。
    */
   markdown_path: string;
-  /** 上传角色：requirement=需求文档（默认）；source=待编辑页面本身（html/vue/png/jpg） */
+  /** 上传角色：requirement=需求文档（默认）；source=待编辑页面本身（html/mhtml/png/jpg） */
   role?: 'requirement' | 'source';
   message: string;
   /** 本次上传（含淘汰）后会话内当前留存的源文件总数 */

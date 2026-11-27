@@ -1,0 +1,61 @@
+/* 生成模式选择器：StartView 与 0 轮会话页共用。
+   宽度与外边距不在此定义 —— StartView 限宽居中，会话页占满输入框宽度。 */
+
+.generation-mode-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.generation-mode-label {
+  flex-shrink: 0;
+  color: var(--text-tertiary);
+  font-size: 12.5px;
+}
+
+.generation-mode-options {
+  display: inline-flex;
+  min-width: 0;
+  padding: 3px;
+  border: 1px solid var(--border-light);
+  border-radius: 10px;
+  background: var(--bg-module);
+  gap: 2px;
+}
+
+.generation-mode-option {
+  border: 0;
+  border-radius: 7px;
+  padding: 6px 12px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: all var(--transition-base);
+}
+
+.generation-mode-option:hover:not(:disabled) {
+  color: var(--accent);
+  background: var(--accent-light);
+}
+
+.generation-mode-option.active {
+  color: var(--accent);
+  background: var(--accent-light);
+  box-shadow: 0 0 0 1px var(--accent);
+  font-weight: 600;
+}
+
+.generation-mode-option:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* 会话页输入框内的排布：与已上传文档条上下相邻，留出间距。 */
+.chat-input-box > .generation-mode-row {
+  margin-bottom: 8px;
+}

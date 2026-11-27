@@ -60,12 +60,21 @@ def is_supported_image(filename: str) -> bool:
 # 这张表只回答「哪个附件算待改页面」，不是「编辑专区能传什么」：编辑会话同样
 # 可以传 pdf / docx / md 等需求文档，那些走 SUPPORTED_DOC_EXTS、角色记
 # requirement。两类可以混传，但会话里至少要有一个源文件（见 edit_source_error）。
-SUPPORTED_SOURCE_EXTS = (".html", ".vue", ".png", ".jpg", ".jpeg")
+#
+# .mhtml / .mht 是浏览器「网页，单个文件」的两种后缀：存量页面在用户手上
+# 往往是这么存下来的，比让他去找源码现实。上传即转成 .html（见 app.core.mhtml），
+# 因此落盘的文件名恒为 .html —— 白名单只负责「准不准传」。
+# 不含 .vue：存量页面拿到的是线上跑着的页面，而不是无法单独运行的组件源码。
+SUPPORTED_SOURCE_EXTS = (".html", ".mhtml", ".mht", ".png", ".jpg", ".jpeg")
 
 # 「页面源码」= 能进入产物定位、可被改造交付的类型。图片同样是 source 角色，
 # 但那是现状截图（基线），不产出文件 —— 两者在「一轮只能改一个页面」的判定
 # 里必须分开，否则用户传两张截图就会被误判成两个待改页面。
-SOURCE_CODE_EXTS = (".html", ".vue")
+#
+# 与 SUPPORTED_SOURCE_EXTS 不同的一点：这里**保留 .vue**。它只为存量会话服务
+# —— 早先上传过 .vue 的会话里那个文件仍算一个待改页面，若不算，用户再传一个
+# .html 就会变成两个页面，而一轮只登记一个产物。新上传已不再接受 .vue。
+SOURCE_CODE_EXTS = (".html", ".mhtml", ".mht", ".vue")
 
 
 
@@ -209,8 +218,7 @@ def source_role_error(session_type: object) -> str | None:
     """上传前的校验：source 角色只对编辑会话成立。
 
     生成会话收到 role=source 时，提交轮次会注入「复制到工作区改副本、不要
-    整体重做」的指令，与从零生成正面冲突；生成侧的产物定位也不认 .vue。
-    返回给用户看的说明，None 表示允许。
+    整体重做」的指令，与从零生成正面冲突。返回给用户看的说明，None 表示允许。
     """
     if is_edit_session(session_type):
         return None
@@ -260,7 +268,7 @@ def edit_source_error(req_dir: Path, session_type: object) -> str | None:
     if uploaded_source_files(req_dir):
         return None
     return (
-        "本会话还没有待编辑的页面：请先上传 html / vue / png / jpg 文件"
+        "本会话还没有待编辑的页面：请先上传 html / mhtml / png / jpg 文件"
         "（需求说明文档可以一起传），再描述要改什么。"
     )
 
@@ -664,14 +672,14 @@ _SOURCE_CODE_NOTE = (
     "不要直接改用户上传的原文件；\n"
     "3. 只按本次需求改动涉及的部分，未提及的布局、配色、文案与交互一律保持原样，"
     "不要顺手重写或整体重新设计；\n"
-    "4. 交付物必须是**完整文件**，不要输出片段或 diff（单文件还是组件源码，见下条）；\n"
+    "4. 交付物必须是**完整文件**，不要输出片段或 diff（交付口径见下条）；\n"
     "5. " + _OUTPUT_MARKER_HINT + "\n"
     + _KEEP_REQ_DIR_NOTE
 )
 
-# 交付口径按类型分开写。原来统一要求「完整可运行的单文件」+ Vue「保留 import、
-# 列出缺失依赖」，两条互斥：Vue 子组件本就不随文件提供，模型只能二选一，
-# 验收时也没有一致标准。
+# 交付口径。新上传只可能是 HTML（.mhtml 在上传时已转成 .html），所以默认
+# 就是「完整单文件」；Vue 那一条只为**存量会话**保留 —— 早先上传过 .vue 的
+# 会话仍要按组件源码交付，否则模型会被要求「交付可运行的单文件」而删掉 import。
 _SOURCE_HTML_DELIVERY = (
     "该文件是 HTML 页面：交付一个可直接打开运行的**完整单文件**，"
     "样式与脚本保持内联；不要为了拆分文件而新增本轮没有提供的资源引用。"

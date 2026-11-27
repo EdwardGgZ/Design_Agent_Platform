@@ -161,7 +161,6 @@
   /* 与左侧顶端对齐：左栏从 eyebrow 起，右栏从「当前预览」起，两者都贴 hero 顶边，
      不用 padding/margin 造台阶（微调见下方对齐注释）。 */
   padding-top: 0;
-  --active-accent: #2f9e77;
 }
 
 /* ---- 左栏文案 ---- */
@@ -839,10 +838,10 @@
     font-size: 14px;
   }
   .hp-nav-right {
-    gap: 0;
+    gap: 12px;
   }
   .hp-nav-caps {
-    gap: 16px;
+    display: none;
   }
   .hp-nav-cap {
     font-size: 12px;
@@ -936,5 +935,11 @@
   .hp-feat {
     padding: 8px 12px;
     font-size: 12px;
+  }
+}
+
+@media (max-width: 420px) {
+  .hp-brand-name {
+    display: none;
   }
 }

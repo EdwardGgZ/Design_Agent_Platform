@@ -74,3 +74,9 @@ _dev-boot-files/
 
 # 本机测试图片（临时）
 IMG_*.jpeg
+
+# 本机动效调试产物（生成 webm/gif 的预览页与中间帧）
+motion-preview/
+
+# 本机动效调试产物（生成 webm/gif 的预览页与中间帧）
+motion-preview/

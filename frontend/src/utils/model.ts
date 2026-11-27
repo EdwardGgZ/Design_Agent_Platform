@@ -38,9 +38,10 @@ export function acceptForModel(modelName?: string | null): string {
 }
 
 // 「待改页面」的扩展名（后端 SUPPORTED_SOURCE_EXTS 同源白名单）。
-// 与 DOC_EXTS 分开：.html 两边都有但语义相反（这边不解析，直接交给 Agent 改），
-// .vue 只在编辑专区有意义。
-export const SOURCE_EXTS = ['.html', '.vue', '.png', '.jpg', '.jpeg'] as const;
+// 与 DOC_EXTS 分开：.html 两边都有但语义相反（这边不解析，直接交给 Agent 改）。
+// .mhtml / .mht 是浏览器「网页，单个文件」，上传后由后端转成 .html 再作为
+// 改造基线；不含 .vue —— 存量页面拿到的是线上页面，而不是跑不起来的组件源码。
+export const SOURCE_EXTS = ['.html', '.mhtml', '.mht', '.png', '.jpg', '.jpeg'] as const;
 
 /** 上传角色：source = 待改页面本身（编辑专区），requirement = 需求资料（默认）。 */
 export type UploadRole = 'requirement' | 'source';
@@ -60,6 +61,20 @@ export interface PendingUpload {
  */
 export function acceptForUploadRole(role?: UploadRole): string {
   return role === 'source' ? SOURCE_EXTS.join(',') : acceptForModel();
+}
+
+/**
+ * 文件名是否落在该按钮的白名单里（accept 的同源判断）。
+ *
+ * `accept` 只影响系统文件对话框的默认过滤，用户切到「所有文件」照样能选中
+ * .vue 之类不在名单里的类型；选完在这里再挡一次，不用等上传到后端才被
+ * 白名单 400 打回。
+ */
+export function isAcceptedForRole(name: string, role?: UploadRole): boolean {
+  const dot = name.lastIndexOf('.');
+  if (dot < 0) return false;
+  const ext = name.slice(dot).toLowerCase();
+  return acceptForUploadRole(role).split(',').includes(ext);
 }
 
 /** 是否为多模态模型（由后端 /model-types 的 multimodal 字段给出）。 */

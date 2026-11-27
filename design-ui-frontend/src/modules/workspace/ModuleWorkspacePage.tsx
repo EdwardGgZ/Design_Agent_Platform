@@ -43,6 +43,7 @@ import { DocChip, EDIT_DOC_UPLOAD_TIP_LINES, SOURCE_UPLOAD_TIP_LINES, UploadButt
 import { ModelSelector } from './ModelSelector';
 import { SessionHistory } from './SessionHistory';
 import { StartView } from './StartView';
+import { GenerationModeSelector } from './GenerationModeSelector';
 import { extractArtifactTurns, resolveActiveTurn } from './artifactTurns';
 
 /** 终态提示文案：closed 仅可回看历史。 */
@@ -420,8 +421,13 @@ export function ModuleWorkspacePage() {
   // 不能等到补传时再按扩展名猜。
   const [pendingFiles, setPendingFiles] = useState<PendingUpload[]>([]);
   // 新建撞「全局并发槽位被生成中会话占用」（可能他模块/他前端）时待用户
-  // 确认中止：确认后带 force 重试新建。
+  // 确认中止：确认后带 force 重试新建。重试必须沿用本次的建会话意图
+  //（模式覆盖 / 待替换的旧空会话），否则确认后会按默认模式建出一个会话。
   const [pendingCreateConfirm, setPendingCreateConfirm] = useState(false);
+  const pendingCreateRetryRef = useRef<{
+    modeOverride?: GenerationMode;
+    replacedSessionId?: string;
+  }>({});
   const addPendingFile = useCallback((file: File, role: UploadRole) => {
     setPendingFiles((prev) => [...prev, { file, role }]);
   }, []);
@@ -429,14 +435,23 @@ export function ModuleWorkspacePage() {
     setPendingFiles((prev) => prev.filter((_, i) => i !== index));
   }, []);
 
-  /** 创建会话（带当前所选模型 + 执行策略）并跳转；失败时 F4 映射为横幅就地提示。 */
-  const createSession = async (opts?: { authorizeInterrupt?: boolean }): Promise<boolean> => {
+  /** 创建会话（带当前所选模型 + 执行策略）并跳转；失败时 F4 映射为横幅就地提示。
+   *
+   *  modeOverride / replacedSessionId 供「0 轮会话切换生成模式」使用：
+   *  会话的生成模式在创建时已拼进模型启动参数、会话内不可改，切换只能重建，
+   *  故用新模式建好新会话后再清掉旧空壳（旧会话 0 轮，无任何内容损失）。 */
+  const createSession = async (opts?: {
+    authorizeInterrupt?: boolean;
+    modeOverride?: GenerationMode;
+    replacedSessionId?: string;
+  }): Promise<boolean> => {
     if (creating || !sessionProvider || !agent) return false;
     // 经「确认中止会话」授权：新建前可强制中断本模块正在生成中的
     // 会话（含他页驱动）；未授权时仅中断本页自己的会话，他页生成中的会话跳过。
     const authorize = opts?.authorizeInterrupt === true;
     const mode: GenerationMode =
-      sessionType === 'design-taste-frontend' ? generationMode : 'default';
+      opts?.modeOverride ??
+      (sessionType === 'design-taste-frontend' ? generationMode : 'default');
     // 置 true 表示本次因「全局槽位被生成中会话占用」已弹确认征询用户：
     // 外层 catch 据此不再叠加错误横幅（确认后会自动 force 重试）。
     let conflict = false;
@@ -517,6 +532,10 @@ export function ModuleWorkspacePage() {
             (await extractErrorCode(err)) === 'concurrency_generating_conflict'
           ) {
             conflict = true;
+            pendingCreateRetryRef.current = {
+              modeOverride: opts?.modeOverride,
+              replacedSessionId: opts?.replacedSessionId,
+            };
             setPendingCreateConfirm(true);
             throw err;
           }
@@ -572,7 +591,21 @@ export function ModuleWorkspacePage() {
       // 基于 agent.route（不含 basename）拼接，Router 自动补 /design_ui 前缀
       navigate(`${agent.route}/${summary.session_id}`);
       store.selectSession(summary.session_id);
-      requestSessionListRefresh(sessionType);
+      // 切换模式重建：新会话已跳转落地，再清掉旧空壳（0 轮，无内容可丢）。
+      // 刷新必须排在删除之后 —— 反序会把删除前的快照（含旧会话）写回列表。
+      const staleId = opts?.replacedSessionId;
+      const provider = sessionProvider;
+      if (staleId && provider) {
+        useSessionStore.getState().removeSession(staleId);
+        void provider
+          .close(staleId)
+          .catch(() => {
+            /* 软删失败：残留空壳不影响新会话，下次列表刷新可见 */
+          })
+          .finally(() => requestSessionListRefresh(sessionType));
+      } else {
+        requestSessionListRefresh(sessionType);
+      }
       // StartView 阶段暂存的需求文档：创建后补传入库（移到跳转之后 ——
       // 不阻塞进入会话，也消除 selectSession/navigate 之间的竞态窗口；
       // 首条消息提交时 files 列表仍会包含这些文档，见 useConversation.submit）
@@ -707,6 +740,37 @@ export function ModuleWorkspacePage() {
 
   // 列表 summary 不含 permission_policy，选中后懒加载 detail 补齐
   const sid = session?.session_id ?? null;
+
+  // ── 0 轮会话的生成模式切换 ────────────────────────────────────────────
+  // 模式是会话级启动参数（建会话时拼进模型 argv），会话内不可改。
+  // 因此只有「已建会话但还没产生任何轮次」时才提供切换入口，切换 = 用新模式
+  // 重建一个空会话、再清掉旧空壳；有轮次后不再提供，避免同一会话前后混用
+  // 两套规范导致产物不可比。
+  const modeSwitchVisible =
+    !!sid &&
+    !!session &&
+    sessionType === 'design-taste-frontend' &&
+    session.turn_count === 0 &&
+    !isReadonlySession(session);
+  // 已上传文档会随旧会话一起消失（文件落在会话工作区），此时禁止切换，
+  // 不给「点了没反应」或「文件悄悄丢了」两种糟糕体验。
+  const modeSwitchUploadedCount = useConversationStore((s) =>
+    sid ? (s.conversations[sid]?.uploadedDocs.length ?? 0) : 0,
+  );
+  const modeSwitchDisabled = creating || modeSwitchUploadedCount > 0;
+  const modeSwitchHint =
+    modeSwitchUploadedCount > 0
+      ? `当前会话已上传 ${modeSwitchUploadedCount} 个文件，切换模式会重建会话并丢失上传记录，请先删除文件`
+      : creating
+        ? '正在创建会话…'
+        : undefined;
+
+  const switchGenerationMode = (mode: GenerationMode) => {
+    if (!session || modeSwitchDisabled || mode === session.generation_mode) return;
+    // 同步为「新建会话默认模式」：否则切换后下次新建又回到旧选择
+    useUiStore.getState().setGenerationMode(mode);
+    void createSession({ modeOverride: mode, replacedSessionId: session.session_id });
+  };
 
   // 点击顶栏「产物已完成」通知后的自动展开：请求带会话 id，只在本页匹配时消费。
   // 一次性消费，避免用户手动关掉预览后又被下一次渲染重新打开。
@@ -984,7 +1048,21 @@ export function ModuleWorkspacePage() {
               hydrateError={history.error}
               onRetryHydrate={history.retry}
               inputTools={inputTools}
-              inputTopSlot={capabilities?.upload && sid ? <UploadedDocsBar sid={sid} /> : null}
+              inputTopSlot={
+                modeSwitchVisible || (capabilities?.upload && !!sid) ? (
+                  <>
+                    {modeSwitchVisible && (
+                      <GenerationModeSelector
+                        value={session?.generation_mode ?? 'default'}
+                        onChange={switchGenerationMode}
+                        disabled={modeSwitchDisabled}
+                        disabledHint={modeSwitchHint}
+                      />
+                    )}
+                    {capabilities?.upload && sid ? <UploadedDocsBar sid={sid} /> : null}
+                  </>
+                ) : null
+              }
               onOpenArtifact={openArtifact}
             />
           </>
@@ -1039,7 +1117,8 @@ export function ModuleWorkspacePage() {
         onCancel={() => setPendingCreateConfirm(false)}
         onConfirm={() => {
           setPendingCreateConfirm(false);
-          void createSession({ authorizeInterrupt: true });
+          // 带本次被拦下的建会话意图重试（模式覆盖 / 待替换旧空壳）
+          void createSession({ ...pendingCreateRetryRef.current, authorizeInterrupt: true });
         }}
       />
     </section>
