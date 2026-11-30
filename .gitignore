@@ -29,7 +29,8 @@ docker-compose.override.yml
 *.log
 
 # Framework runtime output
-OpenHarness/
+# 注意：OpenHarness/ 是 Dockerfile:59 的构建源（COPY OpenHarness /opt/openharness-src），
+# 已纳入版本库，否则新克隆无法 build。构建垃圾由 OpenHarness/.gitignore（上游自带）排除。
 .openharness/
 data/
 
