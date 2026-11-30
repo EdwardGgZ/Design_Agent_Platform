@@ -318,12 +318,22 @@
   user-select: none;
 }
 
-/* 顶栏行内「进行中」指示：任务中心左侧，只显示动图 + 文字，不加外框 */
+/* 顶栏行内「进行中」指示：任务中心左侧，只显示动图 + 文字，不加外框。
+ *
+ * 尺寸全部收在这一组变量里，改这里就够了 —— 小蓝包边长、文字字号、两者间距、
+ * 文字上跳的高度与一轮波形的时长。高度按「小蓝包 + 上下留白」算，所以把
+ * --running-mascot-size 调大，整行会跟着长高，不需要另改 height。 */
 .task-running {
+  --running-mascot-size: 28px;
+  --running-text-size: 13px;
+  --running-gap: 8px;
+  --running-wave-lift: 4px;
+  --running-wave-cycle: 2.2s;
+
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  height: 38px;
+  gap: var(--running-gap);
+  height: calc(var(--running-mascot-size) + 10px);
   max-width: 320px;
   padding: 0;
   border: none;
@@ -335,26 +345,42 @@
 }
 
 .task-running .task-mascot {
-  flex: 0 0 28px;
-  width: 28px;
-  height: 28px;
+  flex: 0 0 var(--running-mascot-size);
+  width: var(--running-mascot-size);
+  height: var(--running-mascot-size);
 }
 
+/* 逐字成波：每个字一个 span，延迟按序号递增，整行读起来就是一道浪从左扫到右。
+ * 因为要拆字，这里不能再用 text-overflow: ellipsis（它只对整块文本生效）；
+ * 文案是固定短语，溢出风险为零，靠 nowrap 兜住即可。 */
 .task-running-text {
-  flex: 0 1 auto;
+  display: inline-flex;
+  align-items: center;
   min-width: 0;
-  overflow: hidden;
-  font-size: 13px;
+  font-size: var(--running-text-size);
   font-weight: 500;
   color: #1a1f36;
-  text-overflow: ellipsis;
+  line-height: 1;
   white-space: nowrap;
   transition: color 0.2s ease;
 }
 
+.task-running-char {
+  display: inline-block;
+  /* 每个 var 都带兜底值：即便变量块漏贴（只把这条规则和 keyframes 拷过去），
+   * 动画照样成立 —— 少一个变量就整条 animation 声明失效，是这里最脆的地方。 */
+  animation: task-text-wave var(--running-wave-cycle, 2.2s) ease-in-out infinite;
+}
+
+@keyframes task-text-wave {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  12% { transform: translate3d(0, calc(var(--running-wave-lift, 4px) * -1), 0); }
+  30% { transform: translate3d(0, 0, 0); }
+}
+
 .task-running-state {
   flex: 0 0 auto;
-  font-size: 13px;
+  font-size: var(--running-text-size);
   font-weight: 500;
   color: #1b5ba8;
 }
@@ -387,6 +413,8 @@
 }
 
 .task-reminder {
+  --reminder-mascot-size: 58px;
+
   display: flex;
   align-items: center;
   max-width: calc(100vw - 40px);
@@ -396,8 +424,8 @@
 .task-reminder-mascot {
   position: relative;
   z-index: 2;
-  width: 58px;
-  height: 58px;
+  width: var(--reminder-mascot-size);
+  height: var(--reminder-mascot-size);
   margin-right: -7px;
   filter: drop-shadow(0 8px 12px rgba(36, 120, 200, 0.16));
   animation: task-mascot-pop-in 0.46s cubic-bezier(0.2, 0.9, 0.25, 1.25);
@@ -513,7 +541,14 @@
   }
 
   .task-panel,
-  .task-reminder,
+  .task-reminder {
+    animation: none !important;
+  }
+
+  /* 逐字波峰在「减少动效」下照常运行，只关掉一次性入场动画。
+   * 这条指示器的全部信息就是"还在跑"，把波峰停掉等于让它在视觉上失效；
+   * 早先写成 animation: none 时，系统关掉「动画效果」的机器上看起来完全静止，
+   * 和"构建没生效"现场无法区分。幅度 4px / 2.2s 属于很轻的装饰动效，保留。 */
   .task-running {
     animation: none !important;
   }

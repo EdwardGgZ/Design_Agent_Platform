@@ -5,6 +5,11 @@ import { startTaskWatcher, useTaskStore } from '../../store/taskStore';
 import { TaskMascot } from './TaskMascot';
 import { openTask, remoteTask } from './taskShared';
 
+/** 进行中文案（固定短语，按字拆开做波峰）。 */
+const RUNNING_TEXT = '生成任务正在进行';
+/** 相邻两个字的动画延迟差：整行读起来就是一道浪从左扫到右。 */
+const WAVE_STEP_MS = 55;
+
 export function TaskRunningIndicator() {
   const navigate = useNavigate();
   const tasks = useTaskStore((state) => state.tasks);
@@ -33,7 +38,20 @@ export function TaskRunningIndicator() {
       onClick={() => openTask(task, navigate, () => {})}
     >
       <TaskMascot />
-      <span className="task-running-text">生成任务正在进行</span>
+      {/* 逐字包 span 才能让波峰依次扫过；整句用 aria-label 交给读屏，
+          每个字置 aria-hidden，避免被逐字念出来。 */}
+      <span className="task-running-text" aria-label={RUNNING_TEXT}>
+        {Array.from(RUNNING_TEXT).map((char, index) => (
+          <span
+            key={`${char}-${index}`}
+            className="task-running-char"
+            style={{ animationDelay: `${index * WAVE_STEP_MS}ms` }}
+            aria-hidden="true"
+          >
+            {char}
+          </span>
+        ))}
+      </span>
     </button>
   );
 }
