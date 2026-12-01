@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import errno
 import logging
+import os
 import re
+import stat
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
@@ -13,6 +17,34 @@ MAX_OPEN_FILES = 64
 
 # sid 只允许安全字符（uuid / derive id），防路径穿越
 _SAFE_SID = re.compile(r"^[0-9a-zA-Z\-_.]+$")
+
+DEFAULT_LOG_READ_BYTES = 128 * 1024
+MAX_LOG_READ_BYTES = 1024 * 1024
+DEFAULT_LOG_TAIL_LINES = 500
+
+
+class SessionLogNotFound(FileNotFoundError):
+    """会话日志不存在、已被清理或不是普通文件。"""
+
+
+class SessionLogOffsetError(ValueError):
+    """读取起点超出日志文件当前大小。"""
+
+
+@dataclass(frozen=True)
+class SessionLogPage:
+    content: str
+    start_offset: int
+    end_offset: int
+    file_size: int
+
+    @property
+    def has_earlier(self) -> bool:
+        return self.start_offset > 0
+
+    @property
+    def has_more(self) -> bool:
+        return self.end_offset < self.file_size
 
 
 class SessionFileLog:
@@ -114,6 +146,88 @@ def _default_root() -> Path:
 
 
 _file_log = SessionFileLog(_default_root())
+
+
+def _read_tail(fh, file_size: int, tail_lines: int, max_bytes: int) -> tuple[int, bytes]:
+    position = file_size
+    remaining = max_bytes
+    newline_count = 0
+    chunks: list[bytes] = []
+    while position > 0 and remaining > 0 and newline_count <= tail_lines:
+        read_size = min(64 * 1024, position, remaining)
+        position -= read_size
+        fh.seek(position)
+        chunk = fh.read(read_size)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        remaining -= len(chunk)
+        newline_count += chunk.count(b"\n")
+
+    data = b"".join(reversed(chunks))
+    start_offset = file_size - len(data)
+    if start_offset > 0:
+        first_newline = data.find(b"\n")
+        if first_newline >= 0:
+            start_offset += first_newline + 1
+            data = data[first_newline + 1:]
+
+    lines = data.splitlines(keepends=True)
+    if len(lines) > tail_lines:
+        data = b"".join(lines[-tail_lines:])
+        start_offset = file_size - len(data)
+    return start_offset, data
+
+
+def read_session_log(
+    sid: str,
+    *,
+    tail_lines: int | None = None,
+    offset: int | None = None,
+    max_bytes: int = DEFAULT_LOG_READ_BYTES,
+) -> SessionLogPage:
+    """读取单个会话日志的有界文本片段。"""
+    if not _SAFE_SID.fullmatch(sid):
+        raise ValueError("非法会话 ID")
+    if max_bytes < 1:
+        raise ValueError("max_bytes 必须大于 0")
+    max_bytes = min(max_bytes, MAX_LOG_READ_BYTES)
+    lines = DEFAULT_LOG_TAIL_LINES if tail_lines is None else tail_lines
+    if lines < 1:
+        raise ValueError("tail_lines 必须大于 0")
+
+    path = _default_root() / f"{sid}.log"
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        if exc.errno in (errno.ENOENT, errno.ELOOP):
+            raise SessionLogNotFound(str(sid)) from exc
+        raise
+
+    with os.fdopen(fd, "rb") as fh:
+        file_stat = os.fstat(fh.fileno())
+        if not stat.S_ISREG(file_stat.st_mode):
+            raise SessionLogNotFound(str(sid))
+        file_size = file_stat.st_size
+
+        if offset is not None:
+            if offset < 0:
+                raise SessionLogOffsetError("offset 不能小于 0")
+            if offset > file_size:
+                raise SessionLogOffsetError("offset 超出日志范围")
+            start_offset = offset
+            fh.seek(start_offset)
+            data = fh.read(min(max_bytes, file_size - start_offset))
+        else:
+            start_offset, data = _read_tail(fh, file_size, lines, max_bytes)
+
+    return SessionLogPage(
+        content=data.decode("utf-8", errors="replace"),
+        start_offset=start_offset,
+        end_offset=start_offset + len(data),
+        file_size=file_size,
+    )
 
 
 def log_event(sid: str, level: str, message: str) -> None:

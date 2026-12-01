@@ -7,6 +7,7 @@
 - ``DELETE /v1/sessions/{sid}`` — 软删除（标记 deleted，保留对话记录；清理 MinIO 产物与容器资源）。
 - ``POST /v1/sessions/{sid}/turns`` — 非 WS 对话轮次回退（忙碌时返回 409）。
 - ``GET /v1/sessions/{sid}/turns`` — 历史对话轮次（游标分页，只读模式可用）。
+- ``GET /v1/sessions/{sid}/logs`` — 会话诊断日志（尾部读取 / 字节 offset 分页）。
 - ``GET /v1/sessions/{sid}/turns/{idx}/artifact`` — 产物下载（支持 Range）。
 - ``GET /v1/sessions/{sid}/workspace/files`` — 工作空间文件列表（实时/归档）。
 - ``GET /v1/sessions/{sid}/workspace/files/{path}` — 工作空间文件下载。
@@ -98,6 +99,13 @@ from app.schemas import (
     UploadDocResponse,
 )
 from app.pool.admission import PoolAdmissionError, LoginQuotaExceeded
+from app.session.session_log import (
+    DEFAULT_LOG_READ_BYTES,
+    MAX_LOG_READ_BYTES,
+    SessionLogNotFound,
+    SessionLogOffsetError,
+    read_session_log,
+)
 from app.session.supervisor import CapacityFullError, SessionNotFound, get_supervisor
 from app.session.turn import _is_model_command
 from app.runtime.factory import BackendProcessError
@@ -759,6 +767,52 @@ def _decode_turn_tool_events(tool_events: str | None) -> list[ToolEventResponse]
             )
         )
     return items
+
+
+@router.get("/{sid}/logs")
+async def get_session_logs(
+    sid: str,
+    tail_lines: int | None = Query(default=None, ge=1, le=5000),
+    offset: int | None = Query(default=None, ge=0),
+    max_bytes: int = Query(default=DEFAULT_LOG_READ_BYTES, ge=1024, le=MAX_LOG_READ_BYTES),
+    user: GuipUserInfo = Depends(get_guip_user_info),
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    """返回 data/logs/{sid}.log 的纯文本片段，sid 可为会话 UUID 或前端任务 ID。"""
+    try:
+        conversation_id = uuid.UUID(sid.split(":", 1)[0])
+    except ValueError:
+        raise HTTPException(status_code=400, detail="会话 ID 或任务 ID 格式不正确")
+    await _load_owned(conversation_id, db, user.login_name)
+    try:
+        page = await run_in_threadpool(
+            read_session_log,
+            str(conversation_id),
+            tail_lines=tail_lines,
+            offset=offset,
+            max_bytes=max_bytes,
+        )
+    except SessionLogNotFound:
+        raise HTTPException(status_code=404, detail="会话日志不存在或已清理")
+    except SessionLogOffsetError:
+        raise HTTPException(status_code=400, detail="offset 超出日志范围")
+    except OSError:
+        log.exception("读取会话日志失败 sid=%s", conversation_id)
+        raise HTTPException(status_code=500, detail="读取会话日志失败")
+
+    return Response(
+        content=page.content,
+        media_type="text/plain; charset=utf-8",
+        headers={
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+            "X-Log-File-Size": str(page.file_size),
+            "X-Log-Start-Offset": str(page.start_offset),
+            "X-Log-End-Offset": str(page.end_offset),
+            "X-Log-Has-Earlier": str(page.has_earlier).lower(),
+            "X-Log-Has-More": str(page.has_more).lower(),
+        },
+    )
 
 
 @router.get("/{sid}/turns", response_model=TurnListResponse)
