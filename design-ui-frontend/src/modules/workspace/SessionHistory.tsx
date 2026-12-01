@@ -10,6 +10,7 @@ import type { PointerEvent as ReactPointerEvent } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { ConfirmDialog } from '../../components/Common/ConfirmDialog';
 import { SessionLeaveConfirm } from '../../components/Common/SessionLeaveConfirm';
+import { UsedUserCount } from '../../components/Common/UsedUserCount';
 import { loadMoreSessions, refreshSessionList } from '../../hooks/useSessionList';
 import { useCloseSession } from '../../hooks/useCloseSession';
 import { useRenameSession } from '../../hooks/useRenameSession';
@@ -438,6 +439,7 @@ export function SessionHistory({
             </button>
           )}
         </div>
+        <UsedUserCount variant="history" />
         <div className="panel-history-footer">
           <span
             className="history-footer-identity"

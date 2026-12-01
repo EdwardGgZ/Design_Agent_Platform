@@ -21,6 +21,7 @@ import { NotificationCenter } from '../../components/Common/NotificationCenter';
 import { TaskCenter } from '../../components/Common/TaskCenter';
 import { TaskReminder } from '../../components/Common/TaskReminder';
 import { TaskRunningIndicator } from '../../components/Common/TaskRunningIndicator';
+import { UsedUserCount } from '../../components/Common/UsedUserCount';
 import './hubPage.css';
 
 type PreviewKey = 'dashboard' | 'mobile' | 'form';
@@ -352,6 +353,7 @@ export function HubPage() {
               </span>
             ))}
           </div>
+          <UsedUserCount />
         </section>
 
         <section className="hp-right" aria-label="可切换的原型预览示例">
