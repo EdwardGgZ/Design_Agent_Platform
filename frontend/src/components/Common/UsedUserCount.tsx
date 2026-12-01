@@ -32,7 +32,9 @@ export function UsedUserCount({ variant = 'home' }: { variant?: UsedUserCountVar
         <img src={`${import.meta.env.BASE_URL}jtyh.png`} alt="" draggable={false} />
       </span>
       <span className="used-user-count-copy">
-        <span className="used-user-count-label">最新用户数</span>
+        <span className="used-user-count-label">
+          {variant === 'home' ? '最新用户：' : '最新用户数'}
+        </span>
         <span className="used-user-count-value">
           <strong>{userCount ?? '--'}</strong>
           <span>人</span>

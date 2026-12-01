@@ -103,9 +103,60 @@
   font-weight: 500;
 }
 
+/* 首页：一行业务文案（最新用户：N 人），不用卡片。
+ * 首页视觉稿把它当页脚注，带卡片会在居中版式里抢注意力。 */
 .used-user-count--home {
-  align-self: flex-start;
-  margin-top: auto;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 2px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  animation: none;
+}
+
+.used-user-count--home::before {
+  content: none;
+}
+
+.used-user-count--home:hover {
+  border-color: transparent;
+  box-shadow: none;
+  transform: none;
+}
+
+.used-user-count--home .used-user-count-logo {
+  display: none;
+}
+
+.used-user-count--home .used-user-count-copy {
+  flex-direction: row;
+  align-items: baseline;
+  gap: 4px;
+}
+
+.used-user-count--home .used-user-count-label {
+  color: #6f6a64;
+  font-size: 13px;
+  letter-spacing: 0;
+}
+
+/* 覆盖渐变字：首页用纯色蓝，字重与正文字号贴近，不做视觉主角 */
+.used-user-count--home .used-user-count-value strong {
+  background: none;
+  color: #1d4ed8;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0;
+  -webkit-text-fill-color: #1d4ed8;
+}
+
+.used-user-count--home .used-user-count-value > span {
+  color: #6f6a64;
+  font-size: 13px;
 }
 
 .used-user-count--history {
