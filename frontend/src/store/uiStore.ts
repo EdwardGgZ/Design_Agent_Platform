@@ -3,7 +3,12 @@
 import { create } from 'zustand';
 import { listModelTypes } from '../api/sessions';
 import { STORAGE_KEYS } from '../utils/constants';
-import { DEFAULT_MODEL, OH_MODEL_OPTIONS, type ModelOption } from '../utils/model';
+import {
+  DEFAULT_MODEL,
+  OH_MODEL_OPTIONS,
+  filterModelOptions,
+  type ModelOption,
+} from '../utils/model';
 import type { GenerationMode } from '../types/session';
 
 /** 执行策略（与 openharness 一一对应）：full_auto=全自动 / default=交互审批。 */
@@ -60,6 +65,8 @@ interface UiState {
    * 避免「A 会话切到 pro」导致后续所有新建会话都被动继承 pro。
    */
   defaultModel: string | null;
+  /** 按 sessionType 独立持久化的新建会话默认模型（如生成页与编辑页各自记住偏好）。 */
+  defaultModels: Record<string, string | null>;
   /**
    * 模型下拉的当前显示值（内存，不持久化）。
    * 无会话时随 `defaultModel`；选中会话时回显「该会话实际模型」
@@ -112,6 +119,10 @@ interface UiState {
   setSelectedModel: (model: string | null) => void;
   /** 设置「新建会话默认模型」并按需同步显示值（持久化 `da.model`）。 */
   setDefaultModel: (model: string | null) => void;
+  /** 读取指定 sessionType 的默认模型（优先本模块偏好，否则回退该模块可用列表首项）。 */
+  getDefaultModelFor: (sessionType?: string | null) => string | null;
+  /** 设置指定 sessionType 的默认模型并持久化到 `da.model.<sessionType>`。 */
+  setDefaultModelFor: (sessionType: string, model: string | null) => void;
   setModelSwitching: (switching: boolean) => void;
   /** 记录一次运行时切换的回滚点（乐观更新前调用）。 */
   setModelSwitchPrev: (model: string | null) => void;
@@ -136,6 +147,16 @@ function loadModel(): string | null {
     // ignore
   }
   return DEFAULT_MODEL;
+}
+
+function loadScopedModel(sessionType: string): string | null {
+  try {
+    const saved = localStorage.getItem(`${STORAGE_KEYS.model}.${sessionType}`);
+    if (saved) return saved;
+  } catch {
+    // ignore
+  }
+  return null;
 }
 
 const EXECUTION_POLICY_VALUES: ExecutionPolicy[] = ['full_auto', 'default'];
@@ -173,6 +194,7 @@ export const useUiStore = create<UiState>((set, get) => ({
   sidebarOpen: false,
   // 启动时无选中会话：显示值即持久化的默认值，两者一致
   defaultModel: loadModel(),
+  defaultModels: {},
   selectedModel: loadModel(),
   executionPolicy: loadPolicy(),
   generationMode: loadGenerationMode(),
@@ -237,6 +259,35 @@ export const useUiStore = create<UiState>((set, get) => ({
       selectedModel: s.selectedModel === s.defaultModel ? model : s.selectedModel,
     }));
   },
+  getDefaultModelFor: (sessionType) => {
+    const state = get();
+    const allowed = filterModelOptions(state.modelOptions, sessionType);
+    if (!sessionType) {
+      if (state.defaultModel && allowed.some((o) => o.value === state.defaultModel)) {
+        return state.defaultModel;
+      }
+      return allowed[0]?.value ?? state.defaultModel;
+    }
+    const scoped = state.defaultModels[sessionType] ?? loadScopedModel(sessionType);
+    if (scoped && allowed.some((o) => o.value === scoped)) return scoped;
+    if (state.defaultModel && allowed.some((o) => o.value === state.defaultModel)) {
+      return state.defaultModel;
+    }
+    return allowed[0]?.value ?? null;
+  },
+  setDefaultModelFor: (sessionType, model) => {
+    try {
+      const key = `${STORAGE_KEYS.model}.${sessionType}`;
+      if (model) localStorage.setItem(key, model);
+      else localStorage.removeItem(key);
+    } catch {
+      // ignore
+    }
+    set((s) => ({
+      defaultModels: { ...s.defaultModels, [sessionType]: model },
+      selectedModel: model,
+    }));
+  },
   setModelSwitching: (switching) =>
     // 结束切换时一并清理回滚点：回滚点只在切换进行中有效
     set(switching ? { modelSwitching: true } : { modelSwitching: false, modelSwitchPrev: null }),
@@ -269,6 +320,7 @@ export const useUiStore = create<UiState>((set, get) => ({
           label: m.label,
           description: m.description,
           multimodal: m.multimodal,
+          sessionTypes: m.session_types ?? [],
         }));
         // 持久化默认值不在新列表（模型下架/更名）时回退，保证后续 --model 注入有效
         const cur = get().defaultModel;

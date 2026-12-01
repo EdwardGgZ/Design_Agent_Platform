@@ -215,7 +215,8 @@ def _session_model(conv: Conversation) -> str | None:
             if arg == "--model" and i + 1 < len(args):
                 recorded = str(args[i + 1])
                 break
-    return settings.resolve_model_name(recorded)
+    st = conv.session_type.value if conv.session_type else None
+    return settings.resolve_model_name(recorded, session_type=st)
 
 
 def _to_response(conv: Conversation, request: Request) -> SessionResponse:
@@ -433,13 +434,18 @@ async def list_skill_types() -> list[SkillTypeInfo]:
 
 
 @router.get("/model-types", response_model=list[ModelTypeInfo])
-async def list_model_types() -> list[ModelTypeInfo]:
+async def list_model_types(
+    session_type: SessionType | None = Query(
+        default=None,
+        description="按能力域（如 design-taste-frontend / design-taste-frontend-edit）过滤模型；省略返回全量",
+    ),
+) -> list[ModelTypeInfo]:
     """返回可选模型列表（MODELS 注册表）。
 
     前端模型切换下拉据此渲染；value 即传给 oh 的 --model 名称。
-    每个模型携带各自的 base_url（不含密钥）：同 URL 模型共用同一网关，
-    不同 URL 各自独立路由。
+    每个模型携带各自的 base_url（不含密钥）及适用 session_types。
     """
+    st = session_type.value if session_type is not None else None
     return [
         ModelTypeInfo(
             value=e.name,
@@ -447,8 +453,9 @@ async def list_model_types() -> list[ModelTypeInfo]:
             description=e.description,
             base_url=e.base_url or None,
             multimodal=e.multimodal,
+            session_types=list(e.session_types),
         )
-        for e in settings.effective_models
+        for e in settings.models_for_session_type(st)
     ]
 
 

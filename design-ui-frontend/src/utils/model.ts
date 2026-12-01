@@ -9,6 +9,20 @@ export interface ModelOption {
   description: string;
   /** 是否多模态（后端 MODELS 的 multimodal 标记，经 /model-types 下发）。 */
   multimodal?: boolean;
+  /** 允许使用该模型的 session_type 列表；空数组表示所有界面通用。 */
+  sessionTypes?: string[];
+}
+
+/** 按 sessionType 过滤可用模型；无匹配时回退全量以防下拉为空。 */
+export function filterModelOptions(
+  options: readonly ModelOption[],
+  sessionType?: string | null,
+): readonly ModelOption[] {
+  if (!sessionType || options.length === 0) return options;
+  const filtered = options.filter(
+    (o) => !o.sessionTypes || o.sessionTypes.length === 0 || o.sessionTypes.includes(sessionType),
+  );
+  return filtered.length > 0 ? filtered : options;
 }
 
 export const DEFAULT_MODEL_LABEL = 'DeepSeek V4 Flash';

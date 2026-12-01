@@ -711,9 +711,12 @@ class TurnHandler:
             if not name or any(ch.isspace() for ch in name):
                 yield {"type": "system", "message": "/model 用法：/model <模型名>"}
                 return
-            if settings.get_model(name) is None:
-                known = ", ".join(m.name for m in settings.effective_models) or "（注册表无可用模型）"
-                yield {"type": "system", "message": f"未知模型：{name}。可用模型：{known}"}
+            live_st = getattr(live.session_type, "value", live.session_type)
+            if settings.get_model(name, session_type=live_st) is None:
+                known = ", ".join(
+                    m.name for m in settings.models_for_session_type(live_st)
+                ) or "（当前界面无可用模型）"
+                yield {"type": "system", "message": f"当前界面不支持模型：{name}。可用模型：{known}"}
                 return
             old_name = self._current_model(live)
             if name == old_name:
@@ -730,7 +733,9 @@ class TurnHandler:
                     continue
                 new_args.append(args[i])
                 i += 1
-            new_args = self._apply_model_gateway([*new_args, "--model", name])
+            new_args = self._apply_model_gateway(
+                [*new_args, "--model", name], session_type=live_st
+            )
             live.extra_args = new_args
             # 持久化 DB（rehydrate / re-arm 重建时以 DB 为准）。
             try:

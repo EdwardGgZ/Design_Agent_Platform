@@ -101,6 +101,8 @@ class ModelTypeInfo(BaseModel):
     base_url: str | None = None
     # 是否多模态（MODELS 的 multimodal 标记）：前端据此标「(多模态)」
     multimodal: bool = False
+    # 允许使用该模型的 session_type 列表；空列表表示所有界面通用
+    session_types: list[str] = Field(default_factory=list)
 
 
 class TurnSubmitRequest(BaseModel):

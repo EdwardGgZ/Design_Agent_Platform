@@ -38,6 +38,9 @@ class ModelEntry(BaseModel):
     # 模型说明文案：前端下拉项 hover 提示直接取此值，随 MODELS 注册表
     # 经 /model-types 下发；测试/正式环境各自 .env 配置，前端无需改代码。
     description: str = ""
+    # 允许使用该模型的 session_type 列表（如 ["design-taste-frontend"] 或
+    # ["design-taste-frontend-edit"]）。留空表示所有界面通用。
+    session_types: list[str] = Field(default_factory=list)
 
 
 class Settings(BaseSettings):
@@ -351,26 +354,39 @@ class Settings(BaseSettings):
                 )
         return expanded
 
-    def get_model(self, name: str) -> ModelEntry | None:
-        """按模型名（--model 取值）查询注册表条目；不存在返回 None。"""
-        for entry in self.effective_models:
+    def models_for_session_type(self, session_type: str | None = None) -> list[ModelEntry]:
+        """按 session_type 过滤可用模型；未指定 session_type 返回全量。
+
+        条目的 session_types 为空时视为所有界面通用；若按 session_type 过滤后
+        无任何条目（避免误配导致某界面无模型可用），回退返回全量。
+        """
+        entries = self.effective_models
+        if not session_type or not entries:
+            return entries
+        st = getattr(session_type, "value", session_type)
+        filtered = [
+            e for e in entries
+            if not e.session_types or st in e.session_types
+        ]
+        return filtered or entries
+
+    def get_model(self, name: str, session_type: str | None = None) -> ModelEntry | None:
+        """按模型名（--model 取值）查询注册表条目；指定 session_type 时仅在该界面可用集合内匹配。"""
+        for entry in self.models_for_session_type(session_type):
             if entry.name == name:
                 return entry
         return None
 
-    def resolve_model_name(self, recorded: str | None) -> str | None:
+    def resolve_model_name(
+        self, recorded: str | None, session_type: str | None = None
+    ) -> str | None:
         """把会话记录里的模型名规范化为「当前注册表内可取用」的名字。
 
         产品口径：MODELS 注册表是模型唯一事实源 —— **不沿用历史会话记录的模型**。
-        注册表调整后（模型下线 / 改名 / 更换网关），历史会话若继续引用旧名，会出现
-        「模型下拉候选里没有它、该会话却仍显示为它」，而容器内又会静默回落到默认
-        网关（显示与实际不一致）。因此：
-
-          - 记录值仍在注册表内 → 原样保留（不冲掉用户在会话内的主动选择）；
-          - 记录值已下线 / 为空（含历史脏数据）→ 回落默认模型（注册表首条）；
-          - 未配注册表（单网关降级部署）→ 原样返回记录值，行为不变。
+        指定 session_type 时只在当前界面允许的模型集合内校验，未命中则回落到
+        该界面允许列表的首项（使生成与编辑界面可各自拥有独立默认模型）。
         """
-        entries = self.effective_models
+        entries = self.models_for_session_type(session_type)
         if not entries:
             return recorded
         if recorded and any(e.name == recorded for e in entries):

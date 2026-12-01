@@ -194,7 +194,7 @@ export function ModuleWorkspacePage() {
   const currentId = useSessionStore((s) => s.currentId);
   // 建会话注入的是「新建会话默认模型」（持久化偏好），而非下拉当前显示值 ——
   // 后者在会话内等于该会话的实际模型，不能拿来建新会话。
-  const defaultModel = useUiStore((s) => s.defaultModel);
+  const modelOptions = useUiStore((s) => s.modelOptions);
   const executionPolicy = useUiStore((s) => s.executionPolicy);
   const generationMode = useUiStore((s) => s.generationMode);
   const location = useLocation();
@@ -512,13 +512,14 @@ export function ModuleWorkspacePage() {
           // 授权后对本模块占用会话一律 force（中断其生成中轮次）；未授权仅本页
           // 自己的会话 force（切走即终止）。
           .map((s) => releaseSessionIfIdle(s.session_id, authorize || s.session_id === originCurrentId));
+      const targetModel = useUiStore.getState().getDefaultModelFor(sessionType) ?? undefined;
       const createWithConcurrencyRetry = async (): Promise<SessionSummary> => {
         try {
           return await sessionProvider.create({
             sessionType,
             generationMode: mode,
             permissionPolicy: executionPolicy,
-            model: defaultModel ?? undefined,
+            model: targetModel,
             force: authorize,
           });
         } catch (err) {
@@ -555,7 +556,7 @@ export function ModuleWorkspacePage() {
               sessionType,
               generationMode: mode,
               permissionPolicy: executionPolicy,
-              model: defaultModel ?? undefined,
+              model: targetModel,
               force: authorize,
             });
           } finally {
@@ -825,13 +826,13 @@ export function ModuleWorkspacePage() {
   useEffect(() => {
     const ui = useUiStore.getState();
     if (!sid) {
-      // 回到 StartView（无会话）：显示值回到平台默认值（新建会话将用它注入 --model）
-      ui.setSelectedModel(ui.defaultModel);
+      // 回到 StartView（无会话）：显示值回到当前界面的默认模型（生成/编辑各自独立）
+      ui.setSelectedModel(ui.getDefaultModelFor(sessionType));
       return;
     }
     if (sessionModel === undefined) return;
     ui.setSelectedModel(sessionModel ?? null);
-  }, [sid, sessionModel]);
+  }, [sid, sessionModel, sessionType, modelOptions]);
 
   // 产物轮次（多轮切换条数据源）
   const artifactTurns = useMemo(
@@ -937,6 +938,7 @@ export function ModuleWorkspacePage() {
       {capabilities?.modelSwitch && (
         <ModelSelector
           disabled={conversation.turnActive || readonly || !sessionReady}
+          sessionType={sessionType}
           onRuntimeSwitch={runtimeSwitch}
         />
       )}

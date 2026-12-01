@@ -41,6 +41,8 @@ export interface ModelTypeInfo {
   description: string;
   /** 是否多模态（MODELS 的 multimodal 标记）。 */
   multimodal: boolean;
+  /** 允许使用该模型的 session_type 列表；空数组或未填表示所有界面通用。 */
+  session_types?: string[];
 }
 
 export interface Session {

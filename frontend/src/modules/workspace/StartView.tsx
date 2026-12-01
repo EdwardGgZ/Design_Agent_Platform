@@ -144,7 +144,7 @@ export function StartView({
           {/* 工具组靠左（模型 / 执行策略 / 上传文档），发送按钮靠右 ——
               与历史会话输入栏（chat-input-bottom）的排布保持一致 */}
           <div className="composer-tools">
-            <ModelSelector disabled={disabled} />
+            <ModelSelector disabled={disabled} sessionType={agent.sessionType} />
             <PolicySelector disabled={disabled} />
             {showUpload &&
               (agent.uploadRole === 'source' ? (

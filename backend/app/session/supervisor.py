@@ -362,7 +362,7 @@ class SessionSupervisor(TurnHandler):
         # 自建 / OpenAI 兼容网关接入：若用户指定了 --model 且网关已配置（非占位），
         # 则自动注入网关的 --base-url / --api-format / --api-key（模型名由网关按
         # --model 路由，三者共用同一网关与密钥）。幂等：仅当尚未显式指定时追加。
-        merged_extra_args = self._apply_model_gateway(merged_extra_args)
+        merged_extra_args = self._apply_model_gateway(merged_extra_args, session_type=st)
         # 三个状态落在两个独立过滤器上：自由生成（default）两段都为 None，
         # 只剩技能身份 + 平台护栏；PC/移动生成只填模式段；编辑会话只填编辑段。
         # 「互斥」指两者不会同时非 None，不是指总有一段生效。
@@ -590,7 +590,7 @@ class SessionSupervisor(TurnHandler):
         # 恢复路径同样重放模型网关（幂等）：extra_args 可能缺失
         # --api-key/--base-url，重新注入保证 spawn 有凭据可用
         # （且容器内 settings.json 可能不存在）。
-        extra_args = self._apply_model_gateway(extra_args)
+        extra_args = self._apply_model_gateway(extra_args, session_type=conv.session_type)
         # 与 create_session 相同的「后端启动前 stage-in」保证。
         live = LiveSession(
             sid=conv.id,
@@ -665,7 +665,9 @@ class SessionSupervisor(TurnHandler):
         conv.status = SessionStatus.LIVE
         await db.commit()
 
-    def _apply_model_gateway(self, args: list[str]) -> list[str]:
+    def _apply_model_gateway(
+        self, args: list[str], *, session_type: SessionType | str | None = None
+    ) -> list[str]:
         """把 --model <name> 映射到模型网关（每模型独立 base_url/api_key）。
 
         MODELS 注册表为唯一配置源：按 --model 名精确匹配注册表条目，注入该
@@ -677,13 +679,11 @@ class SessionSupervisor(TurnHandler):
         幂等：仅当 args 中尚不存在 --base-url / --api-key 时才追加，避免覆盖
         显式参数。条目 URL 为占位（TODO）或空时不注入。
 
-        入口处先按注册表规范化模型名（``Settings.resolve_model_name``）：历史会话
-        记录的模型若已下线，一律改写为当前默认模型 —— 注册表是模型唯一事实源，
-        不沿用历史记录的模型，否则界面会显示一个候选列表里不存在的模型，而容器内
-        又静默回落到默认网关（显示与实际不一致）。未指定模型时同样显式落到默认
-        模型；未配注册表时 resolve 原样返回，env 单网关部署行为不变。
+        入口处先按注册表规范化模型名（``Settings.resolve_model_name``）：指定
+        session_type 时仅在该界面允许的模型列表内解析与兜底。
         """
-        resolved = settings.resolve_model_name(_model_arg(args))
+        st = getattr(session_type, "value", session_type)
+        resolved = settings.resolve_model_name(_model_arg(args), session_type=st)
         if resolved:
             args = _set_model_arg(args, resolved)
         model_name = _model_arg(args)

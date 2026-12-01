@@ -11,6 +11,7 @@ import { ChevronDown, Loader2 } from 'lucide-react';
 import { useUiStore } from '../../store/uiStore';
 import {
   DEFAULT_MODEL_LABEL,
+  filterModelOptions,
   isMultimodalModel,
   modelDisplayLabel,
 } from '../../utils/model';
@@ -19,6 +20,8 @@ import { SelectPopup } from '../../components/Chat/SelectPopup';
 export interface ModelSelectorProps {
   /** busy / 只读时禁用切换入口。 */
   disabled: boolean;
+  /** 当前界面的能力域类型（用于按界面过滤可用模型并独立保存默认模型）。 */
+  sessionType?: string;
   /**
    * 运行时切模回调（通道②）：返回是否已受理；未受理时不更新显示态。
    * 未选中会话时传 undefined，仅本地持久化。
@@ -26,10 +29,11 @@ export interface ModelSelectorProps {
   onRuntimeSwitch?: (model: string) => boolean;
 }
 
-export function ModelSelector({ disabled, onRuntimeSwitch }: ModelSelectorProps) {
+export function ModelSelector({ disabled, sessionType, onRuntimeSwitch }: ModelSelectorProps) {
   const selectedModel = useUiStore((s) => s.selectedModel);
   const setSelectedModel = useUiStore((s) => s.setSelectedModel);
   const setDefaultModel = useUiStore((s) => s.setDefaultModel);
+  const setDefaultModelFor = useUiStore((s) => s.setDefaultModelFor);
   const modelSwitching = useUiStore((s) => s.modelSwitching);
   const setModelSwitching = useUiStore((s) => s.setModelSwitching);
   const setModelSwitchPrev = useUiStore((s) => s.setModelSwitchPrev);
@@ -66,14 +70,16 @@ export function ModelSelector({ disabled, onRuntimeSwitch }: ModelSelectorProps)
     return () => document.removeEventListener('pointerdown', onPointerDown);
   }, [open]);
 
+  const visibleOptions = filterModelOptions(modelOptions, sessionType);
   // 显示名统一经 modelDisplayLabel：多模态模型带「(多模态)」后缀
   // （与下拉项一致，避免选中项在按钮与列表里两种写法）
   const currentLabel = modelDisplayLabel(
-    modelOptions.find((o) => o.value === selectedModel) ?? {
-      value: selectedModel,
-      label: selectedModel ?? DEFAULT_MODEL_LABEL,
-      description: '',
-    },
+    visibleOptions.find((o) => o.value === selectedModel) ??
+      modelOptions.find((o) => o.value === selectedModel) ?? {
+        value: selectedModel,
+        label: selectedModel ?? DEFAULT_MODEL_LABEL,
+        description: '',
+      },
   );
 
   const handleSelect = (value: string | null) => {
@@ -82,13 +88,15 @@ export function ModelSelector({ disabled, onRuntimeSwitch }: ModelSelectorProps)
     // 无会话（StartView / 新建前）：改的是「新建会话默认模型」——纯本地参数，
     // 无后端往返、建会话时注入 --model。这正是「前端无感、立即生效」的场景。
     if (!onRuntimeSwitch) {
-      setDefaultModel(value);
+      if (sessionType) setDefaultModelFor(sessionType, value);
+      else setDefaultModel(value);
       return;
     }
     // 会话内没有「清除模型」语义（后端 /model 不接受空值，要回默认须重建进程）：
     // 只更新新建会话默认值并说明，避免「选了没反应」或显示态撒谎。
     if (value === null) {
-      setDefaultModel(null);
+      if (sessionType) setDefaultModelFor(sessionType, null);
+      else setDefaultModel(null);
       useUiStore.getState().showToast({
         id: 'model-switch-scope',
         level: 'info',
@@ -157,7 +165,7 @@ export function ModelSelector({ disabled, onRuntimeSwitch }: ModelSelectorProps)
             <span className="model-option-label">模型列表加载中…</span>
           </div>
         ) : (
-          modelOptions.map((option) => {
+          visibleOptions.map((option) => {
             // 多模态判据看模型名本身（value / label 后端同值），不依赖后缀
             const multimodal = isMultimodalModel(option);
             // 差异化说明：直接取后端 /model-types 下发的 description
