@@ -139,53 +139,80 @@
 }
 
 .used-user-count--home .used-user-count-label {
-  color: #6f6a64;
-  font-size: 13px;
+  color: #4a453f;
+  font-size: 17px;
   letter-spacing: 0;
 }
 
-/* 覆盖渐变字：首页用纯色蓝，字重与正文字号贴近，不做视觉主角 */
+/* 覆盖渐变字：首页按视觉稿用纯色深蓝，数字比标签大一号、加粗带千分位 */
 .used-user-count--home .used-user-count-value strong {
   background: none;
-  color: #1d4ed8;
-  font-size: 15px;
+  color: #1a3f9e;
+  font-size: 20px;
   font-weight: 700;
   letter-spacing: 0;
-  -webkit-text-fill-color: #1d4ed8;
+  -webkit-text-fill-color: #1a3f9e;
 }
 
 .used-user-count--home .used-user-count-value > span {
-  color: #6f6a64;
-  font-size: 13px;
+  color: #4a453f;
+  font-size: 17px;
 }
 
+/* 历史面板：同样只做一行注脚，与首页一致，不用卡片
+ * （侧边栏宽度有限，卡片会挤掉会话列表的呼吸空间）。 */
 .used-user-count--history {
   align-self: stretch;
+  justify-content: flex-start;
   min-width: 0;
-  margin: 0 16px 10px;
-  padding: 8px 12px 8px 8px;
-  gap: 10px;
-  border-radius: 14px;
-  box-shadow: 0 6px 16px rgba(37, 74, 135, 0.07);
+  margin: 0 16px 6px;
+  padding: 0;
+  gap: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  animation: none;
+}
+
+.used-user-count--history::before {
+  content: none;
+}
+
+.used-user-count--history:hover {
+  border-color: transparent;
+  box-shadow: none;
+  transform: none;
 }
 
 .used-user-count--history .used-user-count-logo {
-  width: 34px;
-  height: 34px;
-  border-radius: 10px;
+  display: none;
 }
 
-.used-user-count--history .used-user-count-logo img {
-  width: 23px;
-  height: 23px;
+.used-user-count--history .used-user-count-copy {
+  flex-direction: row;
+  align-items: baseline;
+  gap: 4px;
 }
 
 .used-user-count--history .used-user-count-label {
-  font-size: 10px;
+  color: #4a453f;
+  font-size: 15px;
+  letter-spacing: 0;
 }
 
 .used-user-count--history .used-user-count-value strong {
-  font-size: 20px;
+  background: none;
+  color: #1a3f9e;
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: 0;
+  -webkit-text-fill-color: #1a3f9e;
+}
+
+.used-user-count--history .used-user-count-value > span {
+  color: #4a453f;
+  font-size: 15px;
 }
 
 @keyframes used-user-count-in {
