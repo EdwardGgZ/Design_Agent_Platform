@@ -136,7 +136,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins,
     allow_credentials=bool(_cors_origins),
-    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=[
         "X-User-Login-Name",
         "X-User-Name",
@@ -180,7 +180,7 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
     原始异常只进日志，保证前端永远不会看到英文报错。
     """
     logger.exception("未处理异常 (path=%s): %s", request.url.path, exc)
-    return JSONResponse(status_code=500, content={"detail": "模型异常，请稍后重试"})
+    return JSONResponse(status_code=500, content={"detail": "模型正在忙碌，请稍后重试"})
 
 
 # 挂载共用路由
