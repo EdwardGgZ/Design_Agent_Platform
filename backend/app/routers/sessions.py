@@ -846,30 +846,19 @@ async def list_turns(
     )).scalars().all()
     # has_artifact 直接读轮次行 artifacts 列（产物内嵌于轮次行，无需二次查询）。
     #
-    # 历史数据去重：产物定位此前没有时间窗，「只是对话、没改文件」的轮次会把
-    # 上一轮遗留的产物重新登记一遍（多轮预览条/卡片都是同一个文件）。此处按
-    # 「文件名 + 字节大小」签名折叠连续的重复登记，仅影响展示、不改库 ——
-    # 新轮次已由 _turn_since 从源头避免登记。
+    # 现役产物按 storage_key 判定：被裁剪轮（stub）保留其余元数据（供成果数统计），
+    # 但文件已删、不可预览/下载 —— 不作为产物展示，前端轮次切换条仍只显示最新一轮。
+    #
+    # 历史去重已从源头解决：_turn_since 按轮次时间窗过滤 mtime，未改文件的轮次
+    # 不会登记产物（supervisor._turn_since）。因此这里不再按「文件名 + 字节大小」
+    # 折叠 —— 该签名无法区分「重新生成了同名同大小文件」与「没改文件」，会把
+    # 微调后字节数恰好不变的产物误判为重复（如改 SVG 坐标/箭头方向/色值），
+    # 表现为「当时有预览、刷新/重进后消失」。每轮产物直接以 storage_key 为准。
     items: list[TurnResponse] = []
-    prev_sig = None
     for t in turns:
         art = t.artifacts or {}
-        # 现役产物按 storage_key 判定：被裁剪轮（stub）保留其余元数据
-        # （供成果数统计），但文件已删、不可预览/下载 —— 不作为产物展示，
-        # 前端轮次切换条仍只显示最新一轮（与裁剪前的展示行为一致）。
         has_artifact = bool(art.get("storage_key"))
-        filename = art.get("filename")
-        if has_artifact:
-            sig = (filename, art.get("file_size_bytes"))
-            if prev_sig is not None and sig == prev_sig:
-                has_artifact = False
-                filename = None
-            else:
-                prev_sig = sig
-        else:
-            # 中间出现「无产物轮」即打断连续性：不重置的话会与隔了几轮的相同
-            # 签名跨轮比较，把合法重新生成的同名同大小产物误折叠（少一个预览轮次）。
-            prev_sig = None
+        filename = art.get("filename") if has_artifact else None
         items.append(
             TurnResponse(
                 turn_id=t.id,
