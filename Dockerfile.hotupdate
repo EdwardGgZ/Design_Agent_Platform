@@ -1,0 +1,25 @@
+# 增量镜像：基于现有 design-agent-platform:latest，只重装本地 OpenHarness 源码。
+# 用途：后端/平台代码由 compose bind mount 提供，无需重建；只有 OpenHarness 是
+# 构建时非 editable 安装进 /opt/venv，改动后需在原镜像基础上重装。
+# 构建：
+#   docker build -f Dockerfile.hotupdate -t design-agent-platform:latest \
+#       -t design-agent-backend:latest .
+
+FROM design-agent-platform:latest
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple \
+    PIP_DEFAULT_TIMEOUT=60 \
+    PIP_RETRIES=5
+
+COPY OpenHarness /opt/openharness-src
+
+# --no-deps：依赖未变，避免重新解析/下载全部包；build isolation 会临时拉 hatchling。
+RUN /opt/venv/bin/pip install --no-cache-dir --no-deps --force-reinstall /opt/openharness-src \
+    && ln -sf /opt/venv/bin/oh /usr/local/bin/oh \
+    && /opt/venv/bin/python -c "import inspect; \
+from openharness.api.client import AnthropicApiClient; \
+from openharness.api.openai_client import OpenAICompatibleClient; \
+assert 'api_key_resolver' in inspect.signature(AnthropicApiClient.__init__).parameters; \
+assert 'api_key_resolver' in inspect.signature(OpenAICompatibleClient.__init__).parameters; \
+print('OpenHarness API key hot-reload verified')"
