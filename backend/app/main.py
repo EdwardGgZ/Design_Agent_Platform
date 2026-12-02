@@ -92,10 +92,27 @@ async def lifespan(app: FastAPI):
 
     cleanup_task = asyncio.create_task(_log_cleanup_loop())
 
+    # API Key 热更新：主节点定时拉取内网 Key，推送到全部预暖容器。
+    # 未显式启用时完全不启动，行为与改动前一致。
+    apikey_task = None
+    if settings.apikey_hot_update_enabled and settings.apikey_service_url.strip():
+        from app.services.apikey_updater import periodic_apikey_updater
+
+        apikey_task = asyncio.create_task(periodic_apikey_updater())
+        logger.info("API Key 热更新任务已启动")
+    else:
+        logger.info("API Key 热更新未启用")
+
     yield
 
     # 优雅关闭：先拆除所有活跃会话（回收 oh 子进程/容器，否则进程模式
     # 下子进程成孤儿），再关预暖池与数据库引擎。
+    if apikey_task is not None:
+        apikey_task.cancel()
+        try:
+            await apikey_task
+        except asyncio.CancelledError:
+            pass
     cleanup_task.cancel()
     try:
         await cleanup_task
@@ -184,8 +201,9 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
 
 
 # 挂载共用路由
-from app.routers import health, sessions, ws, saved_artifacts, stats  # noqa: E402
+from app.routers import apikey, health, sessions, ws, saved_artifacts, stats  # noqa: E402
 
+app.include_router(apikey.router)
 app.include_router(health.router)
 app.include_router(sessions.router)
 app.include_router(ws.router, prefix="/v1/sessions")

@@ -6,7 +6,7 @@
 """
 
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 import logging
 
@@ -77,6 +77,21 @@ class Settings(BaseSettings):
     agent_api_key: SecretStr | None = None
     # 全局 OpenHarness settings.json，每次 spawn 重新读取（不缓存），确保密钥轮换即时生效
     global_settings_path: Path = Path.home() / ".openharness" / "settings.json"
+
+    # ── API Key 热更新（内网统一 Key 服务，策略对齐 PPT-Agent）──
+    # 默认关闭；只有配置 API_KEY_SERVICE_URL 且显式打开开关才启动拉取任务。
+    apikey_hot_update_enabled: bool = False
+    apikey_service_url: str = ""
+    apikey_auth_token: SecretStr | None = None
+    # 手动刷新/状态接口的令牌；留空 = 内网开放（沿用模型配置接口的约定）
+    apikey_admin_token: str = ""
+    # 成功拉取后的刷新间隔 / 失败后的起始重试间隔（秒，失败指数退避）
+    apikey_update_interval: int = 1500
+    apikey_retry_interval: int = 60
+    # 拉取角色：单实例部署默认本机拉取；多实例时只让一台设为 true
+    apikey_primary: bool = True
+    # 目标模型名（逗号分隔，支持 MODELS 里的逗号分组名）；空 = 全部模型
+    apikey_models: str = ""
 
     # ── 会话生命周期 ──
     # 零 WebSocket 连接后的重连宽限期（秒），超时后驱逐到 COLD。
@@ -376,6 +391,44 @@ class Settings(BaseSettings):
         if recorded and any(e.name == recorded for e in entries):
             return recorded
         return entries[0].name
+
+    def apikey_target_names(self) -> list[str]:
+        """热更新覆盖的模型名（展开 MODELS 里的逗号分组）。
+
+        未配置 API_KEY_MODELS 时返回全部模型；配置了分组名（如
+        ``deepseek-v4-flash,deepseek-v4-pro``）时也展开为单个模型名，
+        便于逐槽位下发到池容器。
+        """
+        raw = [m.strip() for m in self.apikey_models.split(",") if m.strip()]
+        names = [e.name for e in self.effective_models]
+        if not raw:
+            return names
+        return [
+            name
+            for name in names
+            if name in raw or any(name in group.split(",") for group in raw)
+        ]
+
+    def apply_api_key(self, api_key: str, models: Iterable[str] = ()) -> list[str]:
+        """把新 Key 写入进程内 MODELS 注册表与 CLI 注入值，返回受影响模型名。
+
+        MODELS 是后端唯一事实源：改动后新激活的会话拿到新 Key；已运行的池容器
+        还需由 apikey_updater 经控制端点推送（文件由 oh resolver 实时重读）。
+        """
+        key = (api_key or "").strip()
+        if not key:
+            return []
+        wanted = {str(m).strip() for m in models if str(m).strip()}
+        changed: list[str] = []
+        for entry in self.models:
+            names = [n.strip() for n in entry.name.split(",") if n.strip()]
+            if wanted and not any(name in wanted for name in names):
+                continue
+            entry.api_key = key
+            changed.extend(names)
+        if changed:
+            self.agent_api_key = SecretStr(key)
+        return list(dict.fromkeys(changed))
 
     def model_gateways_payload(self) -> list[dict[str, str]]:
         """全量模型网关注册表（下发到池容器，容器据此写 settings.json / 凭据）。

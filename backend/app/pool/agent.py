@@ -28,6 +28,7 @@ import shutil
 import signal
 import sys
 import tarfile
+import tempfile
 import time
 from datetime import datetime, timezone
 from io import BytesIO
@@ -90,6 +91,9 @@ _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 # 主动停用标志：_stop_oh 置位后，stdout EOF 不广播退出码、不关闭 WS
 #（正常停用场景退出码无诊断价值，避免噪音）
 _stopping = False
+# API Key 热更新：backend 推送的 Key 按模型名覆盖容器注册表（进程内，不重启容器）。
+# oh 客户端每次请求前重读 credentials.json，因此写盘即生效。
+_hot_api_keys: dict[str, str] = {}
 
 
 # ── MinIO 工具函数 ──────────────────────────────────────────────────────
@@ -911,6 +915,51 @@ def _build_control_app() -> FastAPI:
         logger.info("已按目标模型重写 settings.json：%s", model)
         return {"status": "ok", "model": model}
 
+    @app.post("/apikey")
+    async def apikey(req: Request):
+        """热更新 API Key：重写凭据/settings 文件，**oh 进程不重启**。
+
+        请求体：{"api_key": "...", "models": ["name1", ...]}
+        models 为空表示覆盖容器注册表全部模型。oh 客户端每次请求前经 resolver
+        重读 credentials.json，因此写盘后当前轮次的下一次请求即使用新 Key。
+        """
+        try:
+            body = await req.json()
+        except Exception:
+            return JSONResponse({"error": "invalid json"}, status_code=400)
+        key = str(body.get("api_key") or "").strip()
+        if not key:
+            return JSONResponse({"error": "api_key required"}, status_code=400)
+        entries = _parse_model_gateways()
+        if not entries:
+            return JSONResponse(
+                {"error": "MODEL_GATEWAYS 未下发（backend 未启用 settings 模式）"},
+                status_code=409,
+            )
+        names = [str(e.get("name")) for e in entries]
+        requested = [str(m).strip() for m in (body.get("models") or []) if str(m).strip()]
+        unknown = [m for m in requested if m not in names]
+        if unknown:
+            return JSONResponse({"error": f"unknown model: {', '.join(unknown)}"}, status_code=400)
+        targets = requested or names
+        for name in targets:
+            _hot_api_keys[name] = key
+
+        # 保持当前会话使用的模型不变，只刷新其凭据
+        current = ""
+        try:
+            cfg = json.loads(_OH_SETTINGS_PATH.read_text(encoding="utf-8"))
+            prof = (cfg.get("profiles") or {}).get(_OH_PROFILE) or {}
+            current = str(prof.get("last_model") or prof.get("default_model") or "")
+        except Exception:
+            pass
+        if current not in targets:
+            current = targets[0]
+        _write_oh_settings(current)
+        _write_credentials(key)
+        logger.info("已热更新 API Key：模型=%s", ",".join(targets))
+        return {"status": "ok", "models": targets}
+
     @app.post("/deactivate")
     async def deactivate(req: Request):
         """停用会话：保存存档到 MinIO → 终止 oh → 清理工作空间。
@@ -1284,7 +1333,14 @@ def _parse_model_gateways() -> list[dict[str, str]]:
     if not isinstance(payload, list):
         logger.warning("MODEL_GATEWAYS 不是数组，忽略（回退 env 单网关）")
         return []
-    return [e for e in payload if isinstance(e, dict) and e.get("name")]
+    entries = [e for e in payload if isinstance(e, dict) and e.get("name")]
+    # 热更新优先级高于容器启动时的 env 快照：backend 推送的 Key 立即被后续
+    # _write_oh_settings / _write_credentials 使用，无需重建容器。
+    for entry in entries:
+        key = _hot_api_keys.get(str(entry.get("name")))
+        if key:
+            entry["api_key"] = key
+    return entries
 
 
 def _pick_gateway_entry(model_name: str | None) -> dict[str, str] | None:
@@ -1313,10 +1369,10 @@ def _pick_gateway_entry(model_name: str | None) -> dict[str, str] | None:
 def _write_credentials(api_key: str) -> None:
     """把目标模型的 key 写入 oh 凭据文件（``~/.openharness/credentials.json``）。
 
-    结构同 ``openharness.auth.storage``：``{"<provider>": {"api_key": "..."}}``。
-    settings 模式下凭据以该文件为权威（不再依赖容器 env 的单一 key），因此切换
-    网关时密钥可随之更换。写入失败只告警：缺凭据时 oh 回退 env/默认，表现为
-    鉴权错误而非静默用错网关。
+    同时写入 ``openai`` 与 ``profile:<_OH_PROFILE>`` 两个命名空间：profile 带
+    credential_slot 后，OpenHarness 的 resolve_auth() 优先读文件凭据，客户端
+    resolver 每次请求前重读该文件即实现热更新。写入采用同目录临时文件 +
+    os.replace 原子替换，避免 oh 读到半截 JSON。
     """
     if not api_key or "PLACEHOLDER" in api_key:
         return
@@ -1328,12 +1384,19 @@ def _write_credentials(api_key: str) -> None:
             data = {}
     except Exception:
         data = {}
+    for name, entry in data.items():
+        if isinstance(entry, dict) and "api_key" in entry:
+            entry["api_key"] = api_key
     data.setdefault("openai", {})["api_key"] = api_key
+    data.setdefault(f"profile:{_OH_PROFILE}", {})["api_key"] = api_key
     try:
-        path.write_text(
-            json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-        )
-        os.chmod(path, 0o600)
+        fd, tmp_path = tempfile.mkstemp(dir=str(path.parent), prefix=".credentials.")
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp_path, 0o600)
+        os.replace(tmp_path, path)
     except Exception as exc:
         logger.warning("写入 oh 凭据失败：%s", exc)
 
@@ -1508,6 +1571,9 @@ def _write_oh_settings(
         "provider": "openai",
         "api_format": api_format,
         "auth_source": "openai_api_key",
+        # 绑定专用凭据槽位：resolve_auth() 每次读 credentials.json，
+        # 热更新写盘后无需重启 oh 进程即可换 Key（见 /apikey 端点）。
+        "credential_slot": _OH_PROFILE,
         "default_model": model,
         "last_model": model,
         "allowed_models": models,

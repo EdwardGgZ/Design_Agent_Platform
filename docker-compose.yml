@@ -101,6 +101,16 @@ services:
       # base_url/api_key 可省略，继承第一个带 base_url 的条目（默认网关）。
       # 例：[{"name":"deepseek-v4-flash,deepseek-v4-pro","base_url":"https://api.deepseek.com","api_key":"sk-xxx"}]
       - 'MODELS=${MODELS:-[]}'
+      # API Key 热更新（默认关闭）：主节点定时拉取内网 Key，经控制端点推送到
+      # 全部预暖容器；oh 客户端每次请求前重读凭据文件，无需重启进程。
+      - API_KEY_HOT_UPDATE_ENABLED=${API_KEY_HOT_UPDATE_ENABLED:-false}
+      - API_KEY_SERVICE_URL=${API_KEY_SERVICE_URL:-}
+      - API_KEY_AUTH_TOKEN=${API_KEY_AUTH_TOKEN:-}
+      - API_KEY_ADMIN_TOKEN=${API_KEY_ADMIN_TOKEN:-}
+      - API_KEY_UPDATE_INTERVAL=${API_KEY_UPDATE_INTERVAL:-1500}
+      - API_KEY_RETRY_INTERVAL=${API_KEY_RETRY_INTERVAL:-60}
+      - API_KEY_PRIMARY=${API_KEY_PRIMARY:-true}
+      - API_KEY_MODELS=${API_KEY_MODELS:-}
       # openharness 行为调优（统一配置，非 per-model）：API 超时 / 单次输出上限 /
       # 上下文窗口 / auto-compact 阈值，经 pool_agent 写入容器 settings.json；
       # 取值见 .env，留空用内置默认。

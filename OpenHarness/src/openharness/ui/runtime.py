@@ -230,11 +230,14 @@ def _resolve_api_client_from_settings(settings) -> SupportsStreamingMessages:
             api_key=auth.value,
             base_url=settings.base_url,
             timeout=settings.timeout,
+            # 每次请求前重读凭据存储，外部刷新 credentials.json 后无需重启即可换 key
+            api_key_resolver=lambda: settings.resolve_auth().value,
         )
     auth = _safe_resolve_auth()
     return AnthropicApiClient(
         api_key=auth.value,
         base_url=settings.base_url,
+        api_key_resolver=lambda: settings.resolve_auth().value,
     )
 
 
