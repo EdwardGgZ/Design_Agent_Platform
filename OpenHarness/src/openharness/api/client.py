@@ -126,12 +126,15 @@ class AnthropicApiClient:
         base_url: str | None = None,
         claude_oauth: bool = False,
         auth_token_resolver: Callable[[], str] | None = None,
+        api_key_resolver: Callable[[], str] | None = None,
     ) -> None:
         self._api_key = api_key
         self._auth_token = auth_token
         self._base_url = base_url
         self._claude_oauth = claude_oauth
         self._auth_token_resolver = auth_token_resolver
+        # 热轮换钩子：每次请求前检查 api_key 是否已更新（如 credentials.json 被外部刷新）
+        self._api_key_resolver = api_key_resolver
         self._session_id = get_claude_code_session_id() if claude_oauth else ""
         self._client = self._create_client()
 
@@ -154,17 +157,37 @@ class AnthropicApiClient:
         """Close the underlying HTTP client."""
         await self._client.close()
 
-    def _refresh_client_auth(self) -> None:
-        if not self._claude_oauth or self._auth_token_resolver is None:
-            return
-        next_token = self._auth_token_resolver()
-        if next_token and next_token != self._auth_token:
-            self._auth_token = next_token
+    def _refresh_client_auth(self) -> bool:
+        """Re-resolve credentials and rebuild the client when anything changed.
+
+        Returns True when a new credential was applied.
+        """
+        if self._claude_oauth:
+            if self._auth_token_resolver is None:
+                return False
+            next_token = self._auth_token_resolver()
+            if next_token and next_token != self._auth_token:
+                self._auth_token = next_token
+                self._client = self._create_client()
+                return True
+            return False
+        if self._api_key_resolver is None:
+            return False
+        try:
+            next_key = self._api_key_resolver()
+        except Exception as exc:  # noqa: BLE001
+            log.warning("API key resolver failed, keeping current key: %s", exc)
+            return False
+        if next_key and next_key != self._api_key:
+            self._api_key = next_key
             self._client = self._create_client()
+            return True
+        return False
 
     async def stream_message(self, request: ApiMessageRequest) -> AsyncIterator[ApiStreamEvent]:
         """Yield text deltas and the final assistant message with retry on transient errors."""
         last_error: Exception | None = None
+        key_rotated_retry_used = False
 
         for attempt in range(MAX_RETRIES + 1):
             try:
@@ -172,8 +195,17 @@ class AnthropicApiClient:
                 async for event in self._stream_once(request):
                     yield event
                 return  # Success
+            except AuthenticationFailure as exc:
+                # 401 热轮换自愈：强制重读 key，确实变了则重试一次，不消耗常规重试额度
+                if self._api_key_resolver is None or key_rotated_retry_used:
+                    raise
+                key_rotated_retry_used = True
+                if self._refresh_client_auth():
+                    log.warning("Received 401; API key rotated, retrying request once")
+                    continue
+                raise exc from exc
             except OpenHarnessApiError:
-                raise  # Auth errors are not retried
+                raise  # Other auth/protocol errors are not retried
             except Exception as exc:
                 last_error = exc
                 if attempt >= MAX_RETRIES or not _is_retryable(exc):

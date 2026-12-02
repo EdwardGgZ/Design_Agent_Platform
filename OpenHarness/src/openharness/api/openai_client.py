@@ -7,7 +7,7 @@ import json
 import logging
 import os
 import re
-from typing import Any, AsyncIterator
+from typing import Any, AsyncIterator, Callable
 from urllib.parse import urlsplit, urlunsplit
 
 from openai import AsyncOpenAI
@@ -264,17 +264,51 @@ class OpenAICompatibleClient:
     so it can be used as a drop-in replacement in the agent loop.
     """
 
-    def __init__(self, api_key: str, *, base_url: str | None = None, timeout: float | None = None) -> None:
+    def __init__(
+        self,
+        api_key: str,
+        *,
+        base_url: str | None = None,
+        timeout: float | None = None,
+        api_key_resolver: Callable[[], str] | None = None,
+    ) -> None:
+        self._api_key = api_key
+        self._base_url = base_url
+        self._timeout = timeout
+        # 热轮换钩子：每次请求前检查 key 是否已更新（如 credentials.json 被外部刷新）
+        self._api_key_resolver = api_key_resolver
+        self._client = self._create_client()
+
+    def _create_client(self) -> AsyncOpenAI:
         kwargs: dict[str, Any] = {
-            "api_key": api_key,
-            "default_headers": {"Authorization": f"Bearer {api_key}"},
+            "api_key": self._api_key,
+            "default_headers": {"Authorization": f"Bearer {self._api_key}"},
         }
-        normalized_base_url = _normalize_openai_base_url(base_url)
+        normalized_base_url = _normalize_openai_base_url(self._base_url)
         if normalized_base_url:
             kwargs["base_url"] = normalized_base_url
-        if timeout is not None:
-            kwargs["timeout"] = timeout
-        self._client = AsyncOpenAI(**kwargs)
+        if self._timeout is not None:
+            kwargs["timeout"] = self._timeout
+        return AsyncOpenAI(**kwargs)
+
+    def _refresh_api_key(self) -> bool:
+        """Re-resolve the API key and rebuild the client when it changed.
+
+        Returns True when a new key was applied. Resolver errors are swallowed
+        so a transient credential-store glitch never breaks the in-flight call.
+        """
+        if self._api_key_resolver is None:
+            return False
+        try:
+            next_key = self._api_key_resolver()
+        except Exception as exc:  # noqa: BLE001
+            log.warning("API key resolver failed, keeping current key: %s", exc)
+            return False
+        if next_key and next_key != self._api_key:
+            self._api_key = next_key
+            self._client = self._create_client()
+            return True
+        return False
 
     async def close(self) -> None:
         """Close the underlying HTTP client."""
@@ -283,9 +317,11 @@ class OpenAICompatibleClient:
     async def stream_message(self, request: ApiMessageRequest) -> AsyncIterator[ApiStreamEvent]:
         """Yield text deltas and the final message, matching the Anthropic client interface."""
         last_error: Exception | None = None
+        key_rotated_retry_used = False
 
         for attempt in range(MAX_RETRIES + 1):
             try:
+                self._refresh_api_key()
                 async for event in self._stream_once(request):
                     yield event
                 return
@@ -293,8 +329,20 @@ class OpenAICompatibleClient:
                 raise
             except Exception as exc:
                 last_error = exc
+                translated = self._translate_error(exc)
+                # 401 热轮换自愈：强制重读 key，确实变了则原体重试一次，不消耗常规重试额度
+                if (
+                    isinstance(translated, AuthenticationFailure)
+                    and self._api_key_resolver is not None
+                    and not key_rotated_retry_used
+                ):
+                    key_rotated_retry_used = True
+                    if self._refresh_api_key():
+                        log.warning("Received 401; API key rotated, retrying request once")
+                        continue
+                    raise translated from exc
                 if attempt >= MAX_RETRIES or not self._is_retryable(exc):
-                    raise self._translate_error(exc) from exc
+                    raise translated from exc
 
                 delay = min(BASE_DELAY * (2 ** attempt), MAX_DELAY)
                 log.warning(

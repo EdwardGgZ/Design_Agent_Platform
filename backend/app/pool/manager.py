@@ -729,6 +729,33 @@ class WarmPool:
                 raise RuntimeError(f"容器网关切换失败：{resp.status} {text}")
         logger.info("已通知容器 %s 切换网关：模型=%s", slot.container_name, model)
 
+    async def push_api_key(self, api_key: str, models: list[str]) -> dict[str, list[str]]:
+        """向所有预暖容器推送新 Key（API Key 热更新）。
+
+        容器侧只重写 credentials.json / settings.json，不重启 oh；正在运行的
+        轮次由客户端 resolver 在下一次请求自动换 Key。逐个容器独立处理：
+        单个容器不可达不影响其余槽位，失败清单由调用方决定是否退避重试。
+        """
+        result: dict[str, list[str]] = {"succeeded": [], "failed": []}
+        if self._session is None:
+            result["failed"] = [s.container_name for s in self._slots]
+            return result
+        for slot in self._slots:
+            try:
+                async with self._session.post(  # type: ignore[union-attr]
+                    f"{slot.control_url}/apikey",
+                    json={"api_key": api_key, "models": models},
+                    timeout=aiohttp.ClientTimeout(total=30),
+                ) as resp:
+                    if resp.status != 200:
+                        text = await resp.text()
+                        raise RuntimeError(f"{resp.status} {text}")
+                result["succeeded"].append(slot.container_name)
+            except Exception as exc:
+                logger.warning("容器 %s API Key 推送失败：%s", slot.container_name, exc)
+                result["failed"].append(slot.container_name)
+        return result
+
 
 # ── 单例 ────────────────────────────────────────────────────────────────
 
