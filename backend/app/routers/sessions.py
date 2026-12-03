@@ -449,7 +449,7 @@ async def list_model_types(
     return [
         ModelTypeInfo(
             value=e.name,
-            label=e.name,
+            label=e.display_name or e.name,
             description=e.description,
             base_url=e.base_url or None,
             multimodal=e.multimodal,

@@ -28,6 +28,9 @@ class ModelEntry(BaseModel):
     """
 
     name: str
+    # 前端展示别名（可选）：留空时前端显示 name；配置后前端下拉与按钮
+    # 显示 display_name，底层调网关 / --model / 热更新仍使用真实的 name。
+    display_name: str = ""
     base_url: str = ""
     api_key: str = ""
     api_format: str = "openai"
@@ -355,11 +358,19 @@ class Settings(BaseSettings):
         expanded: list[ModelEntry] = []
         for e in entries:
             names = [n.strip() for n in e.name.split(",") if n.strip()]
-            for name in names:
+            raw_display = [d.strip() for d in e.display_name.split(",")] if e.display_name else []
+            for idx, name in enumerate(names):
+                if len(names) == 1:
+                    display = e.display_name.strip()
+                elif len(raw_display) == len(names):
+                    display = raw_display[idx]
+                else:
+                    display = ""
                 expanded.append(
                     e.model_copy(
                         update={
                             "name": name,
+                            "display_name": display,
                             "base_url": e.base_url or gateway.base_url,
                             "api_key": e.api_key or gateway.api_key,
                             "api_format": e.api_format or gateway.api_format,
