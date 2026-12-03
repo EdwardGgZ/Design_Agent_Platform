@@ -953,7 +953,7 @@ export function ModuleWorkspacePage() {
             <UploadButton
               sid={sid}
               role="source"
-              label="上传原型存量"
+              label="上传已有页面"
               tipLines={SOURCE_UPLOAD_TIP_LINES}
               disabled={conversation?.turnActive || readonly}
             />
