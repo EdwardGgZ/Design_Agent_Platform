@@ -30,10 +30,9 @@ from app.config import settings
 
 logger = logging.getLogger(__name__)
 
-# 内网服务的报文格式（沿用 PPT-Agent 抓包约定）
-_BOUNDARY = "--0110000010111000001101001"
-_FIELD_NAME = "_REQ_MESSAGE_LINE"
-_REQ_HEAD = {"TRANS_PROCESS": "1", "_TRAN_ID": "1"}
+# 内网服务的报文格式（createSceneApiKey 抓包约定）
+_REQ_MESSAGE_FIELD = "REQ_MESSAGE"
+_REQ_HEAD = {"TRANS_PROCESS": "", "TRAN_ID": ""}
 _REQ_BODY = {"param": {"sceneCode": "P2024146"}}
 
 _STATUS: dict[str, Any] = {
@@ -54,32 +53,6 @@ def _mask(key: str) -> str:
     return f"{key[:8]}..." if key else "(empty)"
 
 
-def _build_payload() -> str:
-    message = json.dumps(
-        {"REQ_HEAD": _REQ_HEAD, "REQ_BODY": _REQ_BODY},
-        ensure_ascii=False,
-        separators=(",", ":"),
-    )
-    return (
-        f"{_BOUNDARY}\r\n"
-        f'Content-Disposition: form-data; name="{_FIELD_NAME}"\r\n\r\n'
-        f"{message}\r\n"
-        f"{_BOUNDARY}--\r\n"
-    )
-
-
-def _headers() -> dict[str, str]:
-    headers = {
-        "Accept": "*/*",
-        "User-Agent": "PostmanRuntime/7.0.0",
-        "content-type": f"multipart/form-data; boundary={_BOUNDARY}",
-    }
-    token = settings.apikey_auth_token
-    if token:
-        headers["Authorization"] = f"Bearer {token.get_secret_value()}"
-    return headers
-
-
 async def fetch_api_key() -> str | None:
     """从内网服务拉取 Key；成功返回字符串，失败返回 None（永不抛异常）。"""
     url = settings.apikey_service_url.strip()
@@ -87,9 +60,19 @@ async def fetch_api_key() -> str | None:
         logger.error("API_KEY_SERVICE_URL 未配置，无法拉取 API Key")
         return None
     try:
+        message = json.dumps(
+            {"REQ_HEAD": _REQ_HEAD, "REQ_BODY": _REQ_BODY},
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
         async with httpx.AsyncClient(timeout=10.0) as client:
             response = await client.post(
-                url, content=_build_payload().encode("utf-8"), headers=_headers()
+                url,
+                files={_REQ_MESSAGE_FIELD: (None, message)},
+                headers={
+                    "Accept": "*/*",
+                    "User-Agent": "PostmanRuntime-ApipostRuntime/1.1.0",
+                },
             )
             response.raise_for_status()
             data = response.json()

@@ -542,10 +542,11 @@ class VisionModelConfig(BaseModel):
 
     When the active model does not support multimodal input, the agent loop
     automatically falls back to this vision model to describe images.
+    The API key is the active profile credential, resolved on every call, so
+    an expired key is replaced without restarting the process.
     """
 
     model: str = ""
-    api_key: str = ""
     base_url: str = ""
 
     @classmethod
@@ -553,14 +554,13 @@ class VisionModelConfig(BaseModel):
         """Load vision model config from environment variables."""
         return cls(
             model=os.environ.get("OPENHARNESS_VISION_MODEL", "").strip(),
-            api_key=os.environ.get("OPENHARNESS_VISION_API_KEY", "").strip(),
             base_url=os.environ.get("OPENHARNESS_VISION_BASE_URL", "").strip(),
         )
 
     @property
     def is_configured(self) -> bool:
-        """Return True when both model and api_key are set."""
-        return bool(self.model and self.api_key)
+        """Return True when a vision model is set."""
+        return bool(self.model)
 
 
 class Settings(BaseModel):

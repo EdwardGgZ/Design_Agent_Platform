@@ -193,9 +193,9 @@ async def test_execute_with_image_path(tmp_path: Path) -> None:
         metadata={
             "vision_model_config": {
                 "model": "gpt-4o",
-                "api_key": "test-key",
                 "base_url": "",
-            }
+            },
+            "vision_api_key_resolver": lambda: "test-key",
         },
     )
     result = await tool.execute(
@@ -205,6 +205,36 @@ async def test_execute_with_image_path(tmp_path: Path) -> None:
     # Should fail at API call (not at file reading), since the API key is fake
     assert result.is_error
     assert "vision model error" in result.output
+
+
+@pytest.mark.asyncio
+async def test_vision_key_resolved_per_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """每次调用重新解析凭据，任务中途 Key 轮换后立即生效。"""
+    seen: list[str] = []
+
+    async def fake_call(**kwargs: object) -> str:
+        seen.append(str(kwargs["api_key"]))
+        return "description"
+
+    monkeypatch.setattr(ImageToTextTool, "_call_vision_model", staticmethod(fake_call))
+    keys = iter(["old-key", "new-key"])
+    context = ToolExecutionContext(
+        cwd=tmp_path,
+        metadata={
+            "vision_model_config": {"model": "gpt-4o", "base_url": ""},
+            "vision_api_key_resolver": lambda: next(keys),
+        },
+    )
+    tool = ImageToTextTool()
+    image = ImageToTextToolInput(image_data="iVBORw0KGgo=")
+
+    first = await tool.execute(image, context)
+    second = await tool.execute(image, context)
+
+    assert not first.is_error and not second.is_error
+    assert seen == ["old-key", "new-key"]
 
 
 @pytest.mark.asyncio
@@ -224,38 +254,33 @@ class TestVisionModelConfig:
     def test_default_empty(self) -> None:
         cfg = VisionModelConfig()
         assert cfg.model == ""
-        assert cfg.api_key == ""
         assert cfg.base_url == ""
         assert not cfg.is_configured
 
     def test_configured(self) -> None:
         cfg = VisionModelConfig(
             model="gpt-4o",
-            api_key="sk-test",
             base_url="https://api.openai.com/v1",
         )
         assert cfg.is_configured
         assert cfg.model == "gpt-4o"
-        assert cfg.api_key == "sk-test"
+        assert cfg.base_url == "https://api.openai.com/v1"
 
-    def test_partial_not_configured(self) -> None:
+    def test_model_without_base_url_is_configured(self) -> None:
         cfg = VisionModelConfig(model="gpt-4o")
-        assert not cfg.is_configured
+        assert cfg.is_configured
 
     def test_from_env(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("OPENHARNESS_VISION_MODEL", "gpt-4o")
-        monkeypatch.setenv("OPENHARNESS_VISION_API_KEY", "sk-env-key")
         monkeypatch.setenv("OPENHARNESS_VISION_BASE_URL", "https://api.example.com/v1")
 
         cfg = VisionModelConfig.from_env()
         assert cfg.model == "gpt-4o"
-        assert cfg.api_key == "sk-env-key"
         assert cfg.base_url == "https://api.example.com/v1"
         assert cfg.is_configured
 
-    def test_from_env_partial(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setenv("OPENHARNESS_VISION_MODEL", "gpt-4o")
-        monkeypatch.delenv("OPENHARNESS_VISION_API_KEY", raising=False)
+    def test_from_env_without_model(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv("OPENHARNESS_VISION_MODEL", raising=False)
 
         cfg = VisionModelConfig.from_env()
         assert not cfg.is_configured

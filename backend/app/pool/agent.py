@@ -1536,12 +1536,11 @@ def _write_oh_settings(
 
     # 多模态 vision 模型：写进 settings.json 的 vision 块（oh 的正式字段），
     # 值来自 .env 的 VISION_*，由 manager 注入为 OPENHARNESS_VISION_*。
+    # api_key 不单独写入：oh 每次调用实时读取主模型当前凭据，支持任务中途轮换。
     vision_model = (os.getenv("OPENHARNESS_VISION_MODEL") or "").strip()
-    vision_api_key = (os.getenv("OPENHARNESS_VISION_API_KEY") or "").strip()
-    if vision_model and vision_api_key:
+    if vision_model:
         cfg["vision"] = {
             "model": vision_model,
-            "api_key": vision_api_key,
             "base_url": (os.getenv("OPENHARNESS_VISION_BASE_URL") or "").strip().rstrip("/"),
         }
     else:

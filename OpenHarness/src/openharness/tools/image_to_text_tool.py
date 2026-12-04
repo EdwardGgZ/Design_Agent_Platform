@@ -11,7 +11,7 @@ from __future__ import annotations
 import base64
 import logging
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from pydantic import BaseModel, Field
 
@@ -87,21 +87,41 @@ class ImageToTextTool(BaseTool):
             vision_config = {}
 
         model = vision_config.get("model", "")
-        api_key = vision_config.get("api_key", "")
         base_url = vision_config.get("base_url", "")
 
-        if not model or not api_key:
+        if not model:
             log.warning(
                 "image_to_text: vision model not configured. "
-                "Set vision.model and vision.api_key in settings."
+                "Set vision.model in settings."
             )
             return ToolResult(
                 output=(
                     "image_to_text failed: vision model is not configured. "
-                    "Please set vision.model and vision.api_key in your settings, "
-                    "or configure the OPENHARNESS_VISION_MODEL and "
-                    "OPENHARNESS_VISION_API_KEY environment variables."
+                    "Please set vision.model in your settings, "
+                    "or configure the OPENHARNESS_VISION_MODEL environment variable."
                 ),
+                is_error=True,
+            )
+
+        # Resolve the active profile credential on every call, matching the
+        # main model client, so an expired key is replaced without a restart.
+        api_key_resolver = context.metadata.get("vision_api_key_resolver")
+        if not callable(api_key_resolver):
+            return ToolResult(
+                output="image_to_text failed: no API key resolver for the vision model.",
+                is_error=True,
+            )
+        try:
+            api_key = cast(str, api_key_resolver())
+        except Exception as exc:
+            log.exception("image_to_text: failed to resolve API key for vision model")
+            return ToolResult(
+                output=f"image_to_text failed: cannot resolve API key: {exc}",
+                is_error=True,
+            )
+        if not api_key:
+            return ToolResult(
+                output="image_to_text failed: no API key available for the vision model.",
                 is_error=True,
             )
 

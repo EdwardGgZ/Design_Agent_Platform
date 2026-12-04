@@ -354,11 +354,6 @@ class WarmPool:
         vision_env = {
             "OPENHARNESS_VISION_MODEL": settings.vision_model,
             "OPENHARNESS_VISION_BASE_URL": settings.vision_base_url,
-            "OPENHARNESS_VISION_API_KEY": (
-                settings.vision_api_key.get_secret_value()
-                if settings.vision_api_key
-                else ""
-            ),
         }
         for key, value in vision_env.items():
             if value:

@@ -93,28 +93,22 @@ def _resolve_image_generation_config(settings) -> dict[str, str]:
 def _resolve_vision_config(settings) -> dict[str, str]:
     """Resolve the vision model configuration from settings or environment.
 
-    Priority: settings.vision fields > environment variables > empty.
+    Priority: settings.vision fields > environment variables. The API key is
+    deliberately absent: the tool resolves the active profile credential on
+    every call, just like the main model client does.
     """
     from openharness.config.settings import VisionModelConfig
 
     cfg = settings.vision
-    if cfg.is_configured:
-        return {
-            "model": cfg.model,
-            "api_key": cfg.api_key,
-            "base_url": cfg.base_url,
-        }
+    if not cfg.model:
+        cfg = VisionModelConfig.from_env()
+    if not cfg.model:
+        return {}
 
-    # Fall back to environment variables
-    env_cfg = VisionModelConfig.from_env()
-    if env_cfg.is_configured:
-        return {
-            "model": env_cfg.model,
-            "api_key": env_cfg.api_key,
-            "base_url": env_cfg.base_url,
-        }
-
-    return {}
+    return {
+        "model": cfg.model,
+        "base_url": cfg.base_url,
+    }
 
 
 @dataclass
@@ -426,6 +420,7 @@ async def build_runtime(
             "session_id": session_id,
             "edit_approval_prompt": edit_approval_prompt,
             "vision_model_config": _resolve_vision_config(settings),
+            "vision_api_key_resolver": lambda: settings.resolve_auth().value,
             "image_generation_config": _resolve_image_generation_config(settings),
             **restored_metadata,
         },

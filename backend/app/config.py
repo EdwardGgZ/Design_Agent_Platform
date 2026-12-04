@@ -85,7 +85,6 @@ class Settings(BaseSettings):
     # 默认关闭；只有配置 API_KEY_SERVICE_URL 且显式打开开关才启动拉取任务。
     apikey_hot_update_enabled: bool = False
     apikey_service_url: str = ""
-    apikey_auth_token: SecretStr | None = None
     # 手动刷新/状态接口的令牌；留空 = 内网开放（沿用模型配置接口的约定）
     apikey_admin_token: str = ""
     # 成功拉取后的刷新间隔 / 失败后的起始重试间隔（秒，失败指数退避）
@@ -291,10 +290,10 @@ class Settings(BaseSettings):
 
     # 多模态 vision 模型（图片解析）。平台级旁路配置，与 MODELS、前端模型
     # 选择无关，也不下发前端。主模型不能读图时由它把图片转成文字。
-    # 由 manager 注入池容器 Env，最终写入容器 settings.json 的 vision 块。
+    # 由 manager 注入池容器 Env，最终写入容器 settings.json 的 vision 块；
+    # api_key 不单独配置，oh 每次调用实时读取主模型当前凭据。
     vision_model: str = ""
     vision_base_url: str = ""
-    vision_api_key: SecretStr | None = None
 
     # --- CORS ---
     cors_origins: str = ""
