@@ -7,19 +7,22 @@
 
 FROM design-agent-platform:latest
 
-ENV DEBIAN_FRONTEND=noninteractive \
-    PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple \
-    PIP_DEFAULT_TIMEOUT=60 \
-    PIP_RETRIES=5
+ENV DEBIAN_FRONTEND=noninteractive
 
 COPY OpenHarness /opt/openharness-src
 
-# --no-deps：依赖未变，避免重新解析/下载全部包；build isolation 会临时拉 hatchling。
-RUN /opt/venv/bin/pip install --no-cache-dir --no-deps --force-reinstall /opt/openharness-src \
+# 基础镜像已装好运行依赖；pip install 的 PEP 517 隔离构建需联网拉 hatchling，
+# 内网构建不可用。直接覆盖 venv 中已安装的 openharness 源码即可。
+RUN OH_DIR="$(/opt/venv/bin/python -c 'import pathlib, openharness; print(pathlib.Path(openharness.__file__).parent)')" \
+    && cp -a /opt/openharness-src/src/openharness/. "$OH_DIR"/ \
+    && find "$OH_DIR" -type d -name __pycache__ -prune -exec rm -rf {} + \
+    && rm -rf /opt/openharness-src \
     && ln -sf /opt/venv/bin/oh /usr/local/bin/oh \
     && /opt/venv/bin/python -c "import inspect; \
 from openharness.api.client import AnthropicApiClient; \
 from openharness.api.openai_client import OpenAICompatibleClient; \
+from openharness.config.settings import VisionModelConfig; \
 assert 'api_key_resolver' in inspect.signature(AnthropicApiClient.__init__).parameters; \
 assert 'api_key_resolver' in inspect.signature(OpenAICompatibleClient.__init__).parameters; \
+assert 'api_key' not in VisionModelConfig.model_fields; \
 print('OpenHarness API key hot-reload verified')"
