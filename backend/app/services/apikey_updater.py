@@ -80,9 +80,9 @@ async def fetch_api_key() -> str | None:
         if str(rsp_head.get("TRAN_SUCCESS", "1")) != "1":
             logger.error("API Key 服务返回失败: %s", rsp_head)
             return None
-        key = ((data.get("RSP_BODY") or {}).get("result") or {}).get("apikey")
+        key = ((data.get("RSP_BODY") or {}).get("result") or {}).get("apiKey")
         if not key:
-            logger.error("API Key 服务响应缺少 apikey 字段")
+            logger.error("API Key 服务响应缺少 apiKey 字段")
             return None
         return str(key)
     except Exception as exc:
