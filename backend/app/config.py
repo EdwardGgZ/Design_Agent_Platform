@@ -10,7 +10,7 @@ from typing import Any, Iterable
 
 import logging
 
-from pydantic import BaseModel, Field, SecretStr, field_validator
+from pydantic import AliasChoices, BaseModel, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 logger = logging.getLogger(__name__)
@@ -86,17 +86,19 @@ class Settings(BaseSettings):
 
     # ── API Key 热更新（内网统一 Key 服务，策略对齐 PPT-Agent）──
     # 默认关闭；只有配置 API_KEY_SERVICE_URL 且显式打开开关才启动拉取任务。
-    apikey_hot_update_enabled: bool = False
-    apikey_service_url: str = ""
+    # 注意：docker-compose.yml / .env.example 使用带下划线的 API_KEY_*，
+    # 此处用 AliasChoices 同时兼容 API_KEY_*、APIKEY_* 与字段名本身。
+    apikey_hot_update_enabled: bool = Field(default=False, validation_alias=AliasChoices("API_KEY_HOT_UPDATE_ENABLED", "APIKEY_HOT_UPDATE_ENABLED", "apikey_hot_update_enabled"))
+    apikey_service_url: str = Field(default="", validation_alias=AliasChoices("API_KEY_SERVICE_URL", "APIKEY_SERVICE_URL", "apikey_service_url"))
     # 手动刷新/状态接口的令牌；留空 = 内网开放（沿用模型配置接口的约定）
-    apikey_admin_token: str = ""
+    apikey_admin_token: str = Field(default="", validation_alias=AliasChoices("API_KEY_ADMIN_TOKEN", "APIKEY_ADMIN_TOKEN", "apikey_admin_token"))
     # 成功拉取后的刷新间隔 / 失败后的起始重试间隔（秒，失败指数退避）
-    apikey_update_interval: int = 1500
-    apikey_retry_interval: int = 60
+    apikey_update_interval: int = Field(default=1500, validation_alias=AliasChoices("API_KEY_UPDATE_INTERVAL", "APIKEY_UPDATE_INTERVAL", "apikey_update_interval"))
+    apikey_retry_interval: int = Field(default=60, validation_alias=AliasChoices("API_KEY_RETRY_INTERVAL", "APIKEY_RETRY_INTERVAL", "apikey_retry_interval"))
     # 拉取角色：单实例部署默认本机拉取；多实例时只让一台设为 true
-    apikey_primary: bool = True
+    apikey_primary: bool = Field(default=True, validation_alias=AliasChoices("API_KEY_PRIMARY", "APIKEY_PRIMARY", "apikey_primary"))
     # 目标模型名（逗号分隔，支持 MODELS 里的逗号分组名）；空 = 全部模型
-    apikey_models: str = ""
+    apikey_models: str = Field(default="", validation_alias=AliasChoices("API_KEY_MODELS", "APIKEY_MODELS", "apikey_models"))
 
     # ── 会话生命周期 ──
     # 零 WebSocket 连接后的重连宽限期（秒），超时后驱逐到 COLD。

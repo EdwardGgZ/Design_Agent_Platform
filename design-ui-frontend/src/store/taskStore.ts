@@ -90,6 +90,15 @@ export const useTaskStore = create<TaskState>((set, get) => ({
         (!input.taskId || task.id === input.taskId),
     );
     if (!running) return;
+    // 无产物的 completed 轮次（如模型受限中途停住）：直接移除进行中记录，
+    // 不记入任务中心历史、不亮未读角标、不弹提醒浮层（仅在对话区提示）。
+    if (input.status === 'completed' && !input.hasArtifact) {
+      set({
+        tasks: get().tasks.filter((item) => item.id !== running.id),
+        popupId: get().popupId === running.id ? null : get().popupId,
+      });
+      return;
+    }
     const task: TaskItem = {
       ...running,
       turnIndex: input.turnIndex ?? running.turnIndex,
@@ -101,7 +110,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
     };
     set({
       tasks: [task, ...get().tasks.filter((item) => item.id !== running.id)],
-      popupId: input.status === 'completed' ? task.id : get().popupId,
+      popupId: input.status === 'completed' && Boolean(input.hasArtifact) ? task.id : get().popupId,
     });
   },
 

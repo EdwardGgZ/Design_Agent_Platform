@@ -292,6 +292,9 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
             hasArtifact: frame.has_artifact ?? false,
             filename: frame.filename ?? null,
           });
+          if (!frame.interrupted && !(frame.has_artifact ?? false)) {
+            conv.addSystemMessage(sid, 'warning', '模型受限，请输入「继续」');
+          }
           useWsStore.getState().setLastTurnIndex(sid, frame.turn_index);
           // 轮次计数同步到会话卡片
           // 本轮结束：移除本轮已随 submit 注入的需求文档，附件不再残留在输入框

@@ -127,6 +127,8 @@ export function useConversation(sessionId: string | null): UseConversationResult
           store.clearConsumedDocs(sessionId);
           if (turn.error_message) {
             store.addSystemMessage(sessionId, 'error', turn.error_message);
+          } else if (turn.status === 'completed' && !(turn.has_artifact ?? false)) {
+            store.addSystemMessage(sessionId, 'warning', '模型受限，请输入「继续」');
           }
         })
         .catch(async (err: unknown) => {
