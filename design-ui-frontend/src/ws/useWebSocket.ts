@@ -292,7 +292,17 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
             hasArtifact: frame.has_artifact ?? false,
             filename: frame.filename ?? null,
           });
-          if (!frame.interrupted && !(frame.has_artifact ?? false)) {
+          const turnMessages = (
+            useConversationStore.getState().conversations[sid]?.messages ?? []
+          ).filter((m) => m.turnIndex === frame.turn_index);
+          const usedToolsThisTurn = turnMessages.some((m) => m.kind === 'tool');
+          const askedQuestionThisTurn = turnMessages.some((m) => m.kind === 'question');
+          if (
+            !frame.interrupted &&
+            !(frame.has_artifact ?? false) &&
+            usedToolsThisTurn &&
+            !askedQuestionThisTurn
+          ) {
             conv.addSystemMessage(sid, 'warning', '模型受限，请输入「继续」');
           }
           useWsStore.getState().setLastTurnIndex(sid, frame.turn_index);

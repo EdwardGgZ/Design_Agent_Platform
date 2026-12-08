@@ -556,7 +556,7 @@ async def session_ws(
                     if source_error:
                         await _send_json(ws, {"type": "error", "message": source_error})
                         continue
-                if files and live is not None:
+                if files and live is not None and not text.lstrip().startswith("/"):
                     # 目录名恒为 derive 快照 id（与容器内副本同名），不看当前
                     # 是否占用槽位；归位后再注入，否则源文件找不到会被静默跳过。
                     await resolve_req_dir(live)

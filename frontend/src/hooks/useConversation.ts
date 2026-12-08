@@ -68,15 +68,21 @@ export function useConversation(sessionId: string | null): UseConversationResult
           permission_policy: permissionMode,
         });
       }
-      // 已上传需求文档（read-document 解析后注入 agent）
-      const files = useConversationStore
-        .getState()
-        .conversations[sessionId]?.uploadedDocs.map((d) => d.path) ?? [];
+      const isModelCmd = isModelSwitchCommand(text);
+      // 已上传需求文档（read-document 解析后注入 agent）；/model 切换命令不携带附件、
+      // 也不标记为已消费，避免切模型时把附件拼进命令触发 AI 读文件或误清空附件栏。
+      const files = isModelCmd
+        ? []
+        : (useConversationStore
+            .getState()
+            .conversations[sessionId]?.uploadedDocs.map((d) => d.path) ?? []);
       // 记录本轮已消费的文档：轮次结束后据此从输入框移除附件
       // （轮次执行中上传的文档不在本轮 files 内，保留到下一轮）
-      useConversationStore.getState().markTurnFiles(sessionId, files);
-      if (ws.submit(text, permissionMode, files)) {
-        if (!isModelSwitchCommand(text)) useTaskStore.getState().startTask(sessionId);
+      if (!isModelCmd) {
+        useConversationStore.getState().markTurnFiles(sessionId, files);
+      }
+      if (ws.submit(text, permissionMode, isModelCmd ? undefined : files)) {
+        if (!isModelCmd) useTaskStore.getState().startTask(sessionId);
         return true;
       }
 
@@ -125,9 +131,19 @@ export function useConversation(sessionId: string | null): UseConversationResult
           useWsStore.getState().setLastTurnIndex(sessionId, turn.turn_index);
           // 本轮结束：移除已消费的需求文档（与 WS turn_complete 路径一致）
           store.clearConsumedDocs(sessionId);
+          const turnMessages = (
+            store.conversations[sessionId]?.messages ?? []
+          ).filter((m) => m.turnIndex === turn.turn_index);
+          const usedToolsThisTurn = turnMessages.some((m) => m.kind === 'tool');
+          const askedQuestionThisTurn = turnMessages.some((m) => m.kind === 'question');
           if (turn.error_message) {
             store.addSystemMessage(sessionId, 'error', turn.error_message);
-          } else if (turn.status === 'completed' && !(turn.has_artifact ?? false)) {
+          } else if (
+            turn.status === 'completed' &&
+            !(turn.has_artifact ?? false) &&
+            usedToolsThisTurn &&
+            !askedQuestionThisTurn
+          ) {
             store.addSystemMessage(sessionId, 'warning', '模型受限，请输入「继续」');
           }
         })
