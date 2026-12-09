@@ -1257,7 +1257,11 @@ class TurnHandler:
                                 str(live.sid), "warning",
                                 f"[turn] 提交前丢弃残留事件 {dropped} 条（轮次={turn_index}）",
                             )
-                    image_attachments = self._build_images(images or []) or None
+                    image_attachments = (
+                        await asyncio.to_thread(self._build_images, images)
+                        if images
+                        else None
+                    ) or None
                     await self._submit_oh_line(live, submit_text, kind="user", images=image_attachments)
                     log.info(
                         "轮次已提交 (sid=%s 轮次=%d 字符数=%d line_seq=%d recovery=%s)",
@@ -1702,7 +1706,7 @@ class TurnHandler:
                                 if session_busy_retries <= 1:
                                     await asyncio.sleep(0.2)
                                     await self._submit_oh_line(
-                                        live, submit_text, kind="user", images=images
+                                        live, submit_text, kind="user", images=image_attachments
                                     )
                                     continue
                                 msg = "会话状态已重置，请重试"
