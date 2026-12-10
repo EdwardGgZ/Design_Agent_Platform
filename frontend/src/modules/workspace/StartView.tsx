@@ -161,7 +161,7 @@ export function StartView({
                   <UploadButton
                     onPickFile={onPickFile}
                     role="requirement"
-                    label="上传文件"
+                    label="上传需求文件"
                     tipLines={EDIT_DOC_UPLOAD_TIP_LINES}
                     disabled={disabled}
                   />
