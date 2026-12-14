@@ -72,7 +72,11 @@ from app.core.document_parser import (
 )
 from app.core.mhtml import MHTML_EXTS, MhtmlError, convert_mhtml
 from app.db import get_db
-from app.pool.requirement_docs import reconcile_requirement_docs, resolve_req_dir
+from app.pool.requirement_docs import (
+    reconcile_requirement_docs,
+    resolve_req_dir,
+    resolve_req_dir_with_heal,
+)
 from app.deps import GuipUserInfo, get_guip_user_info
 from app.db.models import (
     Conversation,
@@ -917,7 +921,9 @@ async def submit_turn_rest(
     # 也该放行（第一轮传的页面仍是改造对象），所以按目录累计口径判。
     # 斜杠命令已在上面被 409 拦掉；生成会话不解析目录，避免每轮多做一次归位。
     if is_edit_session(live.session_type):
-        source_error = edit_source_error(await resolve_req_dir(live), live.session_type)
+        source_error = edit_source_error(
+            await resolve_req_dir_with_heal(live), live.session_type
+        )
         if source_error:
             raise HTTPException(status_code=400, detail=source_error)
     if body.files:

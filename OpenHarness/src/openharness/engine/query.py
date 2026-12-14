@@ -601,6 +601,7 @@ async def _preprocess_images_in_messages(
         tool_input_data: dict[str, object] = {
             "image_data": block.data,
             "media_type": block.media_type,
+            "max_tokens": 4096,
             "prompt": "Describe this image in detail, including any text, "
                       "UI elements, code, diagrams, or visual information present.",
         }

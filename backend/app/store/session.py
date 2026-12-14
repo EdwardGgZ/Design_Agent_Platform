@@ -50,6 +50,7 @@ from app.core.document_parser import (
     adopt_legacy_req_dir,
     collect_all_tar,
     extract_all_tar,
+    requirement_dir,
 )
 from app.plugins.registry import get_skill_archiver
 
@@ -460,9 +461,10 @@ class SessionStore:
     ) -> None:
         """打包 backend 权威目录的需求文档（源文件 + Agent 解析 .md）上传。"""
         module = _module_for(session_type)
-        # 目录名恒为 derive 快照 id（与容器侧存档同源）；打包前先归位历史
-        # uuid 目录里的文件，否则存档漏掉它们、会话恢复后文件凭空消失。
-        req_dir = adopt_legacy_req_dir(self._workspace_root / module / sid)
+        # sid 已是 derive 快照 id（与 upload_doc / resolve_req_dir 同源），
+        # 直接定位 requirement-docs/{sid}，不可再传进 adopt_legacy_req_dir
+        # 做二次 derive 哈希（否则会把 {uuid}-{h1} 搬走成 {uuid}-{h1}-{h2}）。
+        req_dir = self._workspace_root / module / REQ_DIR_NAME / sid
         if not req_dir.is_dir() or not any(req_dir.iterdir()):
             return
         try:
@@ -483,8 +485,11 @@ class SessionStore:
         self, *, login_name: str, sid: str, module: str, workspace_dir: Path,
     ) -> bool:
         """把 requirement-docs.tar.gz 恢复到 backend 权威目录（与项目一起恢复）。"""
-        # 恢复落点与存档读取同一命名（derive）；先归位历史目录再解压覆盖。
-        req_dir = adopt_legacy_req_dir(workspace_dir)
+        # 显式指定 target=requirement-docs/{sid}，避免 workspace_dir 默认落到
+        # {module}/{sid} 时被 adopt_legacy_req_dir 二次 derive 哈希。
+        req_dir = adopt_legacy_req_dir(
+            workspace_dir, target=requirement_dir(workspace_dir, session_id=sid),
+        )
         candidates = [
             f"{login_name}/{module}/{sid}/requirement-docs.tar.gz",
             f"{login_name}/{sid}/requirement-docs.tar.gz",  # 旧格式

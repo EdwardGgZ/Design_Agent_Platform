@@ -964,6 +964,7 @@ export function ModuleWorkspacePage() {
               sid={sid}
               role="requirement"
               label="上传需求文件"
+              className="btn-upload-blue"
               tipLines={EDIT_DOC_UPLOAD_TIP_LINES}
               disabled={conversation?.turnActive || readonly}
             />

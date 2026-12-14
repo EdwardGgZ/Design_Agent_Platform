@@ -1262,7 +1262,14 @@ class TurnHandler:
                         if images
                         else None
                     ) or None
-                    await self._submit_oh_line(live, submit_text, kind="user", images=image_attachments)
+                    # OpenHarness 纯文本回退会把 ImageBlock 替换成 TextBlock 并用 "".join 拼接；
+                    # 有图时在末尾补空行，避免用户文字与 [Image description via ...] 粘连在同一行。
+                    submit_payload = (
+                        f"{submit_text.rstrip()}\n\n"
+                        if image_attachments and submit_text
+                        else submit_text
+                    )
+                    await self._submit_oh_line(live, submit_payload, kind="user", images=image_attachments)
                     log.info(
                         "轮次已提交 (sid=%s 轮次=%d 字符数=%d line_seq=%d recovery=%s)",
                         live.sid, turn_index, len(submit_text), live._line_seq,
@@ -1706,7 +1713,7 @@ class TurnHandler:
                                 if session_busy_retries <= 1:
                                     await asyncio.sleep(0.2)
                                     await self._submit_oh_line(
-                                        live, submit_text, kind="user", images=image_attachments
+                                        live, submit_payload, kind="user", images=image_attachments
                                     )
                                     continue
                                 msg = "会话状态已重置，请重试"

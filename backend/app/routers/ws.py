@@ -46,7 +46,11 @@ from app.pool.admission import (
     QueueTimeoutError,
     LoginQuotaExceeded,
 )
-from app.pool.requirement_docs import reconcile_requirement_docs, resolve_req_dir
+from app.pool.requirement_docs import (
+    reconcile_requirement_docs,
+    resolve_req_dir,
+    resolve_req_dir_with_heal,
+)
 from app.session.supervisor import CapacityFullError, SessionNotFound, get_supervisor
 from app.session.lifecycle import SessionState
 from app.runtime.factory import BackendProcessError, BACKEND_START_FAILED_CODE
@@ -551,7 +555,7 @@ async def session_ws(
                     and not text.lstrip().startswith("/")
                 ):
                     source_error = edit_source_error(
-                        await resolve_req_dir(live), live.session_type
+                        await resolve_req_dir_with_heal(live), live.session_type
                     )
                     if source_error:
                         await _send_json(ws, {"type": "error", "message": source_error})

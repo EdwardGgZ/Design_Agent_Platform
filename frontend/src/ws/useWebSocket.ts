@@ -295,15 +295,35 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
           const turnMessages = (
             useConversationStore.getState().conversations[sid]?.messages ?? []
           ).filter((m) => m.turnIndex === frame.turn_index);
-          const usedToolsThisTurn = turnMessages.some((m) => m.kind === 'tool');
+          // 仅调过生成/写入类工具却未产出页面时才提示继续；纯识图/读文件/解析文档等只读轮次不误报
+          const usedBuildToolsThisTurn = turnMessages.some((m) => {
+            if (m.kind !== 'tool') return false;
+            const name = m.toolCall.toolName;
+            if (name === 'skill') {
+              const skillName = String(m.toolCall.input?.name ?? m.toolCall.input?.skill ?? '');
+              return skillName !== 'read-document';
+            }
+            return (
+              name === 'write' ||
+              name === 'write_file' ||
+              name === 'edit' ||
+              name === 'edit_file' ||
+              name === 'bash' ||
+              name === 'agent'
+            );
+          });
           const askedQuestionThisTurn = turnMessages.some((m) => m.kind === 'question');
           if (
             !frame.interrupted &&
             !(frame.has_artifact ?? false) &&
-            usedToolsThisTurn &&
+            usedBuildToolsThisTurn &&
             !askedQuestionThisTurn
           ) {
-            conv.addSystemMessage(sid, 'warning', '模型受限，请输入「继续」');
+            conv.addSystemMessage(
+              sid,
+              'warning',
+              '本轮未生成页面产物，如需继续生成请输入「继续」',
+            );
           }
           useWsStore.getState().setLastTurnIndex(sid, frame.turn_index);
           // 轮次计数同步到会话卡片

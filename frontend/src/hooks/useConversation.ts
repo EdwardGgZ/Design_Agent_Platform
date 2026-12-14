@@ -134,17 +134,36 @@ export function useConversation(sessionId: string | null): UseConversationResult
           const turnMessages = (
             store.conversations[sessionId]?.messages ?? []
           ).filter((m) => m.turnIndex === turn.turn_index);
-          const usedToolsThisTurn = turnMessages.some((m) => m.kind === 'tool');
+          const usedBuildToolsThisTurn = turnMessages.some((m) => {
+            if (m.kind !== 'tool') return false;
+            const name = m.toolCall.toolName;
+            if (name === 'skill') {
+              const skillName = String(m.toolCall.input?.name ?? m.toolCall.input?.skill ?? '');
+              return skillName !== 'read-document';
+            }
+            return (
+              name === 'write' ||
+              name === 'write_file' ||
+              name === 'edit' ||
+              name === 'edit_file' ||
+              name === 'bash' ||
+              name === 'agent'
+            );
+          });
           const askedQuestionThisTurn = turnMessages.some((m) => m.kind === 'question');
           if (turn.error_message) {
             store.addSystemMessage(sessionId, 'error', turn.error_message);
           } else if (
             turn.status === 'completed' &&
             !(turn.has_artifact ?? false) &&
-            usedToolsThisTurn &&
+            usedBuildToolsThisTurn &&
             !askedQuestionThisTurn
           ) {
-            store.addSystemMessage(sessionId, 'warning', '模型受限，请输入「继续」');
+            store.addSystemMessage(
+              sessionId,
+              'warning',
+              '本轮未生成页面产物，如需继续生成请输入「继续」',
+            );
           }
         })
         .catch(async (err: unknown) => {

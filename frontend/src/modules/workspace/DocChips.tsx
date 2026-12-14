@@ -170,16 +170,19 @@ export function UploadButton({
   role = 'requirement',
   label = '上传文件',
   tipLines = UPLOAD_TIP_LINES,
+  className,
 }: {
   sid?: string | null;
   onPickFile?: (file: File, role: UploadRole) => void;
   disabled?: boolean;
   /** 上传角色：source = 待改造的页面本身，requirement = 需求资料（默认）。 */
   role?: UploadRole;
-  /** 按钮文字：编辑专区传「上传已有页面」/「上传文件」，生成专区省略走默认。 */
+  /** 按钮文字：编辑专区传「上传已有页面」/「上传需求文件」，生成专区省略走默认。 */
   label?: string;
   /** 悬停须知：按角色传对应那份文案。 */
   tipLines?: readonly string[];
+  /** 额外样式类（如编辑专区「上传需求文件」传 btn-upload-blue）。 */
+  className?: string;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
@@ -322,7 +325,7 @@ export function UploadButton({
           />
           <button
             type="button"
-            className="btn-toolbar btn-upload"
+            className={className ? `btn-toolbar btn-upload ${className}` : 'btn-toolbar btn-upload'}
             onClick={() => {
               if (isSource) setSourceModalOpen(true);
               else inputRef.current?.click();
