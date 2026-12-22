@@ -777,7 +777,12 @@ def _get_skip_patterns() -> set[str]:
 def _build_control_app() -> FastAPI:
     """构建容器内控制 API 应用。"""
 
-    app = FastAPI(title="Pool Agent")
+    app = FastAPI(
+        title="Pool Agent",
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
 
     @app.get("/health")
     async def _health():
@@ -1190,7 +1195,12 @@ def _build_control_app() -> FastAPI:
 def _build_ws_app() -> FastAPI:
     """构建 WS 桥接应用：将 oh 的 stdin/stdout 转发到外部 WS 客户端。"""
 
-    app = FastAPI(title="Pool Agent WS")
+    app = FastAPI(
+        title="Pool Agent WS",
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
 
     @app.websocket("/ws")
     async def ws_endpoint(ws: WebSocket):

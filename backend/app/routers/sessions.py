@@ -794,7 +794,11 @@ async def get_session_logs(
         conversation_id = uuid.UUID(sid.split(":", 1)[0])
     except ValueError:
         raise HTTPException(status_code=400, detail="会话 ID 或任务 ID 格式不正确")
-    await _load_owned(conversation_id, db, user.login_name)
+    # 保留上方 get_guip_user_info 鉴权（仍需携带 X-User-Login-Name），
+    # 但放开跨用户归属限制，便于运维/排查人员用固定账号按任务 ID 查询日志。
+    conv = await db.get(Conversation, conversation_id)
+    if conv is None:
+        raise HTTPException(status_code=404, detail="会话未找到")
     try:
         page = await run_in_threadpool(
             read_session_log,

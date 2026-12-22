@@ -409,12 +409,10 @@ class WarmPool:
         # 控制端口同步（见 app.pool.requirement_docs）。
         container_config["HostConfig"]["Binds"] = binds
 
+        # 池容器控制端口与 WS 端口均仅通过 Docker 内部网络（container_name）
+        # 与 backend 通信，禁止通过 PortBindings 暴露到宿主机 0.0.0.0，避免被外部扫描直连。
         container_config.setdefault("ExposedPorts", {})
         container_config["ExposedPorts"][f"{slot.ws_port}/tcp"] = {}
-        container_config["HostConfig"].setdefault("PortBindings", {})
-        container_config["HostConfig"]["PortBindings"][f"{slot.ws_port}/tcp"] = [
-            {"HostPort": str(slot.ws_port)}
-        ]
 
         try:
             c = await self._docker.containers.create(config=container_config, name=slot.container_name)  # type: ignore[union-attr]
