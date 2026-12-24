@@ -774,6 +774,11 @@ class TurnHandler:
                         live.sid, old_name, name,
                         "" if drained else "（命令回显排空超时，可能存在残留帧）",
                     )
+                    await log_stream.log_event(
+                        str(live.sid), "info",
+                        f"[model] switched {old_name} -> {name} "
+                        f"(path=same_gateway, drained={drained})",
+                    )
                     # 不重建进程：仅回投静默确认帧校正下拉显示态。
                     yield {"type": "model_switched", "model": name}
                     return
@@ -807,6 +812,11 @@ class TurnHandler:
                     live.sid, old_name, name,
                     "" if drained else "（命令回显排空超时，可能存在残留帧）",
                 )
+                await log_stream.log_event(
+                    str(live.sid), "info",
+                    f"[model] switched {old_name} -> {name} "
+                    f"(path=rewrite_settings, drained={drained})",
+                )
                 yield {"type": "model_switched", "model": name}
                 return
             except Exception as exc:
@@ -836,12 +846,20 @@ class TurnHandler:
                     await self._release_warm_pool_if_needed(live)
                     await self.rehydrate(live, db=db)
                 await self._persist_status(live.sid, SessionStatus.LIVE)
+                await log_stream.log_event(
+                    str(live.sid), "info",
+                    f"[model] switched {old_name} -> {name} (path=rebuild)",
+                )
                 # 不投 system 回执：下拉已由前端乐观更新，仅回投静默确认帧
                 # model_switched 供前端校正显示态；失败路径才用 system 提示。
                 yield {"type": "model_switched", "model": name}
                 yield {"type": "session_ready"}
             except Exception as exc:
                 log.exception("模型切换重建失败 (sid=%s)", live.sid)
+                await log_stream.log_event(
+                    str(live.sid), "error",
+                    f"[model] switch rebuild failed {old_name} -> {name}: {exc}",
+                )
                 yield {
                     "type": "system",
                     "message": f"模型已保存为 {name}，但进程重建失败，请刷新页面重连",
@@ -1071,6 +1089,7 @@ class TurnHandler:
                 return
     
             loop = asyncio.get_running_loop()
+            turn_t0 = loop.time()
             deadline = loop.time() + settings.turn_timeout_seconds
             # 登记本轮消费任务：teardown 时据此 cancel/await，避免 adapter
             # 置空后事件泵继续解引用 live.adapter.events。
@@ -1270,6 +1289,8 @@ class TurnHandler:
                         else submit_text
                     )
                     await self._submit_oh_line(live, submit_payload, kind="user", images=image_attachments)
+                    turn_t0 = loop.time()
+                    tool_t0: dict[str, float] = {}
                     log.info(
                         "轮次已提交 (sid=%s 轮次=%d 字符数=%d line_seq=%d recovery=%s)",
                         live.sid, turn_index, len(submit_text), live._line_seq,
@@ -1401,7 +1422,8 @@ class TurnHandler:
                                 await live.process.kill_group()
                             await log_stream.log_event(
                                 str(live.sid), "error",
-                                f"[turn] 超时 轮次={turn_index} 超过 {settings.turn_timeout_seconds}秒 — 进程组已杀死",
+                                f"[turn] 超时 轮次={turn_index} 超过 {settings.turn_timeout_seconds}秒 "
+                                f"elapsed_ms={int((loop.time() - turn_t0) * 1000)} — 进程组已杀死",
                             )
                             # 主动中断落在本分支（异常收尾）：归为 INTERRUPTED 以保留
                             # recovered_context 供恢复接回。
@@ -1467,7 +1489,8 @@ class TurnHandler:
                             await self._handle_crash(live)
                             await log_stream.log_event(
                                 str(live.sid), "error",
-                                f"[turn] 轮次失败 轮次={turn_index}: 后端进程意外退出",
+                                f"[turn] 轮次失败 轮次={turn_index} "
+                                f"elapsed_ms={int((loop.time() - turn_t0) * 1000)}: 后端进程意外退出",
                             )
                             if finalize_result.status is TurnStatus.INTERRUPTED:
                                 # 主动中断后 oh 以 EOF 收尾（SIGINT 后未正常发
@@ -1527,7 +1550,14 @@ class TurnHandler:
                                     f"{_clip_text(''.join(delta_buf), _DELTA_LOG_CHARS)}",
                                 )
                                 delta_buf.clear()
-                            summary = _event_log_line(event)
+                            tool_elapsed_ms: int | None = None
+                            if event.type == "tool_started":
+                                tool_t0[event.tool_name or ""] = loop.time()
+                            elif event.type == "tool_completed":
+                                started = tool_t0.pop(event.tool_name or "", None)
+                                if started is not None:
+                                    tool_elapsed_ms = int((loop.time() - started) * 1000)
+                            summary = _event_log_line(event, elapsed_ms=tool_elapsed_ms)
                             if summary:
                                 await log_stream.log_event(
                                     str(live.sid), "info", summary,
@@ -1611,7 +1641,8 @@ class TurnHandler:
                             if turn_error_message is not None:
                                 await log_stream.log_event(
                                     str(live.sid), "error",
-                                    f"[turn] 失败 轮次={turn_index}: {turn_error_message}",
+                                    f"[turn] 失败 轮次={turn_index} "
+                                    f"elapsed_ms={int((loop.time() - turn_t0) * 1000)}: {turn_error_message}",
                                 )
                                 finalize_result = await self._finalize_turn(
                                     live, turn, db,
@@ -1667,7 +1698,8 @@ class TurnHandler:
                                     # 避免中断收尾的日志里混入假「已完成」。
                                     await log_stream.log_event(
                                         str(live.sid), "info",
-                                        f"[turn] 已完成 轮次={turn_index}",
+                                        f"[turn] 已完成 轮次={turn_index} "
+                                        f"elapsed_ms={int((loop.time() - turn_t0) * 1000)}",
                                     )
                                 yield {
                                     "type": "turn_complete", "turn_index": turn_index,
@@ -1775,7 +1807,8 @@ class TurnHandler:
                             self._note_model_error_event(live, msg)
                             await log_stream.log_event(
                                 str(live.sid), "error",
-                                f"[turn] 失败 轮次={turn_index}: {msg}"
+                                f"[turn] 失败 轮次={turn_index} "
+                                f"elapsed_ms={int((loop.time() - turn_t0) * 1000)}: {msg}"
                                 f"（失败行收尾={res}）",
                             )
                             if res == "timeout" and live.process:
@@ -1816,7 +1849,8 @@ class TurnHandler:
                 if finalize_result.status is TurnStatus.INTERRUPTED:
                     await log_stream.log_event(
                         str(live.sid), "warning",
-                        f"[turn] 已中断 轮次={turn_index}",
+                        f"[turn] 已中断 轮次={turn_index} "
+                        f"elapsed_ms={int((loop.time() - turn_t0) * 1000)}",
                     )
                 yield {
                     "type": "turn_complete", "turn_index": turn_index,
@@ -1833,7 +1867,8 @@ class TurnHandler:
                 log.warning("轮次 %s 桥接断开: %s", live.sid, exc)
                 await log_stream.log_event(
                     str(live.sid), "error",
-                    f"[turn] 轮次失败 轮次={turn_index}: 后端桥接断开 — {exc}",
+                    f"[turn] 轮次失败 轮次={turn_index} "
+                    f"elapsed_ms={int((loop.time() - turn_t0) * 1000)}: 后端桥接断开 — {exc}",
                 )
                 await self._finalize_turn(
                     live, turn, db, TurnStatus.FAILED, "后端桥接断开，请重新发送消息"
@@ -1847,7 +1882,8 @@ class TurnHandler:
                 log.exception("轮次失败: %s", exc)
                 await log_stream.log_event(
                     str(live.sid), "error",
-                    f"[turn] 轮次失败 轮次={turn_index}: {exc}",
+                    f"[turn] 轮次失败 轮次={turn_index} "
+                    f"elapsed_ms={int((loop.time() - turn_t0) * 1000)}: {exc}",
                 )
                 # 异常原文只进日志（上面两行）：直接给用户看既是一整段英文，
                 # 又可能带内部路径/参数；历史页因此也不再出现无法执行的英文错误。
@@ -1909,18 +1945,32 @@ class TurnHandler:
             """
             if live.adapter is None:
                 return
+            old_mode = live.container_permission_mode
             try:
                 await self._submit_oh_line(
                     live, f"/permissions set {mode}", kind="command", track=False
                 )
             except Exception as exc:
                 log.warning("权限切换提交失败 (sid=%s): %s", live.sid, exc)
+                await log_stream.log_event(
+                    str(live.sid), "warning",
+                    f"[policy] switch {old_mode} -> {mode} failed: {exc}",
+                )
                 return
             # 必须等待切换命令所在 turn 彻底结束（line_complete）再返回 ——
             # 否则残留帧会被紧随其后的用户文本 turn 消费（见 _drain_command_echo）。
             if not await self._drain_command_echo(live, deadline):
                 log.warning(
                     "权限切换超时 (sid=%s, 模式=%s)", live.sid, mode,
+                )
+                await log_stream.log_event(
+                    str(live.sid), "warning",
+                    f"[policy] switch {old_mode} -> {mode} echo_timeout",
+                )
+            else:
+                await log_stream.log_event(
+                    str(live.sid), "info",
+                    f"[policy] switch {old_mode} -> {mode} ok",
                 )
     
         def _map_event(self, live: LiveSession, event, turn_index: int) -> dict[str, Any] | None:
@@ -2131,9 +2181,22 @@ class TurnHandler:
                     "忽略迟到的审批回帧(sid=%s 请求=%s)：已超时或不存在",
                     sid, request_id,
                 )
+                await log_stream.log_event(
+                    str(live.sid), "info",
+                    f"[approval] ignored late reply rid={request_id}",
+                )
                 return
             if not fut.done():
                 fut.set_result({"allowed": allowed, "reply": reply, "answer": answer})
+            extra = (
+                f" answer={_clip_text(answer, 200)}"
+                if answer is not None
+                else (f" reply={reply}" if reply else "")
+            )
+            await log_stream.log_event(
+                str(live.sid), "info",
+                f"[approval] user reply rid={request_id} allowed={allowed}{extra}",
+            )
             # 转发给子进程。
             if answer is not None:
                 await adapter.respond_question(request_id, answer)

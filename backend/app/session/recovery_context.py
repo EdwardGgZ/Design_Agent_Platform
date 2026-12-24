@@ -241,7 +241,7 @@ def append_turn_event(live: Any, ev: dict[str, Any]) -> None:
     live._turn_event_chars = used + _event_chars(omitted)
 
 
-def _event_log_line(event) -> str | None:
+def _event_log_line(event, *, elapsed_ms: int | None = None) -> str | None:
     """将协议事件压缩为一行日志摘要；高频状态镜像返回 None（跳过）。"""
     t = event.type
     if t == "assistant_complete":
@@ -252,9 +252,18 @@ def _event_log_line(event) -> str | None:
         args = _clip_text(json.dumps(event.tool_input or {}, ensure_ascii=False))
         return f"[oh-tool] start {event.tool_name} {args}"
     if t == "tool_completed":
+        dur = f" elapsed_ms={elapsed_ms}" if elapsed_ms is not None else ""
+        if event.is_error:
+            # 报错堆栈的关键信息常在末尾：首尾保留后再压成单行，避免截丢根因。
+            clipped = _clip_block(event.output, 1200)
+            out_text = " | ".join(
+                line.strip() for line in clipped.splitlines() if line.strip()
+            )
+        else:
+            out_text = _clip_text(event.output)
         return (
-            f"[oh-tool] end {event.tool_name} is_error={event.is_error} "
-            f"{_clip_text(event.output)}"
+            f"[oh-tool] end {event.tool_name} is_error={event.is_error}{dur} "
+            f"{out_text}"
         )
     if t == "error":
         return f"[oh-error] {_clip_text(event.message)}"
