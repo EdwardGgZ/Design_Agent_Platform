@@ -257,10 +257,16 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
             clientRef.current?.submit(pending.text, pending.permissionMode, pending.files);
           }
           // 重连时会话可能仍有轮次在跑（后端 pump_ready 的 busy 分支据此发本帧）：
-          // 恢复 turnActive 让停止按钮可用，否则前端以为空闲、无法中断该轮次。
+          // 恢复 turnActive 让停止按钮可用，否则前端以为空闲、无法中断该轮次；
+          // 反之若后端明确空闲且本帧未补发暂存消息，说明断线瞬间乐观发出的
+          // 轮次已结束或未送达，复位 turnActive 避免界面永久锁死在「生成中」。
           if (frame.turn_active) {
             useTaskStore.getState().startTask(sid);
             conv.setTurnActive(sid, true);
+          } else if (!pending && conv.conversations[sid]?.turnActive) {
+            useTaskStore.getState().rejectTask(sid);
+            conv.setTurnActive(sid, false);
+            conv.clearPendingTurnFiles(sid);
           }
           break;
         }

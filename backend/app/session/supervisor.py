@@ -950,6 +950,8 @@ class SessionSupervisor(TurnHandler):
         candidates = [
             s for s in self._sessions.values()
             if s.is_live()
+            # 启动中（未 ready）的会话不能驱逐，与 _idle_evict / _no_activity_watch 一致
+            and s.ready
             and not s.ws_connections
             and not s.busy
             and not s.evicting
@@ -980,6 +982,8 @@ class SessionSupervisor(TurnHandler):
                 s for s in self._sessions.values()
                 if s.login_name == login_name
                 and s.is_live()
+                # 启动中（未 ready）的会话不能驱逐，避免新建/恢复窗口期被并发请求误杀成 503
+                and s.ready
                 and not s.ws_connections
                 and not s.busy
                 and not s.evicting

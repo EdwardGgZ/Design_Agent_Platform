@@ -51,6 +51,7 @@ from app.pool.requirement_docs import (
     resolve_req_dir,
     resolve_req_dir_with_heal,
 )
+from app.session import logs as log_stream
 from app.session.supervisor import CapacityFullError, SessionNotFound, get_supervisor
 from app.session.lifecycle import SessionState
 from app.runtime.factory import BackendProcessError, BACKEND_START_FAILED_CODE
@@ -203,8 +204,19 @@ async def _consume_turn(
         )
     except asyncio.CancelledError:
         raise
-    except Exception:
+    except Exception as exc:
         log.exception("对话轮次流式传输异常 (%s)", sid)
+        await log_stream.log_event(
+            str(sid), "error", f"[ws] _consume_turn unexpected error: {exc}"
+        )
+        try:
+            live = sup.get(sid)
+        except SessionNotFound:
+            live = None
+        await _broadcast_frame(
+            live,
+            {"type": "turn_error", "message": "对话轮次发生异常，请稍后重试"},
+        )
 
     # ── COLD 收敛后释放连接（恢复改由用户下一次提交触发）──
     # 会话进程已拆除（state 转 COLD）时，旧连接继续挂着只会在已拆除的 adapter 上
