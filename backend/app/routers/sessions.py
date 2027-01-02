@@ -72,7 +72,11 @@ from app.core.document_parser import (
 )
 from app.core.mhtml import MHTML_EXTS, MhtmlError, convert_mhtml
 from app.db import get_db
-from app.pool.requirement_docs import reconcile_requirement_docs, resolve_req_dir
+from app.pool.requirement_docs import (
+    reconcile_requirement_docs,
+    resolve_req_dir,
+    resolve_req_dir_with_heal,
+)
 from app.deps import GuipUserInfo, get_guip_user_info
 from app.db.models import (
     Conversation,
@@ -449,7 +453,7 @@ async def list_model_types(
     return [
         ModelTypeInfo(
             value=e.name,
-            label=e.name,
+            label=e.display_name or e.name,
             description=e.description,
             base_url=e.base_url or None,
             multimodal=e.multimodal,
@@ -790,7 +794,11 @@ async def get_session_logs(
         conversation_id = uuid.UUID(sid.split(":", 1)[0])
     except ValueError:
         raise HTTPException(status_code=400, detail="会话 ID 或任务 ID 格式不正确")
-    await _load_owned(conversation_id, db, user.login_name)
+    # 保留上方 get_guip_user_info 鉴权（仍需携带 X-User-Login-Name），
+    # 但放开跨用户归属限制，便于运维/排查人员用固定账号按任务 ID 查询日志。
+    conv = await db.get(Conversation, conversation_id)
+    if conv is None:
+        raise HTTPException(status_code=404, detail="会话未找到")
     try:
         page = await run_in_threadpool(
             read_session_log,
@@ -917,7 +925,9 @@ async def submit_turn_rest(
     # 也该放行（第一轮传的页面仍是改造对象），所以按目录累计口径判。
     # 斜杠命令已在上面被 409 拦掉；生成会话不解析目录，避免每轮多做一次归位。
     if is_edit_session(live.session_type):
-        source_error = edit_source_error(await resolve_req_dir(live), live.session_type)
+        source_error = edit_source_error(
+            await resolve_req_dir_with_heal(live), live.session_type
+        )
         if source_error:
             raise HTTPException(status_code=400, detail=source_error)
     if body.files:

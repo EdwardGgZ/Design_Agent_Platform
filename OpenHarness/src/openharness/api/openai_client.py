@@ -130,7 +130,9 @@ def _convert_user_content_to_openai(blocks: list[ContentBlock]) -> str | list[di
     """Convert user text/image blocks into OpenAI chat content."""
     has_image = any(isinstance(block, ImageBlock) for block in blocks)
     if not has_image:
-        return "".join(block.text for block in blocks if isinstance(block, TextBlock))
+        return "\n\n".join(
+            block.text for block in blocks if isinstance(block, TextBlock) and block.text
+        )
 
     content: list[dict[str, Any]] = []
     for block in blocks:
@@ -271,12 +273,14 @@ class OpenAICompatibleClient:
         base_url: str | None = None,
         timeout: float | None = None,
         api_key_resolver: Callable[[], str] | None = None,
+        enable_thinking: bool = True,
     ) -> None:
         self._api_key = api_key
         self._base_url = base_url
         self._timeout = timeout
         # 热轮换钩子：每次请求前检查 key 是否已更新（如 credentials.json 被外部刷新）
         self._api_key_resolver = api_key_resolver
+        self._enable_thinking = enable_thinking
         self._client = self._create_client()
 
     def _create_client(self) -> AsyncOpenAI:
@@ -370,7 +374,7 @@ class OpenAICompatibleClient:
             "messages": openai_messages,
             "stream": True,
             "stream_options": {"include_usage": True},
-            "extra_body": {"chat_template_kwargs":{"enable_thinking":True}},
+            "extra_body": {"chat_template_kwargs": {"enable_thinking": self._enable_thinking}},
         }
         params.update(_token_limit_param_for_model(request.model, request.max_tokens))
         if openai_tools:

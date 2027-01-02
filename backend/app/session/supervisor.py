@@ -750,6 +750,7 @@ class SessionSupervisor(TurnHandler):
         _slot = getattr(proc, "_slot", None)
         if _slot is not None:
             log_stream.bind_container(str(live.sid), _slot.container_name)
+        spawn_t0 = time.monotonic()
         try:
             await proc.start()
             adapter = ProtocolAdapter(proc)
@@ -761,9 +762,15 @@ class SessionSupervisor(TurnHandler):
             await self._release_warm_pool_if_needed(live)
             raise
 
+        activate_ms = int((time.monotonic() - spawn_t0) * 1000)
+        model_name = self._current_model(live) or "default"
+        session_type_val = getattr(live.session_type, "value", live.session_type)
         await log_stream.log_event(
             str(live.sid), "info",
-            "[lifecycle] backend process started (runtime=warm_pool)",
+            f"[lifecycle] backend process started (runtime=warm_pool, "
+            f"login={live.login_name}, type={session_type_val}, "
+            f"model={model_name}, policy={live.permission_policy}, "
+            f"resume={resume}, activate_ms={activate_ms})",
         )
 
         live.adapter = adapter
@@ -813,7 +820,8 @@ class SessionSupervisor(TurnHandler):
                 "等待就绪前会话适配器/进程未初始化"
             )
         loop = asyncio.get_running_loop()
-        deadline = loop.time() + timeout
+        t0 = loop.time()
+        deadline = t0 + timeout
         startup_types = {"ready", "state_snapshot", "tasks_snapshot", "compact_progress"}
         while True:
             remaining = max(0.1, deadline - loop.time())
@@ -893,8 +901,10 @@ class SessionSupervisor(TurnHandler):
                 # 启动排空完成即就绪：运行时（pump_ready / stream_turn 就绪泵）
                 # 直接读标志（ready 事件已被本处消费）。
                 live.ready = True
+                ready_ms = int((loop.time() - t0) * 1000)
                 await log_stream.log_event(
-                    str(live.sid), "info", "[lifecycle] backend ready"
+                    str(live.sid), "info",
+                    f"[lifecycle] backend ready (ready_ms={ready_ms})",
                 )
                 return
             # ready 之前的其他启动事件同样丢弃。
@@ -940,6 +950,8 @@ class SessionSupervisor(TurnHandler):
         candidates = [
             s for s in self._sessions.values()
             if s.is_live()
+            # 启动中（未 ready）的会话不能驱逐，与 _idle_evict / _no_activity_watch 一致
+            and s.ready
             and not s.ws_connections
             and not s.busy
             and not s.evicting
@@ -954,7 +966,7 @@ class SessionSupervisor(TurnHandler):
         candidates.sort(key=lambda s: s.idle_since if s.idle_since is not None else float("inf"))
         # 如实上报真正的驱逐结果：重入跳过绝不能
         # 误导池去重试抢占一个从未释放的槽位。
-        return await self._evict(candidates[0])
+        return await self._evict(candidates[0], reason="pool_capacity")
 
     async def _evict_login_name_idle(self, login_name: str) -> bool:
         """池登录名配额钩子（session-history-switch D2/D4）：将该登录名
@@ -970,6 +982,8 @@ class SessionSupervisor(TurnHandler):
                 s for s in self._sessions.values()
                 if s.login_name == login_name
                 and s.is_live()
+                # 启动中（未 ready）的会话不能驱逐，避免新建/恢复窗口期被并发请求误杀成 503
+                and s.ready
                 and not s.ws_connections
                 and not s.busy
                 and not s.evicting
@@ -982,7 +996,7 @@ class SessionSupervisor(TurnHandler):
                 key=lambda s: s.idle_since if s.idle_since is not None else float("inf")
             )
             try:
-                return await self._evict(candidates[0])
+                return await self._evict(candidates[0], reason="login_quota")
             except Exception:
                 log.exception("login-name idle eviction failed (login_name=%s)", login_name)
                 return False
@@ -1001,7 +1015,7 @@ class SessionSupervisor(TurnHandler):
         except Exception:
             log.warning("status persist failed (sid=%s)", sid)
 
-    async def _evict(self, live: LiveSession) -> bool:
+    async def _evict(self, live: LiveSession, *, reason: str = "idle / capacity") -> bool:
         """优雅地将一个会话关闭到 COLD（快照保留）。
 
         当槽位真正被释放时返回 ``True``，在重入调用或不可驱逐状态
@@ -1018,11 +1032,14 @@ class SessionSupervisor(TurnHandler):
         if live.state not in (SessionState.HOT, SessionState.WARM):
             return False
         live.evicting = True
+        evict_t0 = time.monotonic()
         try:
-            log.info("evicting session %s to COLD", live.sid)
+            log.info("evicting session %s to COLD (reason=%s)", live.sid, reason)
             await log_stream.log_event(
                 str(live.sid), "info",
-                "[lifecycle] evicting to COLD (idle / capacity)",
+                f"[lifecycle] evicting to COLD (reason={reason}, "
+                f"state={live.state.value}, ready={live.ready}, "
+                f"ws={len(live.ws_connections)}, busy={live.busy})",
             )
             try:
                 await self._teardown_process(live, graceful=True)
@@ -1044,6 +1061,11 @@ class SessionSupervisor(TurnHandler):
                 # 秒级）不必再拖着前端等它完成。
                 await self._persist_status(live.sid, SessionStatus.COLD)
                 await self._release_warm_pool_if_needed(live)
+            evict_ms = int((time.monotonic() - evict_t0) * 1000)
+            await log_stream.log_event(
+                str(live.sid), "info",
+                f"[lifecycle] evicted to COLD (reason={reason}, evict_ms={evict_ms})",
+            )
             # 注：租户 stage-out 钩子已随 tenant 层移除（数据按 login_name
             # 落在本地数据根，无需回桶）。
             return True
@@ -1079,7 +1101,7 @@ class SessionSupervisor(TurnHandler):
                 # 已 COLD（adapter 已拆）：无需中断，_evict 同样为无操作。
                 pass
         self.remove_live_session(live.sid)
-        await self._evict(live)
+        await self._evict(live, reason="deactivate")
 
     async def yield_for_login(self, login_name: str, force: bool = False) -> int:
         """新建自动让位（tenant_max_concurrent=1）：停用该登录名全部空闲
@@ -1161,6 +1183,8 @@ class SessionSupervisor(TurnHandler):
 
         当登记了产物行时返回 True。
         """
+        art_t0 = time.monotonic()
+        since = _turn_since(turn)
         stdout_blob = "\n".join(live._turn_stdout)
         # warm_pool 模式下 oh 产物落在池容器命名卷，backend 侧工作区为空，
         # 需经容器控制 API 拉取产物字节（定位+探测在容器内完成）；
@@ -1170,9 +1194,15 @@ class SessionSupervisor(TurnHandler):
         try:
             if slot is not None:
                 meta, tmp_path, art_name = await self._pull_artifact_from_pod(
-                    slot, live, stdout_blob, _turn_since(turn)
+                    slot, live, stdout_blob, since
                 )
                 if tmp_path is None:
+                    elapsed_ms = int((time.monotonic() - art_t0) * 1000)
+                    await log_stream.log_event(
+                        str(live.sid), "info",
+                        f"[artifact] turn={turn.turn_index} found=False "
+                        f"source=pod since={since} elapsed_ms={elapsed_ms}",
+                    )
                     return False
                 src = tmp_path
             else:
@@ -1187,9 +1217,15 @@ class SessionSupervisor(TurnHandler):
                         extra_roots = ()
                     src = locate_output_file(
                         stdout_blob, live.cwd, artifact_exts(live.session_type.value),
-                        extra_roots, _turn_since(turn),
+                        extra_roots, since,
                     )
                 except Exception:
+                    elapsed_ms = int((time.monotonic() - art_t0) * 1000)
+                    await log_stream.log_event(
+                        str(live.sid), "info",
+                        f"[artifact] turn={turn.turn_index} found=False "
+                        f"source=local since={since} elapsed_ms={elapsed_ms}",
+                    )
                     return False
                 art_name = src.name
                 try:
@@ -1207,7 +1243,13 @@ class SessionSupervisor(TurnHandler):
             try:
                 storage.save(key, src)
             except Exception as exc:
+                elapsed_ms = int((time.monotonic() - art_t0) * 1000)
                 log.warning("artifact save failed: %s", exc)
+                await log_stream.log_event(
+                    str(live.sid), "warning",
+                    f"[artifact] turn={turn.turn_index} found=True save_failed "
+                    f"name={art_name} elapsed_ms={elapsed_ms} err={exc}",
+                )
                 return False
         finally:
             # warm_pool 分支的临时文件由本方法负责清理
@@ -1216,12 +1258,19 @@ class SessionSupervisor(TurnHandler):
                     tmp_path.unlink(missing_ok=True)
                 except Exception:
                     pass
+        size_bytes = meta.file_size_bytes if meta else None
+        elapsed_ms = int((time.monotonic() - art_t0) * 1000)
+        await log_stream.log_event(
+            str(live.sid), "info",
+            f"[artifact] turn={turn.turn_index} found=True name={art_name} "
+            f"size={size_bytes} key={key} elapsed_ms={elapsed_ms}",
+        )
         # 产物元数据直接落在轮次行（一轮恰好一个产物），不再建独立表。
         turn.artifacts = {
             "storage_kind": settings.storage_kind,
             "storage_key": key,
             "filename": art_name,
-            "file_size_bytes": meta.file_size_bytes if meta else None,
+            "file_size_bytes": size_bytes,
             "duration_seconds": meta.duration_seconds if meta else None,
             "resolution": meta.resolution if meta else None,
             "fps": meta.fps if meta else None,
@@ -1449,7 +1498,7 @@ class SessionSupervisor(TurnHandler):
                 except SessionNotFound:
                     # adapter 已拆：无需中断，_evict 同样为无操作。
                     pass
-            await self._evict(live)
+            await self._evict(live, reason="idle_grace")
         except asyncio.CancelledError:
             pass
 
@@ -1501,7 +1550,7 @@ class SessionSupervisor(TurnHandler):
                 await self.interrupt(live.sid)
             except SessionNotFound:
                 pass
-            await self._evict(live)
+            await self._evict(live, reason="detached_timeout")
         except asyncio.CancelledError:
             pass
 
@@ -1579,7 +1628,7 @@ class SessionSupervisor(TurnHandler):
         # 关闭连接会触发 detach_ws（state HOT→WARM + 启动空闲计时）；随后的
         # _evict 对 HOT/WARM 皆可，且 evicting 守卫防重入——驱逐后 state 已
         # COLD，60s 空闲计时醒来检查 state==WARM 失败，不会重复驱逐。
-        await self._evict(live)
+        await self._evict(live, reason="no_activity")
 
     # --- 清理 / 关闭 ---------------------------------------------------------
 

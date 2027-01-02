@@ -81,7 +81,7 @@ const AGENTS: AgentDescriptor[] = [
     subtitle: '流程图与架构图生成',
     description: 'AI辅助绘制流程图、架构图、思维导图等可视化图表，提升文档表达力。',
     maturity: 'ga',
-    status: 'disabled',
+    status: 'enabled',
     route: '/drawio',
     sessionType: 'drawio-skill',
     theme: { iconClass: 'icon-drawio' },

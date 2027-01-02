@@ -120,3 +120,126 @@ def test_evict_still_converges_with_only_sources(tmp_path):
     assert evicted == names[:2]
     assert not (req_dir / names[0]).exists()
     assert (req_dir / names[-1]).is_file()
+
+
+def test_save_requirement_docs_does_not_double_hash_or_move_source(tmp_path):
+    """停用存档时 sid 已是 derive id：不得二次哈希把原目录文件搬走导致重进丢失关联。"""
+    from unittest.mock import MagicMock
+
+    from app.core.document_parser import REQ_DIR_NAME
+    from app.runtime.factory import derive_session_id
+    from app.store.session import SessionStore, _module_for
+
+    module = _module_for(EDIT.value)
+    cwd = tmp_path / module / "11111111-2222-3333-4444-555555555555"
+    cwd.mkdir(parents=True)
+    derived_sid = derive_session_id(cwd)
+
+    req_dir = tmp_path / module / REQ_DIR_NAME / derived_sid
+    _mk(req_dir, "订单列表.html", 1000)
+    _manifest(req_dir, [("订单列表.html", ROLE_SOURCE)])
+
+    store = object.__new__(SessionStore)
+    store._bucket = "sessions"
+    store._prefix = ""
+    store._workspace_root = tmp_path
+    store._client = MagicMock()
+
+    store._save_requirement_docs(
+        login_name="alice",
+        sid=derived_sid,
+        session_type=EDIT.value,
+        prefix=f"alice/{module}/{derived_sid}",
+    )
+
+    # 1) 归档已上传 MinIO
+    store._client.put_object.assert_called_once()
+    args, _ = store._client.put_object.call_args
+    assert args[1] == f"alice/{module}/{derived_sid}/requirement-docs.tar.gz"
+
+    # 2) 原目录完好无损，没有出现二次哈希目录
+    req_root = tmp_path / module / REQ_DIR_NAME
+    assert [p.name for p in req_root.iterdir()] == [derived_sid]
+    assert (req_dir / "订单列表.html").is_file()
+    assert (req_dir / "_uploaded.json").is_file()
+    assert edit_source_error(req_dir, EDIT) is None
+
+
+def test_restore_requirement_docs_with_derived_workspace_dir(tmp_path):
+    """恢复存档时 workspace_dir 缺省为 {module}/{sid}：不得二次哈希写错落点。"""
+    from unittest.mock import MagicMock
+
+    from app.core.document_parser import REQ_DIR_NAME, collect_all_tar
+    from app.runtime.factory import derive_session_id
+    from app.store.session import SessionStore, _module_for
+
+    module = _module_for(EDIT.value)
+    cwd = tmp_path / "src" / module / "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+    cwd.mkdir(parents=True)
+    derived_sid = derive_session_id(cwd)
+
+    src_req = tmp_path / "src" / module / REQ_DIR_NAME / derived_sid
+    _mk(src_req, "页面.html", 1000)
+    _manifest(src_req, [("页面.html", ROLE_SOURCE)])
+    tar_bytes = collect_all_tar(src_req)
+
+    dest_root = tmp_path / "dest"
+    resp = MagicMock()
+    resp.read.return_value = tar_bytes
+
+    store = object.__new__(SessionStore)
+    store._bucket = "sessions"
+    store._prefix = ""
+    store._workspace_root = dest_root
+    store._client = MagicMock()
+    store._client.get_object.return_value = resp
+
+    ok = store._restore_requirement_docs(
+        login_name="alice",
+        sid=derived_sid,
+        module=module,
+        workspace_dir=dest_root / module / derived_sid,
+    )
+
+    assert ok is True
+    req_root = dest_root / module / REQ_DIR_NAME
+    assert [p.name for p in req_root.iterdir()] == [derived_sid]
+    restored_dir = req_root / derived_sid
+    assert edit_source_error(restored_dir, EDIT) is None
+
+
+def test_resolve_req_dir_with_heal_recovers_missing_source(tmp_path, monkeypatch):
+    """backend 本地目录为空时，提交校验前自动从 MinIO 自愈拉回页面与清单。"""
+    import asyncio
+    from types import SimpleNamespace
+
+    from app.pool import requirement_docs as req_mod
+
+    cwd = tmp_path / "frontend-edit" / "99999999-8888-7777-6666-555555555555"
+    cwd.mkdir(parents=True)
+    derived_sid = "99999999-8888-7777-6666-555555555555-abcdef123456"
+    live = SimpleNamespace(
+        cwd=str(cwd),
+        session_id=derived_sid,
+        session_type=EDIT,
+        login_name="alice",
+    )
+
+    called = {"count": 0}
+
+    async def _fake_heal(live_obj, module: str, req_dir: Path) -> bool:
+        called["count"] += 1
+        _mk(req_dir, "主页.html", 1000)
+        _manifest(req_dir, [("主页.html", ROLE_SOURCE)])
+        return True
+
+    monkeypatch.setattr(req_mod, "_self_heal_from_minio", _fake_heal)
+
+    req_dir = asyncio.run(req_mod.resolve_req_dir_with_heal(live))
+    assert called["count"] == 1
+    assert edit_source_error(req_dir, EDIT) is None
+
+    # 目录已有文件后再次调用不再触发 MinIO 自愈
+    req_dir_again = asyncio.run(req_mod.resolve_req_dir_with_heal(live))
+    assert req_dir_again == req_dir
+    assert called["count"] == 1

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 import logging
+import re
 from pathlib import Path
 from typing import Any, cast
 
@@ -19,6 +20,24 @@ from openharness.api.openai_client import OpenAICompatibleClient
 from openharness.tools.base import BaseTool, ToolExecutionContext, ToolResult
 
 log = logging.getLogger(__name__)
+
+_THINK_BLOCK_RE = re.compile(r"<think>.*?</think>", re.DOTALL)
+
+
+def _sanitize_vision_output(text: str) -> str:
+    """Strip any leaked <think>/...</think> markers from vision model output.
+
+    Some reasoning-capable vision models emit an unpaired closing ``</think>``
+    even when thinking is disabled. Leaving that special token inside a user
+    message confuses downstream reasoning models into ignoring the description.
+    """
+    cleaned = _THINK_BLOCK_RE.sub("", text or "")
+    if "</think>" in cleaned:
+        after = cleaned.rsplit("</think>", 1)[-1].strip()
+        cleaned = after if after else cleaned.replace("</think>", "")
+    cleaned = cleaned.replace("<think>", "").replace("</think>", "")
+    return cleaned.strip()
+
 
 # Default system prompt for image description.
 _DEFAULT_VISION_PROMPT = (
@@ -211,9 +230,11 @@ class ImageToTextTool(BaseTool):
         max_tokens: int,
     ) -> str:
         """Call the vision model via OpenAI-compatible API."""
+        # 视觉模型仅需直接输出图片描述，关闭思考模式避免吐出未配对 </think> 污染主模型上下文
         client = OpenAICompatibleClient(
             api_key=api_key,
             base_url=base_url or None,
+            enable_thinking=False,
         )
 
         from openharness.api.client import ApiMessageRequest
@@ -254,4 +275,4 @@ class ImageToTextTool(BaseTool):
                 if text and text not in collected_text:
                     collected_text = text
 
-        return collected_text.strip() or "(no description returned)"
+        return _sanitize_vision_output(collected_text) or "(no description returned)"

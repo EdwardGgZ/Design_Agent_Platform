@@ -469,6 +469,22 @@ body { font-family: var(--font-stack); background: var(--bg-page); color: var(--
 /* success 14% / 18% + transparent；文字 = success 88% + #000 12% */
 .btn-upload:hover { background: rgba(102, 204, 153, 0.14); color: rgb(90, 180, 135); border-color: rgba(102, 204, 153, 0.25); }
 .btn-upload.active { background: rgba(102, 204, 153, 0.18); color: rgb(90, 180, 135); border-color: rgba(102, 204, 153, 0.30); }
+/* 编辑专区「上传需求文件」浅蓝区分样式（静态色值，兼容老内核） */
+.btn-upload.btn-upload-blue {
+  background: #e8f3ff;
+  color: #165dff;
+  border-color: rgba(22, 93, 255, 0.20);
+}
+.btn-upload.btn-upload-blue:hover {
+  background: #d8e9ff;
+  color: #165dff;
+  border-color: rgba(22, 93, 255, 0.32);
+}
+.btn-upload.btn-upload-blue.active {
+  background: #cce0ff;
+  color: #0e42d2;
+  border-color: rgba(22, 93, 255, 0.40);
+}
 .btn-upload input[type="file"] {
   display: none;
 }

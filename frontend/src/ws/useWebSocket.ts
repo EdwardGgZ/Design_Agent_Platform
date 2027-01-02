@@ -257,10 +257,16 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
             clientRef.current?.submit(pending.text, pending.permissionMode, pending.files);
           }
           // 重连时会话可能仍有轮次在跑（后端 pump_ready 的 busy 分支据此发本帧）：
-          // 恢复 turnActive 让停止按钮可用，否则前端以为空闲、无法中断该轮次。
+          // 恢复 turnActive 让停止按钮可用，否则前端以为空闲、无法中断该轮次；
+          // 反之若后端明确空闲且本帧未补发暂存消息，说明断线瞬间乐观发出的
+          // 轮次已结束或未送达，复位 turnActive 避免界面永久锁死在「生成中」。
           if (frame.turn_active) {
             useTaskStore.getState().startTask(sid);
             conv.setTurnActive(sid, true);
+          } else if (!pending && conv.conversations[sid]?.turnActive) {
+            useTaskStore.getState().rejectTask(sid);
+            conv.setTurnActive(sid, false);
+            conv.clearPendingTurnFiles(sid);
           }
           break;
         }
@@ -292,6 +298,39 @@ export function useWebSocket(sessionId: string | null): UseWebSocketResult {
             hasArtifact: frame.has_artifact ?? false,
             filename: frame.filename ?? null,
           });
+          const turnMessages = (
+            useConversationStore.getState().conversations[sid]?.messages ?? []
+          ).filter((m) => m.turnIndex === frame.turn_index);
+          // 仅调过生成/写入类工具却未产出页面时才提示继续；纯识图/读文件/解析文档等只读轮次不误报
+          const usedBuildToolsThisTurn = turnMessages.some((m) => {
+            if (m.kind !== 'tool') return false;
+            const name = m.toolCall.toolName;
+            if (name === 'skill') {
+              const skillName = String(m.toolCall.input?.name ?? m.toolCall.input?.skill ?? '');
+              return skillName !== 'read-document';
+            }
+            return (
+              name === 'write' ||
+              name === 'write_file' ||
+              name === 'edit' ||
+              name === 'edit_file' ||
+              name === 'bash' ||
+              name === 'agent'
+            );
+          });
+          const askedQuestionThisTurn = turnMessages.some((m) => m.kind === 'question');
+          if (
+            !frame.interrupted &&
+            !(frame.has_artifact ?? false) &&
+            usedBuildToolsThisTurn &&
+            !askedQuestionThisTurn
+          ) {
+            conv.addSystemMessage(
+              sid,
+              'warning',
+              '本轮未生成页面产物，如需继续生成请输入「继续」',
+            );
+          }
           useWsStore.getState().setLastTurnIndex(sid, frame.turn_index);
           // 轮次计数同步到会话卡片
           // 本轮结束：移除本轮已随 submit 注入的需求文档，附件不再残留在输入框

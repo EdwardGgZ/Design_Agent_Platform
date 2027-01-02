@@ -142,6 +142,8 @@ async def _self_heal_from_minio(live: Any, module: str, req_dir: Path) -> bool:
         from app.config import settings
         from app.core.document_parser import extract_all_tar
 
+        if not settings.minio_endpoint:
+            return False
         ak = settings.minio_access_key.get_secret_value() if settings.minio_access_key else ""
         sk = settings.minio_secret_key.get_secret_value() if settings.minio_secret_key else ""
         client = Minio(
@@ -169,6 +171,19 @@ async def _self_heal_from_minio(live: Any, module: str, req_dir: Path) -> bool:
     except Exception as exc:
         log.warning("自愈恢复需求文档失败（忽略）: %s", exc)
         return False
+
+
+async def resolve_req_dir_with_heal(live: Any) -> Path:
+    """解析需求文档权威目录；目录缺失或为空时尝试从 MinIO 自愈拉回。
+
+    用于编辑会话提交轮次前的 source 校验：当 backend 重启、多副本路由或
+    冷启动未同步回 backend 本地目录时，自动从 MinIO 拉回需求文档与清单，
+    避免已有页面被误拦截为「本会话还没有待编辑的页面」。
+    """
+    req_dir = await resolve_req_dir(live)
+    if not req_dir.is_dir() or not any(req_dir.iterdir()):
+        await _self_heal_from_minio(live, _module_of(live), req_dir)
+    return req_dir
 
 
 async def reconcile_requirement_docs(live: Any, *, allow_empty: bool = False) -> bool:

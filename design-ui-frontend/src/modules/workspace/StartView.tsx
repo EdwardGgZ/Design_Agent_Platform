@@ -154,14 +154,15 @@ export function StartView({
                   <UploadButton
                     onPickFile={onPickFile}
                     role="source"
-                    label="上传原型存量"
+                    label="上传已有页面"
                     tipLines={SOURCE_UPLOAD_TIP_LINES}
                     disabled={disabled}
                   />
                   <UploadButton
                     onPickFile={onPickFile}
                     role="requirement"
-                    label="上传文件"
+                    label="上传需求文件"
+                    className="btn-upload-blue"
                     tipLines={EDIT_DOC_UPLOAD_TIP_LINES}
                     disabled={disabled}
                   />

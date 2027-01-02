@@ -14,6 +14,7 @@ import { useUiStore } from '../../store/uiStore';
 import { HoverTip } from '../../components/Common/HoverTip';
 import { acceptForUploadRole, isAcceptedForRole } from '../../utils/model';
 import type { UploadRole } from '../../utils/model';
+import { SourceUploadModal } from './SourceUploadModal';
 
 
 /**
@@ -21,7 +22,7 @@ import type { UploadRole } from '../../utils/model';
  * `document_parser.MAX_IMAGE_UPLOAD_SIZE`，其余为 `MAX_UPLOAD_SIZE`；
  * 调整那一侧时需同步本文案。
  *
- * 三份文案对应三种按钮：生成专区的「上传文件」、编辑专区的「上传原型存量」、
+ * 三份文案对应三种按钮：生成专区的「上传文件」、编辑专区的「上传已有页面」、
  * 编辑专区的「上传文件」。分开写是因为三者的白名单与处理方式都不同 ——
  * 原型原样作改造基线，资料要先解析，混在一张提示里用户读不出区别。
  */
@@ -32,7 +33,7 @@ export const UPLOAD_TIP_LINES = [
   '4、本对话最多保留 5 个文件，超出自动删除最早的文件',
 ] as const;
 
-/** 「上传原型存量」按钮（编辑专区）：传要改造的那一个原型。 */
+/** 「上传已有页面」按钮（编辑专区）：传要改造的那一个原型。 */
 export const SOURCE_UPLOAD_TIP_LINES = [
   '1、这里传「要改造的原型」：HTML / MHTML / 截图',
   '2、图片每张<5MB、代码文件<10MB',
@@ -154,7 +155,7 @@ export function DocChipList({ children }: { children: React.ReactNode }) {
  * 上传按钮：有 sid → 上传并写入会话状态（随每次消息提交注入 Agent）；
  * 无 sid → 交给 onPickFile 暂存（StartView 建会话前）。
  *
- * 角色由按钮决定，不看扩展名：编辑专区渲染两个实例（「上传原型存量」= source、
+ * 角色由按钮决定，不看扩展名：编辑专区渲染两个实例（「上传已有页面」= source、
  * 「上传文件」= requirement），各自只有一张白名单，用户点了哪个按钮就是哪类
  * 文件。扩展名推断做不到这件事 —— .html 与 .png 两种按钮都收，语义相反。
  *
@@ -169,30 +170,30 @@ export function UploadButton({
   role = 'requirement',
   label = '上传文件',
   tipLines = UPLOAD_TIP_LINES,
+  className,
 }: {
   sid?: string | null;
   onPickFile?: (file: File, role: UploadRole) => void;
   disabled?: boolean;
   /** 上传角色：source = 待改造的页面本身，requirement = 需求资料（默认）。 */
   role?: UploadRole;
-  /** 按钮文字：编辑专区传「上传原型存量」/「上传文件」，生成专区省略走默认。 */
+  /** 按钮文字：编辑专区传「上传已有页面」/「上传需求文件」，生成专区省略走默认。 */
   label?: string;
   /** 悬停须知：按角色传对应那份文案。 */
   tipLines?: readonly string[];
+  /** 额外样式类（如编辑专区「上传需求文件」传 btn-upload-blue）。 */
+  className?: string;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
+  const [sourceModalOpen, setSourceModalOpen] = useState(false);
   const isSource = role === 'source';
   // 上传成功后的系统消息尾注：说明这批文件接下来会被怎么用。
   const effectNote = isSource
     ? '页面将作为改造基线'
     : 'Agent 将在对话中解析';
 
-  const handlePick = async (e: ChangeEvent<HTMLInputElement>) => {
-    // 必须先拷成真数组再清空 value：清空会让 FileList 立即变空，
-    // 顺序反了会拿到空列表，用户选了文件却一个都没传（且不报错）。
-    const picked = Array.from(e.target.files ?? []);
-    e.target.value = ''; // 清空以允许重复选择同一文件
+  const processFiles = async (picked: File[]) => {
     if (picked.length === 0) return;
 
     // 同名去重：后端按 filename 落盘（req_dir / filename），同名直接覆盖
@@ -301,29 +302,50 @@ export function UploadButton({
     setUploading(false);
   };
 
+  const handlePick = async (e: ChangeEvent<HTMLInputElement>) => {
+    // 必须先拷成真数组再清空 value：清空会让 FileList 立即变空，
+    // 顺序反了会拿到空列表，用户选了文件却一个都没传（且不报错）。
+    const picked = Array.from(e.target.files ?? []);
+    e.target.value = ''; // 清空以允许重复选择同一文件
+    await processFiles(picked);
+  };
+
   return (
-    <HoverTip lines={tipLines} ariaLabel="上传须知">
-      <div className="upload-wrap">
-        <input
-          ref={inputRef}
-          type="file"
-          accept={acceptForUploadRole(role)}
-          multiple
-          className="upload-input-hidden"
-          onChange={(e) => void handlePick(e)}
-          disabled={uploading || disabled}
+    <>
+      <HoverTip lines={tipLines} ariaLabel="上传须知">
+        <div className="upload-wrap">
+          <input
+            ref={inputRef}
+            type="file"
+            accept={acceptForUploadRole(role)}
+            multiple
+            className="upload-input-hidden"
+            onChange={(e) => void handlePick(e)}
+            disabled={uploading || disabled}
+          />
+          <button
+            type="button"
+            className={className ? `btn-toolbar btn-upload ${className}` : 'btn-toolbar btn-upload'}
+            onClick={() => {
+              if (isSource) setSourceModalOpen(true);
+              else inputRef.current?.click();
+            }}
+            disabled={uploading || disabled}
+          >
+            {uploading ? <Loader2 size={14} className="animate-spin" /> : <FileText size={14} />}
+            {uploading ? '上传中…' : label}
+          </button>
+        </div>
+      </HoverTip>
+      {isSource && (
+        <SourceUploadModal
+          open={sourceModalOpen}
+          uploading={uploading}
+          onClose={() => setSourceModalOpen(false)}
+          onConfirm={processFiles}
         />
-        <button
-          type="button"
-          className="btn-toolbar btn-upload"
-          onClick={() => inputRef.current?.click()}
-          disabled={uploading || disabled}
-        >
-          {uploading ? <Loader2 size={14} className="animate-spin" /> : <FileText size={14} />}
-          {uploading ? '上传中…' : label}
-        </button>
-      </div>
-    </HoverTip>
+      )}
+    </>
   );
 }
 

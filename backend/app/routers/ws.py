@@ -46,7 +46,12 @@ from app.pool.admission import (
     QueueTimeoutError,
     LoginQuotaExceeded,
 )
-from app.pool.requirement_docs import reconcile_requirement_docs, resolve_req_dir
+from app.pool.requirement_docs import (
+    reconcile_requirement_docs,
+    resolve_req_dir,
+    resolve_req_dir_with_heal,
+)
+from app.session import logs as log_stream
 from app.session.supervisor import CapacityFullError, SessionNotFound, get_supervisor
 from app.session.lifecycle import SessionState
 from app.runtime.factory import BackendProcessError, BACKEND_START_FAILED_CODE
@@ -199,8 +204,19 @@ async def _consume_turn(
         )
     except asyncio.CancelledError:
         raise
-    except Exception:
+    except Exception as exc:
         log.exception("对话轮次流式传输异常 (%s)", sid)
+        await log_stream.log_event(
+            str(sid), "error", f"[ws] _consume_turn unexpected error: {exc}"
+        )
+        try:
+            live = sup.get(sid)
+        except SessionNotFound:
+            live = None
+        await _broadcast_frame(
+            live,
+            {"type": "turn_error", "message": "对话轮次发生异常，请稍后重试"},
+        )
 
     # ── COLD 收敛后释放连接（恢复改由用户下一次提交触发）──
     # 会话进程已拆除（state 转 COLD）时，旧连接继续挂着只会在已拆除的 adapter 上
@@ -551,12 +567,12 @@ async def session_ws(
                     and not text.lstrip().startswith("/")
                 ):
                     source_error = edit_source_error(
-                        await resolve_req_dir(live), live.session_type
+                        await resolve_req_dir_with_heal(live), live.session_type
                     )
                     if source_error:
                         await _send_json(ws, {"type": "error", "message": source_error})
                         continue
-                if files and live is not None:
+                if files and live is not None and not text.lstrip().startswith("/"):
                     # 目录名恒为 derive 快照 id（与容器内副本同名），不看当前
                     # 是否占用槽位；归位后再注入，否则源文件找不到会被静默跳过。
                     await resolve_req_dir(live)

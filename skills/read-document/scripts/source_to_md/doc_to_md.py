@@ -104,6 +104,23 @@ def _report_result(out_file: Path, media_dir: Path | None) -> None:
 # DOCX → Markdown (mammoth)
 # ─────────────────────────────────────────────────────────────
 
+# 常见视觉模型与浏览器可解码的位图格式白名单；WMF/EMF 等 Office 矢量或
+# OLE 嵌入图在 Linux/Pillow 与视觉模型侧无法解码，解析阶段直接跳过避免后续 400。
+_SUPPORTED_IMAGE_MIMES: dict[str, str] = {
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/jpg": ".jpg",
+    "image/gif": ".gif",
+    "image/webp": ".webp",
+    "image/bmp": ".bmp",
+    "image/x-ms-bmp": ".bmp",
+}
+_SKIP_IMG_PREFIX = "__SKIP_UNSUPPORTED_IMAGE__:"
+_SKIP_IMG_MD_RE = re.compile(
+    r"!\[[^\]]*\]\(__SKIP_UNSUPPORTED_IMAGE__:([^)]+)\)"
+)
+
+
 def _convert_docx(input_file: Path, out_file: Path) -> str:
     try:
         import mammoth
@@ -113,13 +130,16 @@ def _convert_docx(input_file: Path, out_file: Path) -> str:
 
     media_dir, rel_media_dir = _ensure_media_dir(out_file)
     counter = {"n": 0}
+    skipped: list[str] = []
 
     def _save_image(image):
+        content_type = (image.content_type or "").split(";")[0].strip().lower()
+        ext = _SUPPORTED_IMAGE_MIMES.get(content_type)
+        if not ext:
+            label = content_type or "unknown"
+            skipped.append(label)
+            return {"src": f"{_SKIP_IMG_PREFIX}{label}"}
         counter["n"] += 1
-        ext = mimetypes.guess_extension(image.content_type) or ".bin"
-        # Normalize common JPEG extension
-        if ext == ".jpe":
-            ext = ".jpg"
         filename = f"image_{counter['n']:03d}{ext}"
         with image.open() as stream:
             (media_dir / filename).write_bytes(stream.read())
@@ -132,6 +152,15 @@ def _convert_docx(input_file: Path, out_file: Path) -> str:
         )
 
     markdown = _html_img_to_md(result.value)
+    if skipped:
+        markdown = _SKIP_IMG_MD_RE.sub(
+            lambda m: f"[已跳过不支持的嵌入图片格式: {m.group(1)}]",
+            markdown,
+        )
+        print(
+            f"   [INFO] Skipped {len(skipped)} unsupported embedded image(s): "
+            f"{', '.join(sorted(set(skipped)))}"
+        )
     out_file.write_text(markdown, encoding="utf-8")
 
     if not any(media_dir.iterdir()):

@@ -145,12 +145,27 @@ def locate_output_file(
     # 兜底：按扩展名取本轮最新写入的文件（含 oh 实际工作目录）。
     # 用 suffix.lower() 比较而非 glob "*.{ext}"：后者在 Linux 上大小写敏感，
     # Page.VUE 会被漏掉。单次遍历也比按扩展名多次 rglob 便宜。
+    def _is_hidden_or_temp(p: Path, root: Path) -> bool:
+        """过滤隐藏目录/文件（.work、.tmp、.worktmp、.openharness 等）与依赖缓存目录，
+        防止模型分块写草稿中途停住时，兜底 rglob 把半成品碎片（如 .work/p3.html）误判为正式产物。"""
+        try:
+            parts = p.relative_to(root).parts
+        except ValueError:
+            parts = p.parts
+        return any(
+            part.startswith(".") or part in ("node_modules", "__pycache__")
+            for part in parts
+        )
+
     suffixes = {f".{ext.lower()}" for ext in exts}
     matches = [
         p
         for root in roots
         for p in root.rglob("*")
-        if p.is_file() and p.suffix.lower() in suffixes and _fresh(p)
+        if p.is_file()
+        and p.suffix.lower() in suffixes
+        and not _is_hidden_or_temp(p, root)
+        and _fresh(p)
     ]
     if matches:
         return max(matches, key=lambda p: p.stat().st_mtime)

@@ -73,14 +73,20 @@ export function ModelSelector({ disabled, sessionType, onRuntimeSwitch }: ModelS
   const visibleOptions = filterModelOptions(modelOptions, sessionType);
   // 显示名统一经 modelDisplayLabel：多模态模型带「(多模态)」后缀
   // （与下拉项一致，避免选中项在按钮与列表里两种写法）
-  const currentLabel = modelDisplayLabel(
-    visibleOptions.find((o) => o.value === selectedModel) ??
-      modelOptions.find((o) => o.value === selectedModel) ?? {
-        value: selectedModel,
-        label: selectedModel ?? DEFAULT_MODEL_LABEL,
-        description: '',
-      },
-  );
+  const matchedOption = selectedModel
+    ? (visibleOptions.find((o) => o.value === selectedModel) ??
+      modelOptions.find((o) => o.value === selectedModel))
+    : visibleOptions[0];
+  const currentLabel =
+    !selectedModel && modelOptionsLoading
+      ? '加载中…'
+      : modelDisplayLabel(
+          matchedOption ?? {
+            value: selectedModel,
+            label: selectedModel ?? DEFAULT_MODEL_LABEL,
+            description: '',
+          },
+        );
 
   const handleSelect = (value: string | null) => {
     setOpen(false);

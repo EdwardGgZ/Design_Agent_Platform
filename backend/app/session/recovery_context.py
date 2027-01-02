@@ -62,10 +62,11 @@ _REQUIREMENT_DOC_HINT = (
     "以标注的源文件路径作为技能输入，解析产物输出到与源文件同目录、同名 .md；\n"
     "- html / htm：纯文本，无需转换，直接用 read_file 读取源文件内容；\n"
     "- 读取解析出的内容后，以其作为设计需求依据。\n"
-    "如果用户上传了图片（png / jpg / jpeg / webp / gif 等），图片内容会直接以多模态形式"
-    "随消息提供给你，你可以直接看到并理解图片，无需调用 image_to_text、"
-    "read-document 等任何转换工具；直接基于图片视觉内容理解需求即可，"
-    "不要把图片转成文字再处理。\n"
+    "如果用户上传了图片（png / jpg / jpeg / webp / gif 等），系统会自动随消息提供给你"
+    "（多模态模型会直接收到图片；纯文本模型会收到系统预先通过视觉模型生成的 "
+    "[Image description via ...] 详细图片描述），无需再调用 image_to_text、"
+    "read-document 等任何转换工具；请直接将随附的图片或 [Image description via ...] "
+    "描述视为用户上传的图片内容进行理解与设计，不要回复「未收到图片」。\n"
     "需求文档保存在会话工作区之外的独立用户资料目录（module 级 requirement-docs/ 下），"
     "清空工作区重新设计不会影响它们；任何时候都不得删除该目录及其中的任何文件。\n"
 )
@@ -240,7 +241,7 @@ def append_turn_event(live: Any, ev: dict[str, Any]) -> None:
     live._turn_event_chars = used + _event_chars(omitted)
 
 
-def _event_log_line(event) -> str | None:
+def _event_log_line(event, *, elapsed_ms: int | None = None) -> str | None:
     """将协议事件压缩为一行日志摘要；高频状态镜像返回 None（跳过）。"""
     t = event.type
     if t == "assistant_complete":
@@ -251,9 +252,18 @@ def _event_log_line(event) -> str | None:
         args = _clip_text(json.dumps(event.tool_input or {}, ensure_ascii=False))
         return f"[oh-tool] start {event.tool_name} {args}"
     if t == "tool_completed":
+        dur = f" elapsed_ms={elapsed_ms}" if elapsed_ms is not None else ""
+        if event.is_error:
+            # 报错堆栈的关键信息常在末尾：首尾保留后再压成单行，避免截丢根因。
+            clipped = _clip_block(event.output, 1200)
+            out_text = " | ".join(
+                line.strip() for line in clipped.splitlines() if line.strip()
+            )
+        else:
+            out_text = _clip_text(event.output)
         return (
-            f"[oh-tool] end {event.tool_name} is_error={event.is_error} "
-            f"{_clip_text(event.output)}"
+            f"[oh-tool] end {event.tool_name} is_error={event.is_error}{dur} "
+            f"{out_text}"
         )
     if t == "error":
         return f"[oh-error] {_clip_text(event.message)}"

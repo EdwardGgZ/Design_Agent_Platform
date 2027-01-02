@@ -4,7 +4,6 @@ import { create } from 'zustand';
 import { listModelTypes } from '../api/sessions';
 import { STORAGE_KEYS } from '../utils/constants';
 import {
-  DEFAULT_MODEL,
   OH_MODEL_OPTIONS,
   filterModelOptions,
   type ModelOption,
@@ -130,12 +129,12 @@ function genId(): string {
 function loadModel(): string | null {
   try {
     const saved = localStorage.getItem(STORAGE_KEYS.model);
-    // 持久化值可能来自旧版本候选（如已下架的 glm5.1）：不在候选列表则回退默认
-    if (saved && OH_MODEL_OPTIONS.some((o) => o.value === saved)) return saved;
+    // 有持久化值先原样保留，待 loadModelOptions 拉回后端真实列表后再校验
+    if (saved) return saved;
   } catch {
     // ignore
   }
-  return DEFAULT_MODEL;
+  return null;
 }
 
 function loadScopedModel(sessionType: string): string | null {
@@ -308,13 +307,10 @@ export const useUiStore = create<UiState>((set, get) => ({
           multimodal: m.multimodal,
           sessionTypes: m.session_types ?? [],
         }));
-        // 持久化默认值不在新列表（模型下架/更名）时回退，保证后续 --model 注入有效
+        // 持久化默认值不在新列表（模型下架/更名）时清空，交给模块按后端 MODELS 顺序取首项
         const cur = get().defaultModel;
         if (cur && !options.some((o) => o.value === cur)) {
-          const next = options.some((o) => o.value === DEFAULT_MODEL)
-            ? DEFAULT_MODEL
-            : (options[0]?.value ?? null);
-          get().setDefaultModel(next);
+          get().setDefaultModel(null);
         }
         set({ modelOptions: options, modelOptionsLoaded: true, modelOptionsLoading: false });
         return;

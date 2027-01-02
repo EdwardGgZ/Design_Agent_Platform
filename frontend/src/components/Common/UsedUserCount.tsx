@@ -12,7 +12,7 @@ export function UsedUserCount({ variant = 'home' }: { variant?: UsedUserCountVar
     const refresh = async () => {
       try {
         const stats = await getModuleStatsOverview();
-        if (active) setUserCount(stats.totals.active_user_count);
+        if (active) setUserCount(stats.totals.actual_user_count);
       } catch {
         if (active) setUserCount(null);
       }

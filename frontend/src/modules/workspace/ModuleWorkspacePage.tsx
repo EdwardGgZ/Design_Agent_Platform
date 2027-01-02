@@ -956,14 +956,15 @@ export function ModuleWorkspacePage() {
             <UploadButton
               sid={sid}
               role="source"
-              label="上传原型存量"
+              label="上传已有页面"
               tipLines={SOURCE_UPLOAD_TIP_LINES}
               disabled={conversation?.turnActive || readonly}
             />
             <UploadButton
               sid={sid}
               role="requirement"
-              label="上传文件"
+              label="上传需求文件"
+              className="btn-upload-blue"
               tipLines={EDIT_DOC_UPLOAD_TIP_LINES}
               disabled={conversation?.turnActive || readonly}
             />
@@ -1021,14 +1022,14 @@ export function ModuleWorkspacePage() {
                 需撤掉 header 的 860 内边距限宽 —— 在 demo.css 中处理。 */}
             <div className="chat-header" style={{ position: 'relative' }}>
               <div className="chat-header-title" style={{ position: 'absolute', left: '50%', transform: 'translateX(-50%)', display: 'flex', alignItems: 'center', gap: 10, whiteSpace: 'nowrap' }}>
-                {sessionDisplayTitle(session.title, agent)}
-                {session.session_type === 'design-taste-frontend' &&
-                  session.generation_mode &&
-                  session.generation_mode !== 'default' && (
-                    <span className="generation-mode-badge">
-                      {GENERATION_MODE_LABELS[session.generation_mode]}
-                    </span>
-                  )}
+                <span title={sessionFullTitle(session.title, agent)}>
+                  {sessionDisplayTitle(session.title, agent)}
+                </span>
+                {session.session_type === 'design-taste-frontend' && (
+                  <span className="generation-mode-badge">
+                    {GENERATION_MODE_LABELS[session.generation_mode ?? 'default']}
+                  </span>
+                )}
               </div>
               <div className="chat-header-right" style={{ marginLeft: 'auto' }}>
                 <button
@@ -1139,9 +1140,20 @@ export function ModuleWorkspacePage() {
   );
 }
 
-/** 工作台标题：会话标题优先，回退模块名（不暴露会话 id）。 */
+const MAX_HEADER_TITLE_CHARS = 15;
+
+/** 工作台完整标题（悬停 tooltip 用）：会话标题优先，回退模块名（不暴露会话 id）。 */
+function sessionFullTitle(title: string | null | undefined, agent?: AgentDescriptor): string {
+  return (title ?? '').replace(/\s+/g, ' ').trim() || agent?.title || '设计工作台';
+}
+
+/** 工作台展示标题：超过 15 个字符截断并补「…」，避免长输入撑爆顶栏。 */
 function sessionDisplayTitle(title: string | null | undefined, agent?: AgentDescriptor): string {
-  return (title ?? '').trim() || agent?.title || '设计工作台';
+  const full = sessionFullTitle(title, agent);
+  const chars = Array.from(full);
+  return chars.length > MAX_HEADER_TITLE_CHARS
+    ? `${chars.slice(0, MAX_HEADER_TITLE_CHARS).join('')}…`
+    : full;
 }
 
 /** 把创建接口返回的 summary 转为 store 用的 Session（补齐会话级字段，供详情页立即渲染）。 */
